@@ -106,8 +106,11 @@ import type {
   CharacterBeakStyle,
   CharacterBeardConfig,
   CharacterBeardStyle,
+  CharacterBellyPatchShape,
   CharacterBodyGearStyle,
   CharacterBodyPartKey,
+  CharacterBrowRidgeSculptConfig,
+  CharacterBrowRidgeSideConfig,
   CharacterEarStyle,
   CharacterEyebrowExpression,
   CharacterEyebrowSculptConfig,
@@ -517,6 +520,58 @@ function setLimbProfile(
   }
 }
 
+function applyMainBodyColor(doc: CharacterMakerDoc, hex: string): CharacterMakerDoc {
+  const prevHeadColor = doc.head.color.toLowerCase();
+  const nextHeadCrown = doc.headCrown ? { ...doc.headCrown, color: hex } : undefined;
+  const nextHeadJaw = doc.headJaw ? { ...doc.headJaw, color: hex } : undefined;
+  const syncBrowRidge =
+    !doc.browRidgeColor || doc.browRidgeColor.toLowerCase() === prevHeadColor;
+  const nextBrowRidgeSideConfig = doc.browRidgeSideConfig
+    ? {
+        ...doc.browRidgeSideConfig,
+        left:
+          !doc.browRidgeSideConfig.left?.color ||
+          doc.browRidgeSideConfig.left.color.toLowerCase() === prevHeadColor
+            ? { ...doc.browRidgeSideConfig.left, color: hex }
+            : doc.browRidgeSideConfig.left,
+        right:
+          !doc.browRidgeSideConfig.right?.color ||
+          doc.browRidgeSideConfig.right.color.toLowerCase() === prevHeadColor
+            ? { ...doc.browRidgeSideConfig.right, color: hex }
+            : doc.browRidgeSideConfig.right,
+      }
+    : undefined;
+
+  const syncWingTip =
+    doc.handStyle === 'birdWing' ||
+    !doc.wingTipColor ||
+    doc.wingTipColor.toLowerCase() === doc.lowerArm.color.toLowerCase() ||
+    doc.wingTipColor.toLowerCase() === doc.extremityTipColor.toLowerCase();
+
+  return {
+    ...doc,
+    head: { ...doc.head, color: hex },
+    ...(nextHeadCrown ? { headCrown: nextHeadCrown } : {}),
+    ...(nextHeadJaw ? { headJaw: nextHeadJaw } : {}),
+    ...(syncBrowRidge ? { browRidgeColor: hex } : {}),
+    ...(nextBrowRidgeSideConfig ? { browRidgeSideConfig: nextBrowRidgeSideConfig } : {}),
+    neck: { ...doc.neck, color: hex },
+    torso: { ...doc.torso, color: hex },
+    belly: { ...doc.belly, color: hex },
+    hips: { ...doc.hips, color: hex },
+    upperArm: { ...doc.upperArm, color: hex },
+    lowerArm: { ...doc.lowerArm, color: hex },
+    upperLeg: { ...doc.upperLeg, color: hex },
+    lowerLeg: { ...doc.lowerLeg, color: hex },
+    tailProfile: { ...doc.tailProfile, color: hex },
+    extraArmProfile: { ...doc.extraArmProfile, color: hex },
+    extraLegProfile: { ...doc.extraLegProfile, color: hex },
+    earColor: hex,
+    wingColor: hex,
+    ...(syncWingTip ? { wingTipColor: hex } : {}),
+  };
+}
+
 function updateHeadSegment(
   doc: CharacterMakerDoc,
   key: 'headCrown' | 'headJaw',
@@ -613,6 +668,7 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
   const [facialHairSubTab, setFacialHairSubTab] = useState<'mustache' | 'beard' | 'sideburns' | 'stubble'>('mustache');
   const [mustacheEditSide, setMustacheEditSide] = useState<'both' | 'left' | 'right'>('both');
   const [eyeEditSide, setEyeEditSide] = useState<'both' | 'left' | 'right'>('both');
+  const [browRidgeEditSide, setBrowRidgeEditSide] = useState<'both' | 'left' | 'right'>('both');
   const [eyebrowEditSide, setEyebrowEditSide] = useState<'both' | 'left' | 'right'>('both');
   const [mouthEditSide, setMouthEditSide] = useState<'both' | 'left' | 'right'>('both');
   const [saveHairOpen, setSaveHairOpen] = useState(false);
@@ -1422,7 +1478,9 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
         if (
           obj !== built.skinnedMesh &&
           obj instanceof THREE.Mesh &&
-          (obj.name === 'SculptedLeftRoundEar' || obj.name === 'SculptedRightRoundEar')
+          (Boolean(obj.userData?.isSculptedEar) ||
+            obj.name === 'SculptedLeftRoundEar' ||
+            obj.name === 'SculptedRightRoundEar')
         ) {
           densityTargets.push(obj);
         }
@@ -2033,6 +2091,418 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
     </div>
   );
 
+  const renderBrowRidgeSideSelector = (opts: {
+    title: string;
+    mirrorSides: boolean;
+    onToggleMirror: (checked: boolean) => void;
+    editSide: 'both' | 'left' | 'right';
+    onChangeSide: (side: 'both' | 'left' | 'right') => void;
+    sideEnabled: boolean;
+    onToggleEnabled: (enabled: boolean) => void;
+  }) => (
+    <div className="space-y-2 pt-2 border-t border-slate-200/70 dark:border-white/[0.06]">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+          {opts.title}
+        </span>
+        <label className="flex items-center gap-1.5 text-[10px] font-bold cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={opts.mirrorSides}
+            onChange={(e) => opts.onToggleMirror(e.target.checked)}
+            className="accent-[#7C5CFF] rounded"
+          />
+          <span>Mirror Sides</span>
+        </label>
+      </div>
+
+      <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-white/80 dark:bg-[#141722]">
+        {(
+          [
+            { id: 'both', label: 'Both Sides' },
+            { id: 'left', label: 'Left Side' },
+            { id: 'right', label: 'Right Side' },
+          ] as const
+        ).map((sideOpt) => (
+          <button
+            key={sideOpt.id}
+            type="button"
+            onClick={() => opts.onChangeSide(sideOpt.id)}
+            className={`py-1 rounded-lg text-[10px] font-extrabold transition-colors ${
+              opts.editSide === sideOpt.id
+                ? 'bg-[#7C5CFF] text-white'
+                : 'text-slate-500 dark:text-[#8D95AA] hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            {sideOpt.label}
+          </button>
+        ))}
+      </div>
+
+      <div className="flex items-center justify-between">
+        <span className="text-[10px] font-bold text-slate-600 dark:text-[#A4ACC0]">
+          {opts.editSide === 'both'
+            ? 'Both Sides Active'
+            : opts.editSide === 'left'
+              ? 'Left Side Active'
+              : 'Right Side Active'}
+        </span>
+        <label className="flex items-center gap-1.5 text-[10px] font-bold cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={opts.sideEnabled}
+            onChange={(e) => opts.onToggleEnabled(e.target.checked)}
+            className="accent-[#7C5CFF] rounded"
+          />
+          <span>Visible</span>
+        </label>
+      </div>
+    </div>
+  );
+
+  const renderBrowRidgeToolSection = () => {
+    const browRidgeCfg = ext.browRidgeSideConfig;
+    const activeRidgeSide =
+      browRidgeEditSide === 'right' ? browRidgeCfg.right : browRidgeCfg.left;
+
+    const syncBrowRidgeFlatFields = (s: CharacterBrowRidgeSideConfig) => ({
+      browRidgeSize: s.size,
+      browRidgeDepth: s.depth,
+      browRidgePosY: s.posY,
+      browRidgeThickness: s.thickness,
+      browRidgeEdgeThickness: s.edgeThickness,
+      browRidgeWidth: s.width,
+      browRidgeSpan: s.span,
+      browRidgeBackTaper: s.backTaper,
+      browRidgeTipTaper: s.tipTaper,
+      browRidgeSharpness: s.sharpness,
+      browRidgeTiltDeg: s.tiltDeg,
+      browRidgeColor: s.color,
+    });
+
+    const patchBrowRidgeConfig = (
+      patch: Partial<CharacterBrowRidgeSculptConfig>,
+      record = false
+    ) =>
+      updateDoc(
+        (d) => {
+          const prev = resolveCharacterExtras(d).browRidgeSideConfig;
+          const next: CharacterBrowRidgeSculptConfig = { ...prev, ...patch };
+          if (patch.mirrorSides === true) {
+            const source = browRidgeEditSide === 'right' ? prev.right : prev.left;
+            next.left = { ...source };
+            next.right = { ...source };
+            return { ...d, ...syncBrowRidgeFlatFields(source), browRidgeSideConfig: next };
+          }
+          return { ...d, browRidgeSideConfig: next };
+        },
+        record
+      );
+
+    const patchBrowRidgeSide = (
+      patch: Partial<CharacterBrowRidgeSideConfig>,
+      record = false
+    ) =>
+      updateDoc(
+        (d) => {
+          const prev = resolveCharacterExtras(d).browRidgeSideConfig;
+          if (browRidgeEditSide === 'both' || d.eyeCount === 1) {
+            const nextSide = { ...prev.left, ...patch };
+            return {
+              ...d,
+              ...syncBrowRidgeFlatFields(nextSide),
+              browRidgeSideConfig: {
+                mirrorSides: true,
+                left: nextSide,
+                right: { ...nextSide },
+              },
+            };
+          }
+          if (browRidgeEditSide === 'left') {
+            return {
+              ...d,
+              browRidgeSideConfig: {
+                ...prev,
+                mirrorSides: false,
+                left: { ...prev.left, ...patch },
+              },
+            };
+          }
+          return {
+            ...d,
+            browRidgeSideConfig: {
+              ...prev,
+              mirrorSides: false,
+              right: { ...prev.right, ...patch },
+            },
+          };
+        },
+        record
+      );
+
+    const BROW_RIDGE_PRESETS: {
+      id: string;
+      label: string;
+      values: Partial<CharacterBrowRidgeSideConfig>;
+    }[] = [
+      {
+        id: 'geckoHood',
+        label: 'Gecko Hood',
+        values: {
+          size: 1.02,
+          depth: 1.25,
+          posY: 0.002,
+          thickness: 0.95,
+          edgeThickness: 1.38,
+          width: 1.12,
+          span: 1.08,
+          backTaper: 1.25,
+          tipTaper: 0.85,
+          sharpness: 0.52,
+          tiltDeg: 2,
+        },
+      },
+      {
+        id: 'sleekThin',
+        label: 'Sleek Thin',
+        values: {
+          size: 1.0,
+          depth: 1.05,
+          posY: 0.0,
+          thickness: 0.65,
+          edgeThickness: 0.42,
+          width: 1.0,
+          span: 1.0,
+          backTaper: 1.35,
+          tipTaper: 1.2,
+          sharpness: 0.82,
+          tiltDeg: 0,
+        },
+      },
+      {
+        id: 'fierceRidge',
+        label: 'Fierce Hood',
+        values: {
+          size: 0.96,
+          depth: 1.42,
+          posY: -0.003,
+          thickness: 1.05,
+          edgeThickness: 1.5,
+          width: 1.18,
+          span: 1.04,
+          backTaper: 1.18,
+          tipTaper: 0.9,
+          sharpness: 0.65,
+          tiltDeg: -16,
+        },
+      },
+      {
+        id: 'softArch',
+        label: 'Soft Arch',
+        values: {
+          size: 1.1,
+          depth: 0.85,
+          posY: 0.004,
+          thickness: 1.1,
+          edgeThickness: 1.15,
+          width: 1.04,
+          span: 0.94,
+          backTaper: 1.45,
+          tipTaper: 0.9,
+          sharpness: 0.22,
+          tiltDeg: 6,
+        },
+      },
+    ];
+
+    return (
+      <div className="p-3 rounded-2xl bg-slate-100/80 dark:bg-[#1B1F2E] space-y-2.5">
+        <div className="flex items-center justify-between">
+          <div>
+            <div className="text-xs font-extrabold">Sculpted Brow Ridges</div>
+            <div className="text-[10px] text-slate-500 dark:text-[#8D95AA]">
+              Contour-hugging overhanging ridge tapering smoothly back into the head
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            checked={doc.browRidgeEnabled ?? false}
+            onChange={(e) =>
+              updateDoc((d) => ({ ...d, browRidgeEnabled: e.target.checked }), true)
+            }
+            className="accent-[#7C5CFF]"
+          />
+        </div>
+        {doc.browRidgeEnabled && (
+          <>
+            {doc.eyeCount > 1 &&
+              renderBrowRidgeSideSelector({
+                title: 'Brow Ridge Side Controls',
+                mirrorSides: browRidgeCfg.mirrorSides,
+                onToggleMirror: (checked) => {
+                  if (checked) setBrowRidgeEditSide('both');
+                  else if (browRidgeEditSide === 'both') setBrowRidgeEditSide('left');
+                  patchBrowRidgeConfig({ mirrorSides: checked }, true);
+                },
+                editSide: browRidgeEditSide,
+                onChangeSide: (side) => {
+                  setBrowRidgeEditSide(side);
+                  if (side === 'both' && !browRidgeCfg.mirrorSides) {
+                    patchBrowRidgeConfig({ mirrorSides: true }, true);
+                  }
+                },
+                sideEnabled: activeRidgeSide.enabled,
+                onToggleEnabled: (enabled) => patchBrowRidgeSide({ enabled }, true),
+              })}
+
+            {doc.eyeCount > 2 && (
+              <label className="flex items-center justify-between text-[11px] font-bold px-2 py-1.5 rounded-xl bg-white/60 dark:bg-[#141722]/75 cursor-pointer select-none">
+                <span>Apply to All {doc.eyeCount} Eyes</span>
+                <input
+                  type="checkbox"
+                  checked={doc.browRidgeApplyAllEyes ?? true}
+                  onChange={(e) =>
+                    updateDoc((d) => ({ ...d, browRidgeApplyAllEyes: e.target.checked }), true)
+                  }
+                  className="accent-[#7C5CFF]"
+                />
+              </label>
+            )}
+
+            <div className="grid grid-cols-2 gap-1">
+              {BROW_RIDGE_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => patchBrowRidgeSide(preset.values, true)}
+                  className="py-1 px-2 rounded-xl text-[10px] font-bold bg-white/80 dark:bg-[#141722] border border-slate-200/70 dark:border-white/[0.07] hover:border-[#7C5CFF] hover:text-[#7C5CFF] transition-colors"
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+
+            {renderSliderRow(
+              'Brow Ridge Width (Narrow ↔ Wide Past Eye)',
+              activeRidgeSide.width,
+              0.6,
+              1.85,
+              0.02,
+              (val) => patchBrowRidgeSide({ width: val }),
+              '×'
+            )}
+            {renderSliderRow(
+              'Hood End Thickness (Thin Lip ↔ Thick Rounded)',
+              activeRidgeSide.edgeThickness,
+              0.15,
+              2.4,
+              0.05,
+              (val) => patchBrowRidgeSide({ edgeThickness: val }),
+              '×'
+            )}
+            {renderSliderRow(
+              'Eye Contour Hug (Tight ↔ High Arch)',
+              activeRidgeSide.size,
+              0.65,
+              1.65,
+              0.02,
+              (val) => patchBrowRidgeSide({ size: val }),
+              '×'
+            )}
+            {renderSliderRow(
+              'Outward Overhang (Flush ↔ Hooded)',
+              activeRidgeSide.depth,
+              0.1,
+              2.4,
+              0.05,
+              (val) => patchBrowRidgeSide({ depth: val }),
+              '×'
+            )}
+            {renderSliderRow(
+              'Ridge Arch Bulk (Flat ↔ Full)',
+              activeRidgeSide.thickness,
+              0.25,
+              2.2,
+              0.05,
+              (val) => patchBrowRidgeSide({ thickness: val }),
+              '×'
+            )}
+            {renderSliderRow(
+              'Crest Curve (Rounded ↔ Crisp)',
+              activeRidgeSide.sharpness,
+              0.0,
+              1.0,
+              0.05,
+              (val) => patchBrowRidgeSide({ sharpness: val }),
+              '×'
+            )}
+            {renderSliderRow(
+              'Back-to-Head Taper (Short ↔ Smooth)',
+              activeRidgeSide.backTaper,
+              0.3,
+              2.2,
+              0.05,
+              (val) => patchBrowRidgeSide({ backTaper: val }),
+              '×'
+            )}
+            {renderSliderRow(
+              'Arc Wrap Span (Top Cap ↔ Full Orbit)',
+              activeRidgeSide.span,
+              0.4,
+              1.65,
+              0.05,
+              (val) => patchBrowRidgeSide({ span: val }),
+              '×'
+            )}
+            {renderSliderRow(
+              'Corner End Taper (Blunt ↔ Fine Point)',
+              activeRidgeSide.tipTaper,
+              0.2,
+              1.8,
+              0.05,
+              (val) => patchBrowRidgeSide({ tipTaper: val }),
+              '×'
+            )}
+            {renderSliderRow(
+              'Brow Tilt (Fierce ↔ Gentle)',
+              activeRidgeSide.tiltDeg,
+              -35,
+              35,
+              1,
+              (val) => patchBrowRidgeSide({ tiltDeg: val }),
+              '°'
+            )}
+            {renderSliderRow(
+              'Vertical Position (Down ↔ Up)',
+              activeRidgeSide.posY,
+              -0.04,
+              0.05,
+              0.002,
+              (val) => patchBrowRidgeSide({ posY: val }),
+              'm'
+            )}
+            <div className="space-y-1">
+              <div className="flex items-center justify-end">
+                {activeRidgeSide.color.toLowerCase() !== doc.head.color.toLowerCase() && (
+                  <button
+                    type="button"
+                    onClick={() => patchBrowRidgeSide({ color: doc.head.color }, true)}
+                    className="px-2 py-0.5 rounded-lg bg-white/80 dark:bg-[#141722] text-[10px] font-bold text-slate-600 dark:text-[#C8D0E4] hover:text-[#7C5CFF]"
+                  >
+                    Match Head Color
+                  </button>
+                )}
+              </div>
+              {renderColorRow('Ridge Color', activeRidgeSide.color, (hex) =>
+                patchBrowRidgeSide({ color: hex })
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-2 sm:p-3">
       <div className="w-full h-full max-w-[1680px] rounded-2xl bg-white dark:bg-[#141720] border border-slate-200/80 dark:border-white/[0.1] shadow-2xl flex flex-col overflow-hidden">
@@ -2629,6 +3099,20 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
                     </div>
                   </div>
 
+                  {/* Unified Main Body Color (Head, Neck, Torso, Limbs, Tail & Outer Ears; excludes patches & face details) */}
+                  <div className="p-3 rounded-2xl bg-slate-100/80 dark:bg-[#1B1F2E] space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-extrabold">Color All Main Body Parts</span>
+                      <span className="text-[10px] font-bold text-[#7C5CFF]">Base Coat</span>
+                    </div>
+                    {renderColorRow('Main Body Color', doc.torso.color, (hex) =>
+                      updateDoc((d) => applyMainBodyColor(d, hex))
+                    )}
+                    <p className="text-[10px] leading-snug text-slate-500 dark:text-[#8D95AA]">
+                      Colors head, neck, chest, waist, hips, arms, legs, tail &amp; outer ears. Keeps belly patch, muzzle, inner ears, tips &amp; eyes/beak/mouth unchanged.
+                    </p>
+                  </div>
+
                   {/* Active Segment Editor: 5-Segment Muzzle OR 3-Point Limb/Neck/Body Sculptor */}
                   <div className="p-3 rounded-2xl border border-[#7C5CFF]/40 bg-[#7C5CFF]/6 space-y-3">
                     <div className="flex items-center justify-between gap-2">
@@ -2852,13 +3336,39 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
                         {renderSliderRow(
                           'Segment Length',
                           activeProfile.length,
-                          0.02,
+                          activePart === 'neck' ? 0 : 0.02,
                           activePart === 'neck' ? 1.05 : 0.85,
-                          0.01,
+                          activePart === 'neck' ? 0.005 : 0.01,
                           (val) =>
                             updateDoc((d) => setLimbProfile(d, activePart, (p) => ({ ...p, length: val }))),
                           'm'
                         )}
+                        {activePart === 'neck' && (
+                          <div className="space-y-1">
+                            {renderSliderRow(
+                              'Head / Neck Height (Sink ↔ Raise)',
+                              doc.headHeightOffset ?? 0,
+                              -0.28,
+                              0.16,
+                              0.004,
+                              (val) => updateDoc((d) => ({ ...d, headHeightOffset: val })),
+                              'm'
+                            )}
+                            <p className="text-[10px] leading-snug text-slate-500 dark:text-[#8D95AA]">
+                              Negative values tuck the head straight down onto the shoulders.
+                            </p>
+                          </div>
+                        )}
+                        {activePart === 'upperArm' &&
+                          renderSliderRow(
+                            'Shoulder / Arm Height (Down ↔ Up)',
+                            doc.shoulderHeightOffset ?? 0,
+                            -0.08,
+                            0.18,
+                            0.004,
+                            (val) => updateDoc((d) => ({ ...d, shoulderHeightOffset: val })),
+                            'm'
+                          )}
                         {activeProfile.squashX !== undefined &&
                           renderSliderRow(
                             'Width Ovalness (X)',
@@ -2916,9 +3426,20 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
                             </div>
                           );
                         })()}
-                        {renderColorRow('Part Color (Blends at Joints)', activeProfile.color, (hex) =>
-                          updateDoc((d) => setLimbProfile(d, activePart, (p) => ({ ...p, color: hex })))
-                        )}
+                        <div className="space-y-1.5">
+                          {renderColorRow('Part Color (Blends at Joints)', activeProfile.color, (hex) =>
+                            updateDoc((d) => setLimbProfile(d, activePart, (p) => ({ ...p, color: hex })))
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateDoc((d) => applyMainBodyColor(d, activeProfile.color), true)
+                            }
+                            className="w-full py-1.5 px-2.5 rounded-xl bg-white dark:bg-[#141722] border border-slate-200/80 dark:border-white/10 text-[11px] font-extrabold text-[#7C5CFF] hover:bg-[#7C5CFF] hover:text-white transition-colors"
+                          >
+                            Apply This Color to All Main Body Parts
+                          </button>
+                        </div>
                       </>
                     )}
                   </div>
@@ -2992,75 +3513,8 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
                   )}
 
                   {/* Sculpted Brow Ridges (when Head/Crown/Jaw active) */}
-                  {(activePart === 'head' || activePart === 'headCrown' || activePart === 'headJaw') && (
-                    <div className="p-3 rounded-2xl bg-slate-100/80 dark:bg-[#1B1F2E] space-y-2.5">
-                      <div className="flex items-center justify-between">
-                        <div>
-                          <div className="text-xs font-extrabold">Sculpted Brow Ridges</div>
-                          <div className="text-[10px] text-slate-500 dark:text-[#8D95AA]">
-                            Arches over eyes tapering smoothly into nose bridge &amp; cheeks
-                          </div>
-                        </div>
-                        <input
-                          type="checkbox"
-                          checked={doc.browRidgeEnabled ?? false}
-                          onChange={(e) =>
-                            updateDoc((d) => ({ ...d, browRidgeEnabled: e.target.checked }), true)
-                          }
-                          className="accent-[#7C5CFF]"
-                        />
-                      </div>
-                      {doc.browRidgeEnabled && (
-                        <>
-                          {renderSliderRow(
-                            'Ridge Size (Arch Scale)',
-                            doc.browRidgeSize ?? 1.0,
-                            0.5,
-                            2.2,
-                            0.05,
-                            (val) => updateDoc((d) => ({ ...d, browRidgeSize: val })),
-                            '×'
-                          )}
-                          {renderSliderRow(
-                            'Ridge Depth (Forward Over Eye)',
-                            doc.browRidgeDepth ?? 1.0,
-                            0.2,
-                            2.4,
-                            0.05,
-                            (val) => updateDoc((d) => ({ ...d, browRidgeDepth: val })),
-                            '×'
-                          )}
-                          {renderSliderRow(
-                            'Vertical Position (Down ↔ Up)',
-                            doc.browRidgePosY ?? 0,
-                            -0.04,
-                            0.05,
-                            0.002,
-                            (val) => updateDoc((d) => ({ ...d, browRidgePosY: val })),
-                            'm'
-                          )}
-                          {renderSliderRow(
-                            'Ridge Thickness (Fleshy Roll)',
-                            doc.browRidgeThickness ?? 1.0,
-                            0.4,
-                            2.4,
-                            0.05,
-                            (val) => updateDoc((d) => ({ ...d, browRidgeThickness: val })),
-                            '×'
-                          )}
-                          {renderSliderRow(
-                            'Ridge Span (Nose ↔ Cheek)',
-                            doc.browRidgeSpan ?? 1.0,
-                            0.6,
-                            1.6,
-                            0.05,
-                            (val) => updateDoc((d) => ({ ...d, browRidgeSpan: val })),
-                            '×'
-                          )}
-                        </>
-                      )}
-                    </div>
-                  )}
+                  {(activePart === 'head' || activePart === 'headCrown' || activePart === 'headJaw') &&
+                    renderBrowRidgeToolSection()}
 
                   {/* Stance & Belly Patch */}
                   <div className="p-3 rounded-2xl bg-slate-100/80 dark:bg-[#1B1F2E] space-y-3">
@@ -3083,6 +3537,24 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
                       0.36,
                       0.01,
                       (val) => updateDoc((d) => ({ ...d, shoulderWidth: val })),
+                      'm'
+                    )}
+                    {renderSliderRow(
+                      'Shoulder / Arm Height (Down ↔ Up)',
+                      doc.shoulderHeightOffset ?? 0,
+                      -0.08,
+                      0.18,
+                      0.004,
+                      (val) => updateDoc((d) => ({ ...d, shoulderHeightOffset: val })),
+                      'm'
+                    )}
+                    {renderSliderRow(
+                      'Head / Neck Height (Sink ↔ Raise)',
+                      doc.headHeightOffset ?? 0,
+                      -0.28,
+                      0.16,
+                      0.004,
+                      (val) => updateDoc((d) => ({ ...d, headHeightOffset: val })),
                       'm'
                     )}
                     {renderSliderRow(
@@ -3124,6 +3596,127 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
                         {renderColorRow('Belly Patch Color', doc.bellyColor, (hex) =>
                           updateDoc((d) => ({ ...d, bellyColor: hex }))
                         )}
+                        {(ext.surfaceCoat.mode.startsWith('fur') ||
+                          ext.surfaceCoat.mode.startsWith('feathers')) && (
+                          <div className="space-y-2 pl-2 border-l-2 border-[#7C5CFF]/40">
+                            <label className="flex items-center justify-between text-[11px] font-bold cursor-pointer">
+                              <span>
+                                Separate Belly{' '}
+                                {ext.surfaceCoat.mode.startsWith('feathers') ? 'Feather' : 'Fur'} Color
+                              </span>
+                              <input
+                                type="checkbox"
+                                checked={Boolean(ext.surfaceCoat.useBellyFurColor)}
+                                onChange={(e) =>
+                                  updateDoc(
+                                    (d) => ({
+                                      ...d,
+                                      surfaceCoat: {
+                                        ...(d.surfaceCoat ?? createDefaultSurfaceCoat()),
+                                        useBellyFurColor: e.target.checked,
+                                      },
+                                    }),
+                                    true
+                                  )
+                                }
+                                className="accent-[#7C5CFF]"
+                              />
+                            </label>
+                            {ext.surfaceCoat.useBellyFurColor && (
+                              <>
+                                {renderColorRow(
+                                  ext.surfaceCoat.mode.startsWith('feathers')
+                                    ? 'Belly Feather Base Color'
+                                    : 'Belly Fur Base Color',
+                                  ext.surfaceCoat.bellyFurColor ?? doc.bellyColor,
+                                  (hex) =>
+                                    updateDoc((d) => ({
+                                      ...d,
+                                      surfaceCoat: {
+                                        ...(d.surfaceCoat ?? createDefaultSurfaceCoat()),
+                                        bellyFurColor: hex,
+                                      },
+                                    }))
+                                )}
+                                {renderColorRow(
+                                  ext.surfaceCoat.mode.startsWith('feathers')
+                                    ? 'Belly Feather Tip Color'
+                                    : 'Belly Fur Tip Color',
+                                  ext.surfaceCoat.bellyFurTipColor ??
+                                    ext.surfaceCoat.bellyFurColor ??
+                                    doc.bellyColor,
+                                  (hex) =>
+                                    updateDoc((d) => ({
+                                      ...d,
+                                      surfaceCoat: {
+                                        ...(d.surfaceCoat ?? createDefaultSurfaceCoat()),
+                                        bellyFurTipColor: hex,
+                                      },
+                                    }))
+                                )}
+                              </>
+                            )}
+                          </div>
+                        )}
+                        <div className="space-y-1.5">
+                          <div className="text-[10px] font-bold text-slate-500 dark:text-[#8D95AA]">
+                            Patch Silhouette Shape
+                          </div>
+                          <div className="grid grid-cols-3 gap-1">
+                            {(
+                              [
+                                { id: 'oval', label: 'Oval' },
+                                { id: 'chestBib', label: 'Chest Bib' },
+                                { id: 'teardrop', label: 'Teardrop' },
+                                { id: 'shield', label: 'Shield' },
+                                { id: 'hourglass', label: 'Hourglass' },
+                              ] as { id: CharacterBellyPatchShape; label: string }[]
+                            ).map((shapeOpt) => {
+                              const activeShape =
+                                doc.bellyPatchShape ??
+                                (doc.handStyle === 'birdWing' || ext.beakStyle !== 'none'
+                                  ? 'chestBib'
+                                  : 'oval');
+                              return (
+                                <button
+                                  key={shapeOpt.id}
+                                  type="button"
+                                  onClick={() =>
+                                    updateDoc((d) => ({ ...d, bellyPatchShape: shapeOpt.id }), true)
+                                  }
+                                  className={`py-1 px-1.5 rounded-lg text-[10px] font-bold border transition-colors ${
+                                    activeShape === shapeOpt.id
+                                      ? 'bg-[#7C5CFF] text-white border-[#7C5CFF]'
+                                      : 'bg-white dark:bg-[#141722] border-slate-200/70 dark:border-white/[0.07]'
+                                  }`}
+                                >
+                                  {shapeOpt.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                        {renderSliderRow(
+                          'Chest / Top Coverage',
+                          doc.bellyPatchTopHeight ??
+                            (doc.presetId === 'storyOwl'
+                              ? 0.42
+                              : doc.handStyle === 'birdWing' || ext.beakStyle !== 'none'
+                                ? 0.22
+                                : 0.05),
+                          -0.35,
+                          1.0,
+                          0.02,
+                          (val) => updateDoc((d) => ({ ...d, bellyPatchTopHeight: val }))
+                        )}
+                        {renderSliderRow(
+                          'Lower Belly Reach',
+                          doc.bellyPatchBottomReach ?? 0.0,
+                          -0.35,
+                          0.65,
+                          0.02,
+                          (val) => updateDoc((d) => ({ ...d, bellyPatchBottomReach: val }))
+                        )}
                         {renderSliderRow(
                           'Belly Top Reach (Chest → Mouth)',
                           doc.bellyPatchTopReach ?? 0,
@@ -3140,6 +3733,14 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
                           0.05,
                           (val) => updateDoc((d) => ({ ...d, bellyPatchWidth: val })),
                           '×'
+                        )}
+                        {renderSliderRow(
+                          'Border Crispness',
+                          doc.bellyPatchEdgeCrispness ?? 0.78,
+                          0.0,
+                          1.0,
+                          0.02,
+                          (val) => updateDoc((d) => ({ ...d, bellyPatchEdgeCrispness: val }))
                         )}
                       </>
                     )}
@@ -3186,6 +3787,22 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
                         0.05,
                         (val) => updateDoc((d) => ({ ...d, fingerSpread: val }))
                       )}
+                    {doc.handStyle === 'birdWing' && (
+                      <div className="space-y-2 pt-2 border-t border-slate-200/70 dark:border-white/[0.06]">
+                        {renderColorRow('Wing Tip Color', ext.wingTipColor, (hex) =>
+                          updateDoc((d) => ({ ...d, wingTipColor: hex }))
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateDoc((d) => ({ ...d, wingTipColor: d.lowerArm.color }), true)
+                          }
+                          className="w-full py-1 px-2.5 rounded-xl bg-white dark:bg-[#141722] border border-slate-200/70 dark:border-white/[0.08] text-[10px] font-extrabold text-[#7C5CFF] hover:bg-[#7C5CFF] hover:text-white transition-colors"
+                        >
+                          Match Wing Arm Color
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   {/* Feet */}
@@ -3344,6 +3961,61 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
                           0.05,
                           (val) => updateDoc((d) => ({ ...d, earTilt: val }))
                         )}
+                        <div className="pt-2 border-t border-slate-200/70 dark:border-white/[0.06] space-y-2">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                              Ear Placement
+                            </span>
+                            {(Math.abs(doc.earOffsetX ?? 0) > 0.001 ||
+                              Math.abs(doc.earOffsetY ?? 0) > 0.001 ||
+                              Math.abs(doc.earOffsetZ ?? 0) > 0.001) && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateDoc(
+                                    (d) => ({
+                                      ...d,
+                                      earOffsetX: 0,
+                                      earOffsetY: 0,
+                                      earOffsetZ: 0,
+                                    }),
+                                    true
+                                  )
+                                }
+                                className="px-2 py-0.5 rounded-lg bg-slate-200 dark:bg-[#141722] text-[10px] font-bold hover:text-[#7C5CFF]"
+                              >
+                                Reset
+                              </button>
+                            )}
+                          </div>
+                          {renderSliderRow(
+                            'Ear Vertical Position (Down ↔ Up)',
+                            doc.earOffsetY ?? 0,
+                            -0.14,
+                            0.14,
+                            0.004,
+                            (val) => updateDoc((d) => ({ ...d, earOffsetY: val })),
+                            'm'
+                          )}
+                          {renderSliderRow(
+                            'Ear Side Spacing (In ↔ Out)',
+                            doc.earOffsetX ?? 0,
+                            -0.09,
+                            0.09,
+                            0.004,
+                            (val) => updateDoc((d) => ({ ...d, earOffsetX: val })),
+                            'm'
+                          )}
+                          {renderSliderRow(
+                            'Ear Forward / Back',
+                            doc.earOffsetZ ?? 0,
+                            -0.09,
+                            0.09,
+                            0.004,
+                            (val) => updateDoc((d) => ({ ...d, earOffsetZ: val })),
+                            'm'
+                          )}
+                        </div>
                         {renderColorRow('Ear Color', doc.earColor, (hex) =>
                           updateDoc((d) => ({ ...d, earColor: hex }))
                         )}
@@ -5612,12 +6284,14 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
                             </div>
                           )}
 
-                          {/* Belly Pad Fur Controls */}
-                          {sc.mode.startsWith('fur') && (
+                          {/* Belly Pad Fur / Feather Controls */}
+                          {(sc.mode.startsWith('fur') || sc.mode.startsWith('feathers')) && (
                             <div className="space-y-2 pt-2 border-t border-slate-200/70 dark:border-white/[0.06]">
                               <div className="flex items-center justify-between">
                                 <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
-                                  Belly Pad Fur Controls
+                                  {sc.mode.startsWith('feathers')
+                                    ? 'Belly Patch Feather Controls'
+                                    : 'Belly Pad Fur Controls'}
                                 </span>
                                 <label className="flex items-center gap-1.5 text-[10px] font-bold cursor-pointer">
                                   <input
@@ -5628,13 +6302,19 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
                                     }
                                     className="accent-[#7C5CFF]"
                                   />
-                                  <span>Furry Belly Pad</span>
+                                  <span>
+                                    {sc.mode.startsWith('feathers')
+                                      ? 'Feathered Belly Patch'
+                                      : 'Furry Belly Pad'}
+                                  </span>
                                 </label>
                               </div>
                               {sc.bellyFurEnabled !== false ? (
                                 <div className="space-y-2 pl-2 border-l-2 border-[#7C5CFF]/40">
                                   {renderSliderRow(
-                                    'Belly Fur Length',
+                                    sc.mode.startsWith('feathers')
+                                      ? 'Belly Feather Length'
+                                      : 'Belly Fur Length',
                                     sc.bellyFurLength ?? 1.0,
                                     0.0,
                                     1.8,
@@ -5651,10 +6331,64 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
                                     (val) => patchCoat({ bellyFurDensity: val }),
                                     '×'
                                   )}
+                                  {renderSliderRow(
+                                    'Belly Coat Offset (Flush ↔ Proud)',
+                                    sc.bellyFurOffset ?? 0.0065,
+                                    -0.006,
+                                    0.032,
+                                    0.001,
+                                    (val) => patchCoat({ bellyFurOffset: val }),
+                                    'm'
+                                  )}
+                                  <label className="flex items-center gap-2 text-[11px] font-bold cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      checked={sc.bellyFurTrimOverlap !== false}
+                                      onChange={(e) =>
+                                        patchCoat({ bellyFurTrimOverlap: e.target.checked }, true)
+                                      }
+                                      className="accent-[#7C5CFF]"
+                                    />
+                                    <span>Trim Body Fur Overlapping Belly</span>
+                                  </label>
+                                  <label className="flex items-center gap-2 text-[11px] font-bold cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      checked={Boolean(sc.useBellyFurColor)}
+                                      onChange={(e) =>
+                                        patchCoat({ useBellyFurColor: e.target.checked }, true)
+                                      }
+                                      className="accent-[#7C5CFF]"
+                                    />
+                                    <span>
+                                      Separate Belly{' '}
+                                      {sc.mode.startsWith('feathers') ? 'Feather' : 'Fur'} Color
+                                    </span>
+                                  </label>
+                                  {sc.useBellyFurColor && (
+                                    <>
+                                      {renderColorRow(
+                                        sc.mode.startsWith('feathers')
+                                          ? 'Belly Feather Base Color'
+                                          : 'Belly Fur Base Color',
+                                        sc.bellyFurColor ?? doc.bellyColor,
+                                        (hex) => patchCoat({ bellyFurColor: hex })
+                                      )}
+                                      {renderColorRow(
+                                        sc.mode.startsWith('feathers')
+                                          ? 'Belly Feather Tip Color'
+                                          : 'Belly Fur Tip Color',
+                                        sc.bellyFurTipColor ?? sc.bellyFurColor ?? doc.bellyColor,
+                                        (hex) => patchCoat({ bellyFurTipColor: hex })
+                                      )}
+                                    </>
+                                  )}
                                 </div>
                               ) : (
                                 <div className="text-[10px] text-slate-500 italic pl-2">
-                                  Belly pad fur disabled — bare, clean belly skin shown.
+                                  Belly patch{' '}
+                                  {sc.mode.startsWith('feathers') ? 'feathers' : 'fur'} disabled —
+                                  bare, clean belly skin shown.
                                 </div>
                               )}
                             </div>
@@ -6652,73 +7386,7 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
                   </div>
 
                   {/* Sculpted Brow Ridges */}
-                  <div className="p-3 rounded-2xl bg-slate-100/80 dark:bg-[#1B1F2E] space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <div className="text-xs font-extrabold">Sculpted Brow Ridges</div>
-                        <div className="text-[10px] text-slate-500 dark:text-[#8D95AA]">
-                          Fleshy brow hood arches tapering smoothly into nose bridge &amp; cheeks
-                        </div>
-                      </div>
-                      <input
-                        type="checkbox"
-                        checked={doc.browRidgeEnabled ?? false}
-                        onChange={(e) =>
-                          updateDoc((d) => ({ ...d, browRidgeEnabled: e.target.checked }), true)
-                        }
-                        className="accent-[#7C5CFF]"
-                      />
-                    </div>
-                    {doc.browRidgeEnabled && (
-                      <>
-                        {renderSliderRow(
-                          'Ridge Size (Arch Scale)',
-                          doc.browRidgeSize ?? 1.0,
-                          0.5,
-                          2.2,
-                          0.05,
-                          (val) => updateDoc((d) => ({ ...d, browRidgeSize: val })),
-                          '×'
-                        )}
-                        {renderSliderRow(
-                          'Ridge Depth (Forward Over Eye)',
-                          doc.browRidgeDepth ?? 1.0,
-                          0.2,
-                          2.4,
-                          0.05,
-                          (val) => updateDoc((d) => ({ ...d, browRidgeDepth: val })),
-                          '×'
-                        )}
-                        {renderSliderRow(
-                          'Vertical Position (Down ↔ Up)',
-                          doc.browRidgePosY ?? 0,
-                          -0.04,
-                          0.05,
-                          0.002,
-                          (val) => updateDoc((d) => ({ ...d, browRidgePosY: val })),
-                          'm'
-                        )}
-                        {renderSliderRow(
-                          'Ridge Thickness (Fleshy Roll)',
-                          doc.browRidgeThickness ?? 1.0,
-                          0.4,
-                          2.4,
-                          0.05,
-                          (val) => updateDoc((d) => ({ ...d, browRidgeThickness: val })),
-                          '×'
-                        )}
-                        {renderSliderRow(
-                          'Ridge Span (Nose ↔ Cheek)',
-                          doc.browRidgeSpan ?? 1.0,
-                          0.6,
-                          1.6,
-                          0.05,
-                          (val) => updateDoc((d) => ({ ...d, browRidgeSpan: val })),
-                          '×'
-                        )}
-                      </>
-                    )}
-                  </div>
+                  {renderBrowRidgeToolSection()}
 
                   {/* Eyebrows */}
                   <div className="p-3 rounded-2xl bg-slate-100/80 dark:bg-[#1B1F2E] space-y-3">
@@ -6854,6 +7522,24 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
                     {ext.beakStyle !== 'none' && (
                       <>
                         {renderSliderRow(
+                          'Vertical Position (Down ↔ Up)',
+                          ext.beakPosY,
+                          -0.08,
+                          0.08,
+                          0.002,
+                          (val) => updateDoc((d) => ({ ...d, beakPosY: val })),
+                          'm'
+                        )}
+                        {renderSliderRow(
+                          'Beak Angle (Down ↔ Up)',
+                          ext.beakPitchDeg,
+                          -40,
+                          40,
+                          1,
+                          (val) => updateDoc((d) => ({ ...d, beakPitchDeg: val })),
+                          '°'
+                        )}
+                        {renderSliderRow(
                           'Beak Length',
                           ext.beakLength,
                           0.03,
@@ -6866,7 +7552,7 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
                           'Beak Width',
                           ext.beakWidth,
                           0.02,
-                          0.14,
+                          0.18,
                           0.003,
                           (val) => updateDoc((d) => ({ ...d, beakWidth: val })),
                           'm'
@@ -6875,27 +7561,76 @@ export const CharacterMakerModal: React.FC<CharacterMakerModalProps> = ({
                           'Beak Height',
                           ext.beakHeight,
                           0.02,
-                          0.13,
+                          0.16,
                           0.003,
                           (val) => updateDoc((d) => ({ ...d, beakHeight: val })),
                           'm'
                         )}
                         {renderSliderRow(
-                          'Hook Curve',
+                          'Root Thickness (Top/Bottom)',
+                          ext.beakRootThickness,
+                          0.35,
+                          2.2,
+                          0.04,
+                          (val) => updateDoc((d) => ({ ...d, beakRootThickness: val })),
+                          '×'
+                        )}
+                        {renderSliderRow(
+                          'Mid Thickness (Top/Bottom)',
+                          ext.beakMidThickness,
+                          0.35,
+                          2.2,
+                          0.04,
+                          (val) => updateDoc((d) => ({ ...d, beakMidThickness: val })),
+                          '×'
+                        )}
+                        {renderSliderRow(
+                          'Tip Thickness (Top/Bottom)',
+                          ext.beakTipThickness,
+                          0.35,
+                          2.2,
+                          0.04,
+                          (val) => updateDoc((d) => ({ ...d, beakTipThickness: val })),
+                          '×'
+                        )}
+                        {renderSliderRow(
+                          'Hook Curve (Full Root → Tip)',
                           ext.beakHook,
-                          -0.2,
-                          1.2,
+                          -0.35,
+                          1.4,
                           0.04,
                           (val) => updateDoc((d) => ({ ...d, beakHook: val }))
+                        )}
+                        {renderSliderRow(
+                          'Join Flatness (Curved ↔ Flat Bird Join)',
+                          ext.beakJoinFlatness,
+                          0.0,
+                          1.0,
+                          0.04,
+                          (val) => updateDoc((d) => ({ ...d, beakJoinFlatness: val }))
                         )}
                         {renderSliderRow(
                           'Beak Openness',
                           ext.beakOpen,
                           0,
-                          0.45,
+                          1.0,
                           0.02,
                           (val) => updateDoc((d) => ({ ...d, beakOpen: val }))
                         )}
+                        <label className="flex items-center justify-between text-[11px] font-bold px-2 py-1.5 rounded-xl bg-white/60 dark:bg-[#141722]/75 cursor-pointer select-none">
+                          <span>Open at Mouth Base Pivot</span>
+                          <input
+                            type="checkbox"
+                            checked={ext.beakOpenAtBase}
+                            onChange={(e) =>
+                              updateDoc(
+                                (d) => ({ ...d, beakOpenAtBase: e.target.checked }),
+                                true
+                              )
+                            }
+                            className="accent-[#7C5CFF]"
+                          />
+                        </label>
                         {renderColorRow('Upper Beak Color', ext.beakColor, (hex) =>
                           updateDoc((d) => ({ ...d, beakColor: hex }))
                         )}

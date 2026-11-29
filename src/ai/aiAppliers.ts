@@ -1580,12 +1580,24 @@ export function sanitizeCharacterMakerResult(
     ),
     blendSmoothness: num(raw.blendSmoothness, base.blendSmoothness, 0.018, 0.095),
     shoulderWidth: normalizeMeterWidth(raw.shoulderWidth, base.shoulderWidth, 0.135, 0.31),
+    shoulderHeightOffset: num(
+      raw.shoulderHeightOffset,
+      base.shoulderHeightOffset ?? 0,
+      -0.08,
+      0.18
+    ),
     hipWidth: normalizeMeterWidth(raw.hipWidth, base.hipWidth, 0.09, 0.19),
     legStanceWidth: normalizeMeterWidth(
       raw.legStanceWidth,
       base.legStanceWidth,
       0.1,
       0.22
+    ),
+    headHeightOffset: num(
+      raw.headHeightOffset,
+      base.headHeightOffset ?? 0,
+      -0.28,
+      0.16
     ),
     armSpreadDeg: num(raw.armSpreadDeg, base.armSpreadDeg || 32, 18, 50),
     bellyPatchEnabled:
@@ -1600,11 +1612,21 @@ export function sanitizeCharacterMakerResult(
       typeof raw.browRidgeEnabled === 'boolean'
         ? raw.browRidgeEnabled
         : base.browRidgeEnabled ?? false,
-    browRidgeSize: num(raw.browRidgeSize, base.browRidgeSize ?? 1.0, 0.4, 2.4),
-    browRidgeDepth: num(raw.browRidgeDepth, base.browRidgeDepth ?? 1.0, 0.2, 2.5),
-    browRidgePosY: num(raw.browRidgePosY, base.browRidgePosY ?? 0.0, -0.06, 0.06),
-    browRidgeThickness: num(raw.browRidgeThickness, base.browRidgeThickness ?? 1.0, 0.4, 2.4),
-    browRidgeSpan: num(raw.browRidgeSpan, base.browRidgeSpan ?? 1.0, 0.5, 1.8),
+    browRidgeSize: num(raw.browRidgeSize, base.browRidgeSize ?? 1.0, 0.65, 1.65),
+    browRidgeDepth: num(raw.browRidgeDepth, base.browRidgeDepth ?? 1.0, 0.1, 2.5),
+    browRidgePosY: num(raw.browRidgePosY, base.browRidgePosY ?? 0.0, -0.05, 0.05),
+    browRidgeThickness: num(raw.browRidgeThickness, base.browRidgeThickness ?? 1.0, 0.25, 2.2),
+    browRidgeEdgeThickness: num(raw.browRidgeEdgeThickness, base.browRidgeEdgeThickness ?? 1.0, 0.15, 2.4),
+    browRidgeWidth: num(raw.browRidgeWidth, base.browRidgeWidth ?? 1.0, 0.6, 1.85),
+    browRidgeSpan: num(raw.browRidgeSpan, base.browRidgeSpan ?? 1.0, 0.4, 1.7),
+    browRidgeBackTaper: num(raw.browRidgeBackTaper, base.browRidgeBackTaper ?? 1.0, 0.3, 2.2),
+    browRidgeTipTaper: num(raw.browRidgeTipTaper, base.browRidgeTipTaper ?? 1.0, 0.2, 1.8),
+    browRidgeSharpness: num(raw.browRidgeSharpness, base.browRidgeSharpness ?? 0.65, 0.0, 1.0),
+    browRidgeTiltDeg: num(raw.browRidgeTiltDeg, base.browRidgeTiltDeg ?? 0, -35, 35),
+    browRidgeApplyAllEyes:
+      typeof raw.browRidgeApplyAllEyes === 'boolean'
+        ? raw.browRidgeApplyAllEyes
+        : base.browRidgeApplyAllEyes ?? true,
     browRidgeColor: hexColor(raw.browRidgeColor, base.browRidgeColor || headColor || base.head.color),
     snoutLength: normalizedSnoutLength,
     snoutWidth: normalizedSnoutWidth,
@@ -1621,6 +1643,16 @@ export function sanitizeCharacterMakerResult(
     lowerLeg: applyScale(base.lowerLeg, 'lowerLeg', hipsAndLegColor),
     beakStyle,
     beakLength: beakStyle !== 'none' ? Math.max(base.beakLength ?? 0.07, 0.065) : base.beakLength,
+    beakPosY: num(raw.beakPosY, base.beakPosY ?? 0, -0.08, 0.08),
+    beakPitchDeg: num(raw.beakPitchDeg, base.beakPitchDeg ?? 0, -40, 40),
+    beakRootThickness: num(raw.beakRootThickness, base.beakRootThickness ?? 1.0, 0.35, 2.2),
+    beakMidThickness: num(raw.beakMidThickness, base.beakMidThickness ?? 1.0, 0.35, 2.2),
+    beakTipThickness: num(raw.beakTipThickness, base.beakTipThickness ?? 1.0, 0.35, 2.2),
+    beakJoinFlatness: num(raw.beakJoinFlatness, base.beakJoinFlatness ?? 0.88, 0, 1),
+    beakOpenAtBase:
+      typeof raw.beakOpenAtBase === 'boolean'
+        ? raw.beakOpenAtBase
+        : base.beakOpenAtBase ?? true,
     beakColor: hexColor(raw.beakColor, base.beakColor ?? '#F59E0B'),
     noseStyle,
     noseColor: headColor ?? base.noseColor,
@@ -1657,6 +1689,9 @@ export function sanitizeCharacterMakerResult(
       base.earStyle
     ),
     earSize: num(raw.earSize, base.earSize, 0.4, 1.8),
+    earOffsetX: num(raw.earOffsetX, base.earOffsetX ?? 0, -0.09, 0.09),
+    earOffsetY: num(raw.earOffsetY, base.earOffsetY ?? 0, -0.14, 0.14),
+    earOffsetZ: num(raw.earOffsetZ, base.earOffsetZ ?? 0, -0.09, 0.09),
     earColor:
       typeof raw.earColor === 'string'
         ? hexColor(raw.earColor, base.earColor)

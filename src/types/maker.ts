@@ -3428,6 +3428,16 @@ export interface CharacterSurfaceCoatConfig {
   bellyFurLength?: number;
   /** Dedicated Belly pad fur density multiplier (0.2..3.0, default 1.2) */
   bellyFurDensity?: number;
+  /** Whether to use a separate fur/feather color on the belly patch */
+  useBellyFurColor?: boolean;
+  /** Separate root/base color for belly patch fur or feathers */
+  bellyFurColor?: string;
+  /** Separate tip highlight color for belly patch fur or feathers */
+  bellyFurTipColor?: string;
+  /** Normal outward offset for belly patch fur/feathers in meters (-0.006..0.032, default 0.0065) so belly coat sits proud over surrounding fur */
+  bellyFurOffset?: number;
+  /** Shorten & part surrounding darker body fur/feathers where their tips would hang over the belly patch (default true) */
+  bellyFurTrimOverlap?: boolean;
   /** Dedicated Ear fur length multiplier to keep ears neat (0..1.5, default 0.28) */
   earFurLengthScale?: number;
   /** Dedicated Ear fur thickness multiplier (0.1..1.5, default 0.5) */
@@ -3558,6 +3568,8 @@ export type CharacterPresetId =
   | 'storyOwl'
   | 'storyTweety';
 
+export type CharacterBellyPatchShape = 'oval' | 'chestBib' | 'teardrop' | 'shield' | 'hourglass';
+
 export interface CharacterMakerDoc {
   version: 1;
   presetId?: CharacterPresetId;
@@ -3567,9 +3579,13 @@ export interface CharacterMakerDoc {
   blendSmoothness: number;
   /** Body proportions & posture */
   shoulderWidth: number;
+  /** Vertical offset for shoulder / arm join height in meters (-0.08..0.18, default 0) */
+  shoulderHeightOffset?: number;
   hipWidth: number;
   armSpreadDeg: number; // T-pose / A-pose bind spread angle downward (5..55 deg)
   legStanceWidth: number;
+  /** Vertical offset for head / neck height in meters (-0.28..0.16, default 0; negative tucks head into shoulders) */
+  headHeightOffset?: number;
   headForwardTilt: number;
   snoutLength: number;
   snoutWidth: number;
@@ -3577,6 +3593,14 @@ export interface CharacterMakerDoc {
   /** Multi-segment sculpted muzzle (5 segments + optional rabbit/squirrel cheek split) */
   muzzle?: CharacterMuzzleConfig;
   bellyPatchEnabled: boolean;
+  /** Silhouette shape of the chest/belly patch */
+  bellyPatchShape?: CharacterBellyPatchShape;
+  /** Vertical chest height of the main belly patch (-0.35..1.0, higher covers upper chest/collar) */
+  bellyPatchTopHeight?: number;
+  /** Lower reach of the belly patch toward hips/pelvis (-0.35..0.65, default 0) */
+  bellyPatchBottomReach?: number;
+  /** How crisp vs softly blended the belly patch border is (0..1, default 0.78) */
+  bellyPatchEdgeCrispness?: number;
   /** How high the hourglass belly patch extends up the chest & neck toward the mouth base (0 = chest only, 1 = up neck to mouth base) */
   bellyPatchTopReach?: number;
   /** Horizontal width multiplier for the belly patch (0.45..1.65, default 1.0) */
@@ -3606,10 +3630,24 @@ export interface CharacterMakerDoc {
   browRidgeDepth?: number;
   /** Vertical position offset in meters (-0.05..0.05m, default 0) */
   browRidgePosY?: number;
-  /** Thickness of the brow ridge fleshy roll (0.4..2.4, default 1.0) */
+  /** Thickness of the brow ridge fleshy roll (0.25..2.2, default 1.0) */
   browRidgeThickness?: number;
-  /** Horizontal span / width from nose bridge to cheek (0.5..1.8, default 1.0) */
+  /** Thickness / roundness of the protruding hooded ridge end (0.15..2.4, default 1.0) */
+  browRidgeEdgeThickness?: number;
+  /** Horizontal widening of the overall brow ridge past the outside edges of the eye (0.6..1.85, default 1.0) */
+  browRidgeWidth?: number;
+  /** Arc wrap span from nose bridge to cheek (0.4..1.7, default 1.0) */
   browRidgeSpan?: number;
+  /** Back-to-head taper sweep (0.3..2.2, default 1.0) */
+  browRidgeBackTaper?: number;
+  /** Inner/outer corner end feather taper (0.2..1.8, default 1.0) */
+  browRidgeTipTaper?: number;
+  /** Crest lip definition from soft rounded roll (0) to crisp gecko ridge (1) */
+  browRidgeSharpness?: number;
+  /** Brow ridge tilt angle in degrees (-35 fierce .. 0 neutral .. +35 gentle) */
+  browRidgeTiltDeg?: number;
+  /** Whether sculpted brow ridges apply to all eye slots when eyeCount > 2 (default true) */
+  browRidgeApplyAllEyes?: boolean;
   /** Optional custom color for brow ridge (defaults to head color) */
   browRidgeColor?: string;
   neck: CharacterLimbProfile;
@@ -3650,6 +3688,12 @@ export interface CharacterMakerDoc {
   earStyle: CharacterEarStyle;
   earSize: number;
   earTilt: number;
+  /** Horizontal inward/outward ear placement offset in meters (-0.09..0.09) */
+  earOffsetX?: number;
+  /** Vertical up/down ear placement offset in meters (-0.14..0.14) */
+  earOffsetY?: number;
+  /** Forward/back ear placement offset in meters (-0.09..0.09) */
+  earOffsetZ?: number;
   earColor: string;
   innerEarEnabled?: boolean;
   /** Inner ear size multiplier relative to the outer ear (0.25..1.15, default 0.74) */
@@ -3705,8 +3749,15 @@ export interface CharacterMakerDoc {
   beakLength?: number;
   beakWidth?: number;
   beakHeight?: number;
+  beakPosY?: number;
+  beakPitchDeg?: number;
+  beakRootThickness?: number;
+  beakMidThickness?: number;
+  beakTipThickness?: number;
   beakHook?: number;
+  beakJoinFlatness?: number;
   beakOpen?: number;
+  beakOpenAtBase?: boolean;
   beakColor?: string;
   beakLowerColor?: string;
 
@@ -3770,6 +3821,7 @@ export interface CharacterMakerDoc {
 
   /** Optional per-side (Left / Right / Both) facial overrides */
   eyeSideConfig?: CharacterEyeSculptConfig;
+  browRidgeSideConfig?: CharacterBrowRidgeSculptConfig;
   eyebrowSideConfig?: CharacterEyebrowSculptConfig;
   mouthSideConfig?: CharacterMouthSculptConfig;
 
@@ -3831,6 +3883,28 @@ export interface CharacterEyebrowSideConfig {
   thickness: number;
   width: number;
   color: string;
+}
+
+export interface CharacterBrowRidgeSideConfig {
+  enabled: boolean;
+  size: number;
+  depth: number;
+  posY: number;
+  thickness: number;
+  edgeThickness: number;
+  width: number;
+  span: number;
+  backTaper: number;
+  tipTaper: number;
+  sharpness: number;
+  tiltDeg: number;
+  color: string;
+}
+
+export interface CharacterBrowRidgeSculptConfig {
+  mirrorSides: boolean;
+  left: CharacterBrowRidgeSideConfig;
+  right: CharacterBrowRidgeSideConfig;
 }
 
 export interface CharacterEyebrowSculptConfig {
