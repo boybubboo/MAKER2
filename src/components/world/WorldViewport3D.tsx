@@ -98,6 +98,12 @@ import {
   subscribeCustomTextureInvalidation,
 } from '../../three/customTextureManager';
 import { FxEmitterRuntime } from '../../three/fxEmitterRuntime';
+import {
+  RESET_SNOW_ACCUMULATION_EVENT,
+  SnowAccumulationController,
+  SnowDriftGustSystem,
+  syncWorldSnowCoverage,
+} from '../../three/snowWeatherSystem';
 import { getBuildingBlockDimensions } from '../../three/buildingBlocks';
 import { PostProcessingPipeline } from '../../three/postProcessingPipeline';
 import { MechanismRuntimeController } from '../../three/mechanismController';
@@ -530,6 +536,8 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     islandHandles: IslandSceneHandles | null;
     wildlifeSystem: WildlifeFlockingSystem | null;
     weatherPoints: THREE.Points | null;
+    snowDriftSystem: SnowDriftGustSystem | null;
+    snowAccum: SnowAccumulationController;
     selectionRing: THREE.Mesh;
     brushGroup: THREE.Group;
     brushOuterMat: THREE.MeshBasicMaterial;
@@ -884,6 +892,8 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       islandHandles: null,
       wildlifeSystem: null,
       weatherPoints: null,
+      snowDriftSystem: null,
+      snowAccum: new SnowAccumulationController(),
       selectionRing,
       brushGroup,
       brushOuterMat,
@@ -2339,6 +2349,29 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
           refs.dropPreviewGroup.rotation.y += dt * 1.6;
         }
 
+        // Live snow accumulation on terrain/mountains/trees/rocks/bushes/roads/grass + intermittent wind-blown sky drifts
+        const curWind = curLevel.wind ?? 0.45;
+        const snowCov = refs.snowAccum.update(
+          dt,
+          curLevel.weather,
+          curLevel.snowAccumulation,
+          curLevel.snowAutoAccumulate,
+          curWind
+        );
+        syncWorldSnowCoverage(snowCov);
+        if (refs.snowDriftSystem) {
+          refs.snowDriftSystem.update(
+            dt,
+            t,
+            curWind,
+            curLevel.snowDriftIntensity ?? 0.68,
+            refs.camera,
+            refs.controls.target.x,
+            refs.controls.target.y,
+            refs.controls.target.z
+          );
+        }
+
         // Weather particle animation (throttled ~30Hz GPU buffer upload)
         if (refs.weatherPoints) {
           weatherSyncTimer += dt;
@@ -2347,6 +2380,8 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
             weatherSyncTimer = 0;
             const posAttr = refs.weatherPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
             const kind = refs.weatherPoints.userData.weather;
+            const gustSurge = refs.snowDriftSystem?.currentGustSurge ?? 0;
+            const snowWindPush = curWind * 3.4 + gustSurge * 4.8;
             for (let i = 0; i < posAttr.count; i++) {
               let px = posAttr.getX(i);
               let py = posAttr.getY(i);
@@ -2369,8 +2404,14 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
               } else {
                 const isStorm = kind === 'storm';
                 const isRain = kind === 'rain' || isStorm;
-                py -= wDt * (isStorm ? 26 : isRain ? 18 : 3.2);
-                px += isStorm ? wDt * 7.5 : isRain ? wDt * 1.4 : Math.sin(t + i) * wDt * 0.6;
+                if (isRain) {
+                  py -= wDt * (isStorm ? 26 : 18);
+                  px += isStorm ? wDt * 7.5 : wDt * 1.4;
+                } else {
+                  py -= wDt * (2.6 + curWind * 0.45);
+                  px += wDt * (snowWindPush * 0.84 + Math.sin(t * 1.15 + i) * 0.9);
+                  pz += wDt * (snowWindPush * 0.54 + Math.cos(t * 0.95 + i * 0.7) * 0.6);
+                }
                 if (py < -2) {
                   py = 26;
                   px = (Math.random() - 0.5) * 260;
@@ -2770,6 +2811,9 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
         sceneRefs.current.islandHandles?.volumetricAtmosphere?.dispose();
         sceneRefs.current.wildlifeSystem?.dispose();
         sceneRefs.current.wildlifeSystem = null;
+        sceneRefs.current.snowDriftSystem?.dispose();
+        sceneRefs.current.snowDriftSystem = null;
+        syncWorldSnowCoverage(0);
         sceneRefs.current.islandHandles = null;
         sceneRefs.current.groundMeshes = [];
         sceneRefs.current.animatedVillageGroups = [];
@@ -2964,7 +3008,16 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     worldMap,
   ]);
 
-  // Lightweight weather particle rebuild
+  // Reset snow accumulation to fresh dusting when requested by World Builder UI
+  useEffect(() => {
+    const onResetSnow = () => {
+      sceneRefs.current?.snowAccum.resetToFreshDusting();
+    };
+    window.addEventListener(RESET_SNOW_ACCUMULATION_EVENT, onResetSnow);
+    return () => window.removeEventListener(RESET_SNOW_ACCUMULATION_EVENT, onResetSnow);
+  }, []);
+
+  // Lightweight weather particle & intermittent sky snow drift rebuild
   useEffect(() => {
     const refs = sceneRefs.current;
     if (!refs) return;
@@ -2973,10 +3026,20 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       disposeObject3D(refs.weatherPoints);
       refs.weatherPoints = null;
     }
+    if (refs.snowDriftSystem) {
+      refs.scene.remove(refs.snowDriftSystem.group);
+      refs.snowDriftSystem.dispose();
+      refs.snowDriftSystem = null;
+    }
     const wp = buildWeatherParticles(level.weather);
     if (wp) {
       refs.weatherPoints = wp;
       refs.scene.add(wp);
+    }
+    if (level.weather === 'snow') {
+      const driftSys = new SnowDriftGustSystem();
+      refs.snowDriftSystem = driftSys;
+      refs.scene.add(driftSys.group);
     }
   }, [level.weather, level.id]);
 

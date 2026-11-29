@@ -26,6 +26,8 @@ class MakerAudioEngine {
   private rawVoiceCache = new Map<string, { buffer: ArrayBuffer; mimeType: string }>();
   private activeVoice: ActiveVoicePlayback | null = null;
   private voiceTokenCounter = 0;
+  private splashNoiseBuffer: AudioBuffer | null = null;
+  private chopNoiseBuffer: AudioBuffer | null = null;
 
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -302,12 +304,16 @@ class MakerAudioEngine {
         tone(1046.5, 1046.5, 0.42, 'triangle', 0.16, 0.38);
         break;
       case 'splash': {
-        // Soft filtered water burst + bubbly droplet blips
-        const bufLen = Math.floor(ctx.sampleRate * 0.22);
-        const buf = ctx.createBuffer(1, bufLen, ctx.sampleRate);
-        const data = buf.getChannelData(0);
-        for (let i = 0; i < bufLen; i++) {
-          data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufLen * 0.36));
+        // Soft filtered water burst + bubbly droplet blips (cached noise buffer per AudioContext)
+        let buf = this.splashNoiseBuffer;
+        if (!buf || buf.sampleRate !== ctx.sampleRate) {
+          const bufLen = Math.floor(ctx.sampleRate * 0.22);
+          buf = ctx.createBuffer(1, bufLen, ctx.sampleRate);
+          const data = buf.getChannelData(0);
+          for (let i = 0; i < bufLen; i++) {
+            data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufLen * 0.36));
+          }
+          this.splashNoiseBuffer = buf;
         }
         const src = ctx.createBufferSource();
         src.buffer = buf;
@@ -328,12 +334,16 @@ class MakerAudioEngine {
         break;
       }
       case 'chop': {
-        // Crisp woody axe thwack + short fibrous crack
-        const bufLen = Math.floor(ctx.sampleRate * 0.11);
-        const buf = ctx.createBuffer(1, bufLen, ctx.sampleRate);
-        const data = buf.getChannelData(0);
-        for (let i = 0; i < bufLen; i++) {
-          data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufLen * 0.22));
+        // Crisp woody axe thwack + short fibrous crack (cached noise buffer per AudioContext)
+        let buf = this.chopNoiseBuffer;
+        if (!buf || buf.sampleRate !== ctx.sampleRate) {
+          const bufLen = Math.floor(ctx.sampleRate * 0.11);
+          buf = ctx.createBuffer(1, bufLen, ctx.sampleRate);
+          const data = buf.getChannelData(0);
+          for (let i = 0; i < bufLen; i++) {
+            data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufLen * 0.22));
+          }
+          this.chopNoiseBuffer = buf;
         }
         const src = ctx.createBufferSource();
         src.buffer = buf;

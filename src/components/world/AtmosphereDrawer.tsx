@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Clock, CloudFog, CloudSun, Film, Mountain, Sun, Trash2, Trees, Wind, X } from 'lucide-react';
+import { Clock, CloudFog, CloudSun, Film, Mountain, RotateCcw, Snowflake, Sun, Trash2, Trees, Wind, X } from 'lucide-react';
 import {
   Biomes,
   SkyPresets,
@@ -15,6 +15,7 @@ import { getEnvironmentType, uid } from '../../utils/terrain';
 import { MakerIcon } from '../shared/IconMap';
 import { FieldLabel } from '../shared/MakerUI';
 import { PostProcessingPanel } from './PostProcessingPanel';
+import { dispatchResetSnowAccumulation } from '../../three/snowWeatherSystem';
 
 function formatClock(hour: number): string {
   const h = Math.floor(hour) % 24;
@@ -310,7 +311,17 @@ export const AtmosphereDrawer: React.FC<{ store: MakerStore }> = ({ store }) => 
                     key={w.id}
                     type="button"
                     onClick={() =>
-                      store.updateLevel('change weather', (lvl) => ({ ...lvl, weather: w.id }))
+                      store.updateLevel('change weather', (lvl) =>
+                        w.id === 'snow'
+                          ? {
+                              ...lvl,
+                              weather: 'snow',
+                              snowAccumulation: lvl.snowAccumulation ?? 0.78,
+                              snowAutoAccumulate: lvl.snowAutoAccumulate ?? true,
+                              snowDriftIntensity: lvl.snowDriftIntensity ?? 0.68,
+                            }
+                          : { ...lvl, weather: w.id }
+                      )
                     }
                     className={`flex items-center justify-center gap-1 py-1.5 px-2 rounded-xl text-[11px] font-semibold ${
                       active
@@ -355,6 +366,73 @@ export const AtmosphereDrawer: React.FC<{ store: MakerStore }> = ({ store }) => 
                 className="w-full accent-[#38BDF8]"
               />
             </div>
+
+            {currentLevel.weather === 'snow' && (
+              <div className="pt-2 mt-1 border-t border-slate-200/70 dark:border-white/[0.06] space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#0284C7] dark:text-[#7DD3FC]">
+                    <Snowflake size={11} />
+                    <span>Snow Cover &amp; Sky Drifts</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => dispatchResetSnowAccumulation()}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-[#38BDF8]/15 text-[#0284C7] dark:text-[#7DD3FC] hover:bg-[#38BDF8]/25"
+                  >
+                    <RotateCcw size={9} />
+                    <span>Fresh Dusting</span>
+                  </button>
+                </div>
+                <div className="space-y-1">
+                  <div className="flex justify-between text-[11px] font-semibold">
+                    <span className="text-slate-600 dark:text-[#949BB0]">Snow Cover</span>
+                    <span className="tabular-nums text-[#38BDF8] font-bold">
+                      {Math.round((currentLevel.snowAccumulation ?? 0.78) * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    value={currentLevel.snowAccumulation ?? 0.78}
+                    onChange={(e) =>
+                      store.updateLevel(
+                        'adjust snow accumulation',
+                        (lvl) => ({ ...lvl, snowAccumulation: Number(e.target.value) }),
+                        false
+                      )
+                    }
+                    className="w-full accent-[#38BDF8]"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <div className="flex justify-between text-[11px] font-semibold">
+                    <span className="text-slate-600 dark:text-[#949BB0]">Sky Snow Drift</span>
+                    <span className="tabular-nums text-[#38BDF8] font-bold">
+                      {(currentLevel.snowDriftIntensity ?? 0.68) <= 0.02
+                        ? 'Off'
+                        : `${Math.round((currentLevel.snowDriftIntensity ?? 0.68) * 100)}%`}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    value={currentLevel.snowDriftIntensity ?? 0.68}
+                    onChange={(e) =>
+                      store.updateLevel(
+                        'adjust snow drift intensity',
+                        (lvl) => ({ ...lvl, snowDriftIntensity: Number(e.target.value) }),
+                        false
+                      )
+                    }
+                    className="w-full accent-[#38BDF8]"
+                  />
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Post Processing Quick Controls */}

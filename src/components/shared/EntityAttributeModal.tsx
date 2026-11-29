@@ -43,6 +43,12 @@ import type {
   ObjectInteractionCalibration,
 } from '../../types/maker';
 import { OBJECT_INTERACTION_ATTRIBUTES } from '../../data/motionLibrary';
+import {
+  isStorybookAnimalMeta,
+  isStorybookBearMeta,
+  resolveEffectiveAutoHeadFocus,
+  resolveEffectiveStrollSkill,
+} from '../../data/storybookAnimalSkills';
 import { AssetThumbnail } from './AssetThumbnail';
 import { ChatBubbleStudioModal } from './ChatBubbleStudioModal';
 import { DialogueVoiceEditor } from './DialogueVoiceEditor';
@@ -431,6 +437,47 @@ export const EntityAttributeModal: React.FC<{ store: MakerStore }> = ({ store })
                     </div>
                   </div>
                 )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-slate-200/70 dark:border-white/[0.06]">
+                  <label className="flex items-start justify-between gap-2 px-3 py-2 rounded-xl bg-white dark:bg-[#171A23] border border-slate-200/70 dark:border-white/[0.08] cursor-pointer">
+                    <span className="min-w-0">
+                      <span className="block text-xs font-bold">Stroll Skill</span>
+                      <span className="block text-[10px] text-slate-500 dark:text-[#949BB0] leading-snug">
+                        Stroll roads &amp; bridges, sit on rocks/logs/stumps &amp; wave
+                      </span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={resolveEffectiveStrollSkill(entity, boundAsset)}
+                      onChange={(e) =>
+                        store.updateEntity(entity.id, 'toggle stroll skill', (ent) => ({
+                          ...ent,
+                          strollSkillEnabled: e.target.checked,
+                        }))
+                      }
+                      className="accent-[#7C5CFF] w-4 h-4 mt-0.5 shrink-0"
+                    />
+                  </label>
+                  <label className="flex items-start justify-between gap-2 px-3 py-2 rounded-xl bg-white dark:bg-[#171A23] border border-slate-200/70 dark:border-white/[0.08] cursor-pointer">
+                    <span className="min-w-0">
+                      <span className="block text-xs font-bold">Auto Head Focus</span>
+                      <span className="block text-[10px] text-slate-500 dark:text-[#949BB0] leading-snug">
+                        Look toward characters entering view nearby
+                      </span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={resolveEffectiveAutoHeadFocus(entity, boundAsset)}
+                      onChange={(e) =>
+                        store.updateEntity(entity.id, 'toggle auto head focus', (ent) => ({
+                          ...ent,
+                          autoHeadFocus: e.target.checked,
+                        }))
+                      }
+                      className="accent-[#20B46A] w-4 h-4 mt-0.5 shrink-0"
+                    />
+                  </label>
+                </div>
               </div>
             )}
 
@@ -1115,6 +1162,50 @@ export const EntityAttributeModal: React.FC<{ store: MakerStore }> = ({ store })
                   placeholder="Default speech shown when placed as an NPC or Enemy…"
                   className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#1F2430] text-xs font-medium resize-none border border-slate-200/70 dark:border-white/[0.08]"
                 />
+              </div>
+            )}
+
+            {assetMeta.category === 'character' && (
+              <div className="space-y-2">
+                <FieldLabel text="Default Behavior Skills" />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <label className="flex items-start justify-between gap-2 px-3 py-2.5 rounded-2xl bg-slate-100 dark:bg-[#1F2430] border border-slate-200/70 dark:border-white/[0.08] cursor-pointer">
+                    <span className="min-w-0">
+                      <span className="block text-xs font-bold">Stroll Skill</span>
+                      <span className="block text-[10px] text-slate-500 dark:text-[#949BB0] leading-snug">
+                        Walk roads &amp; trails, sit on rocks/logs/stumps &amp; wave
+                      </span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={
+                        assetMeta.defaultStrollSkill !== undefined
+                          ? assetMeta.defaultStrollSkill
+                          : isStorybookBearMeta(assetMeta)
+                      }
+                      onChange={(e) => saveMetaPatch({ defaultStrollSkill: e.target.checked })}
+                      className="accent-[#7C5CFF] w-4 h-4 mt-0.5 shrink-0"
+                    />
+                  </label>
+                  <label className="flex items-start justify-between gap-2 px-3 py-2.5 rounded-2xl bg-slate-100 dark:bg-[#1F2430] border border-slate-200/70 dark:border-white/[0.08] cursor-pointer">
+                    <span className="min-w-0">
+                      <span className="block text-xs font-bold">Auto Head Focus</span>
+                      <span className="block text-[10px] text-slate-500 dark:text-[#949BB0] leading-snug">
+                        Turn head to watch nearby characters in view
+                      </span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={
+                        assetMeta.defaultAutoHeadFocus !== undefined
+                          ? assetMeta.defaultAutoHeadFocus
+                          : isStorybookAnimalMeta(assetMeta)
+                      }
+                      onChange={(e) => saveMetaPatch({ defaultAutoHeadFocus: e.target.checked })}
+                      className="accent-[#20B46A] w-4 h-4 mt-0.5 shrink-0"
+                    />
+                  </label>
+                </div>
               </div>
             )}
 

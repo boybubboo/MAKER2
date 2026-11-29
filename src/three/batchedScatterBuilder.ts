@@ -26,6 +26,7 @@ import {
 } from './nodeMaterialUtils';
 import type { VisualStyleId, WeatheringPreset } from '../types/maker';
 import { attachBotwPainterlyShader, getSharedBotwUniforms } from './botwStyleUtils';
+import { applyWorldSnowRgbTsl } from './snowWeatherSystem';
 
 export interface ScatterBatchMaterialOptions {
   style: VisualStyleId;
@@ -85,7 +86,9 @@ export function getSharedScatterBatchBaseMaterial(
     side: opts.doubleSide ? THREE.DoubleSide : THREE.FrontSide,
   });
   phys.positionNode = buildPositionNode();
-  phys.colorNode = buildWeatheringColorTsl(vec3(materialColor));
+  phys.colorNode = applyWorldSnowRgbTsl(buildWeatheringColorTsl(vec3(materialColor)), {
+    isFoliage: !opts.isMatte,
+  });
   phys.roughnessNode = buildWeatheringRoughnessTsl();
   phys.diffuseRoughnessNode = materialDiffuseRoughness;
   attachBotwPainterlyShader(phys, {
@@ -93,6 +96,7 @@ export function getSharedScatterBatchBaseMaterial(
     rimStrengthScale: 0.85,
     shadowLiftScale: 0.85,
     translucencyScale: opts.isMatte ? 0.0 : 0.9,
+    skipWorldSnow: true,
   });
   applyWeatheringUserData(phys.userData, {
     tintHex: '#ffffff',

@@ -72,6 +72,11 @@ import {
   type StudioActorDescriptor,
   type StudioContextPropsState,
 } from '../../three/universalMotionAdapter';
+import {
+  isStorybookAnimalMeta,
+  STORYBOOK_ALL_SKILL_SLOTS,
+} from '../../data/storybookAnimalSkills';
+import { MOTION_SLOT_METADATA } from '../../data/motionLibrary';
 import type {
   BonePoseAngles,
   CustomAssetMeta,
@@ -1381,10 +1386,15 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         : store.currentProject?.customPoseLibrary ?? [],
     [selectedAsset, store.currentProject?.customPoseLibrary]
   );
-  const revealedSlots = useMemo(
-    () => getSlotsForActorCategory(selectedActor?.category ?? 'hero', activeArchetype),
-    [selectedActor?.category, activeArchetype]
-  );
+  const revealedSlots = useMemo(() => {
+    const base = getSlotsForActorCategory(selectedActor?.category ?? 'hero', activeArchetype);
+    if (!isStorybookAnimalMeta(selectedAsset)) return base;
+    const seen = new Set(base.map((s) => s.slot));
+    const extra = MOTION_SLOT_METADATA.filter(
+      (m) => STORYBOOK_ALL_SKILL_SLOTS.includes(m.slot) && !seen.has(m.slot)
+    );
+    return [...base, ...extra];
+  }, [selectedActor?.category, activeArchetype, selectedAsset]);
   const isCurrentDefault = Boolean(
     savedPresetId && resolvedActorLibrary.defaultSlotPresets?.[draft.slot] === savedPresetId
   );

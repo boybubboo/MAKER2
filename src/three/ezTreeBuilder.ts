@@ -31,6 +31,7 @@ import type {
   VisualStyleId,
 } from '../types/maker';
 import { attachBotwPainterlyShader } from './botwStyleUtils';
+import { applyWorldSnowRgbTsl } from './snowWeatherSystem';
 import { applyHsvShiftLinearTsl, safeMaterialReference, upgradeToNodeMaterial } from './nodeMaterialUtils';
 import { getTerrainTextureAtlas } from './proceduralTextures';
 import { deriveNormalMapFromImageTexture } from './treeBarkTextures';
@@ -373,12 +374,13 @@ function patchEzTreeNodeMaterial(
       // `nodeMat.map = mapTex` already folds map texture RGBA into `materialColor` (vec4)
       const baseRgb = materialColor.rgb.mul(vertexColor().rgb);
       const shiftedRgb = applyHsvShiftLinearTsl(baseRgb, vPaintHsv);
+      const snowedRgb = applyWorldSnowRgbTsl(shiftedRgb.rgb, { isFoliage: opts.isLeaves });
       if (opts.isLeaves) {
         const texSample = texture(mapTex, uv());
         _ezOpacityNodeCache.set(colKey, texSample.a);
-        cachedCol = vec4(shiftedRgb.rgb, texSample.a) as unknown as ReturnType<typeof vec4>;
+        cachedCol = vec4(snowedRgb, texSample.a) as unknown as ReturnType<typeof vec4>;
       } else {
-        cachedCol = vec4(shiftedRgb.rgb, float(1.0)) as unknown as ReturnType<typeof vec4>;
+        cachedCol = vec4(snowedRgb, float(1.0)) as unknown as ReturnType<typeof vec4>;
       }
       _ezColNodeCache.set(colKey, cachedCol);
     }
@@ -392,12 +394,13 @@ function patchEzTreeNodeMaterial(
       nodeMat.side = THREE.DoubleSide;
     }
   } else {
-    const colKey = `ez_nomap`;
+    const colKey = `ez_nomap_${opts.isLeaves ? 'L' : 'B'}`;
     let cachedCol = _ezColNodeCache.get(colKey);
     if (!cachedCol) {
       const baseRgb = materialColor.rgb.mul(vertexColor().rgb);
       const shiftedRgb = applyHsvShiftLinearTsl(baseRgb, vPaintHsv);
-      cachedCol = vec4(shiftedRgb.rgb, float(1.0)) as unknown as ReturnType<typeof vec4>;
+      const snowedRgb = applyWorldSnowRgbTsl(shiftedRgb.rgb, { isFoliage: opts.isLeaves });
+      cachedCol = vec4(snowedRgb, float(1.0)) as unknown as ReturnType<typeof vec4>;
       _ezColNodeCache.set(colKey, cachedCol);
     }
     nodeMat.colorNode = cachedCol;
@@ -408,6 +411,7 @@ function patchEzTreeNodeMaterial(
     rimStrengthScale: opts.isLeaves ? 0.92 : 0.72,
     shadowLiftScale: 0.85,
     translucencyScale: opts.isLeaves ? 1.0 : 0.0,
+    skipWorldSnow: true,
   });
   nodeMat.needsUpdate = true;
   return nodeMat;

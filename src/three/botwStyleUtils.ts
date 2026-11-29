@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { MeshPhysicalNodeMaterial, type NodeMaterial } from 'three/webgpu';
 import {
+  Fn,
+  If,
   abs,
   cameraPosition,
   clamp,
@@ -27,6 +29,7 @@ import {
 } from 'three/tsl';
 import type { TerrainQualityTier, VisualStyleId } from '../types/maker';
 import { upgradeToNodeMaterial } from './nodeMaterialUtils';
+import { computeWorldSnowMaskTsl, getSharedSnowUniforms } from './snowWeatherSystem';
 
 export interface BotwAtmosphereInput {
   zenithColor: THREE.Color;
@@ -207,8 +210,15 @@ export function syncBotwSceneFog(
 ): number {
   const baseFog = env === 'dungeon' ? 0.015 : skyId === 'golden' ? 0.00135 : 0.00072;
   const fogDensity = baseFog + fogSlider * 0.0052;
-  scene.fog = new THREE.FogExp2(atmo.fogColor.getHex(), fogDensity);
-  scene.fogNode = null as any;
+  if (scene.fog instanceof THREE.FogExp2) {
+    scene.fog.color.copy(atmo.fogColor);
+    scene.fog.density = fogDensity;
+  } else {
+    scene.fog = new THREE.FogExp2(atmo.fogColor.getHex(), fogDensity);
+  }
+  if (scene.fogNode !== null && scene.fogNode !== undefined) {
+    scene.fogNode = null as any;
+  }
 
   let fogU = scene.userData.botwFogUniforms as BotwFogUniformBundle | undefined;
   if (!fogU) {
@@ -285,6 +295,7 @@ export interface AttachBotwOptions {
   rimStrengthScale?: number;
   shadowLiftScale?: number;
   translucencyScale?: number;
+  skipWorldSnow?: boolean;
 }
 
 type TslEmissiveNode = ReturnType<typeof materialEmissive.add>;
@@ -297,6 +308,7 @@ const _botwDefaultEmissiveCache = new Map<string, TslEmissiveNode>();
  * - Grazing sky/sun rim catchlight (separates silhouettes without dark ink outlines)
  * - Cool sky-tinted shadow lift (eliminates muddy black/grey shadows)
  * - Optional backlit foliage subsurface scattering glow
+ * - Dynamic world snow cap on static world geometry (roofs, props, vista mountains & trees)
  * Preserves any existing `material.emissive` contribution.
  */
 export function attachBotwPainterlyShader(
@@ -312,7 +324,8 @@ export function attachBotwPainterlyShader(
   const shadowScale = opts.shadowLiftScale ?? 1.0;
   const sssScale = opts.translucencyScale ?? 1.0;
   const isFoliage = Boolean(opts.isFoliage);
-  const cacheKey = `${isFoliage ? 1 : 0}|${rimScale}|${shadowScale}|${sssScale}`;
+  const skipWorldSnow = Boolean(opts.skipWorldSnow);
+  const cacheKey = `${isFoliage ? 1 : 0}|${rimScale}|${shadowScale}|${sssScale}|${skipWorldSnow ? 0 : 1}`;
 
   let extraLight = _botwExtraLightCache.get(cacheKey);
   if (!extraLight) {
@@ -357,6 +370,24 @@ export function attachBotwPainterlyShader(
       built = min(built.add(sss), vec3(0.42));
     } else {
       built = min(built, vec3(0.48));
+    }
+
+    if (!skipWorldSnow) {
+      const snowCapDelta = Fn(() => {
+        const uSnow = getSharedSnowUniforms();
+        const delta = vec3(0.0).toVar();
+        If(uSnow.uSnowCoverage.greaterThan(0.002), () => {
+          const snowMask = computeWorldSnowMaskTsl({ isFoliage });
+          const snowSun = u.uSunColor.mul(clamp(ndl.mul(0.52).add(0.48), 0.14, 1.0)).mul(0.52);
+          const snowSky = mix(u.uSkyHorizon, u.uSkyZenith, clamp(nW.y.mul(0.5).add(0.5), 0.0, 1.0)).mul(0.38);
+          const dayFactor = float(1.0).sub(u.uNightFactor.mul(0.76));
+          const snowLit = snowSun.add(snowSky).mul(dayFactor);
+          const albedoLift = max(vec3(0.0), vec3(uSnow.uSnowTint.r, uSnow.uSnowTint.g, uSnow.uSnowTint.b).sub(diffuseColor.rgb));
+          delta.assign(albedoLift.mul(snowMask).mul(snowLit));
+        });
+        return delta;
+      })();
+      built = built.add(snowCapDelta);
     }
 
     extraLight = built as unknown as TslEmissiveNode;
@@ -449,21 +480,25 @@ export function applyBotwStyleToObject(
   convertedCache?: Map<THREE.Material, THREE.Material>
 ): void {
   const converted = convertedCache ?? new Map<THREE.Material, THREE.Material>();
-  const mapMat = (m: THREE.Material) => {
-    const existing = converted.get(m);
+  const convertedNoSnow = new Map<THREE.Material, THREE.Material>();
+  const mapMat = (m: THREE.Material, forceNoSnow: boolean) => {
+    const cache = forceNoSnow && !opts.skipWorldSnow ? convertedNoSnow : converted;
+    const existing = cache.get(m);
     if (existing) return existing;
-    const adapted = adaptMaterialForVisualStyle(m, style, opts);
-    converted.set(m, adapted);
+    const effectiveOpts = forceNoSnow && !opts.skipWorldSnow ? { ...opts, skipWorldSnow: true } : opts;
+    const adapted = adaptMaterialForVisualStyle(m, style, effectiveOpts);
+    cache.set(m, adapted);
     return adapted;
   };
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh || !mesh.material) return;
     if (mesh.userData?.skipBotwStyle) return;
+    const isSkinned = Boolean((mesh as THREE.SkinnedMesh).isSkinnedMesh);
     if (Array.isArray(mesh.material)) {
-      mesh.material = mesh.material.map(mapMat);
+      mesh.material = mesh.material.map((m) => mapMat(m, isSkinned));
     } else {
-      mesh.material = mapMat(mesh.material);
+      mesh.material = mapMat(mesh.material, isSkinned);
     }
   });
 }

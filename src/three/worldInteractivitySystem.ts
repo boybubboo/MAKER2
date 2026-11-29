@@ -56,6 +56,7 @@ export interface PushableStoneBlock {
   rewardKind: 'chest' | 'coins';
   scrapeSoundCooldown: number;
   dustCooldown: number;
+  plateMesh?: THREE.Mesh | null;
 }
 
 export interface GrabbableWallTorch {
@@ -1222,6 +1223,11 @@ export class WorldInteractivitySystem {
     callbacks: WorldInteractivityCallbacks,
     collisionCtx?: CollisionFilterContext
   ): { x: number; z: number; pushing: boolean; pushYaw: number } {
+    if (this.pushBlocks.length === 0) {
+      this.isPushingStone = false;
+      this.pushingYaw = 0;
+      return { x: heroX, z: heroZ, pushing: false, pushYaw: 0 };
+    }
     const safeDt = Math.min(0.05, Math.max(0.001, dt));
     let hx = heroX;
     let hz = heroZ;
@@ -1233,8 +1239,11 @@ export class WorldInteractivitySystem {
       if (blk.scrapeSoundCooldown > 0) blk.scrapeSoundCooldown -= safeDt;
       if (blk.dustCooldown > 0) blk.dustCooldown -= safeDt;
 
-      // Keep switch plate animated cleanly
-      const plate = blk.switchMesh.getObjectByName('switch-plate') as THREE.Mesh | undefined;
+      // Keep switch plate animated cleanly (cached reference, zero per-frame scene traversal)
+      if (blk.plateMesh === undefined) {
+        blk.plateMesh = (blk.switchMesh.getObjectByName('switch-plate') as THREE.Mesh | undefined) ?? null;
+      }
+      const plate = blk.plateMesh;
       if (plate) {
         const targetPlateY = blk.solved ? 0.015 : 0.06;
         plate.position.y = THREE.MathUtils.damp(plate.position.y, targetPlateY, 8, safeDt);

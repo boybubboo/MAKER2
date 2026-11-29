@@ -147,6 +147,7 @@ export class VolumetricAtmosphereSystem {
       this.dustSpeeds[i] = 0.4 + Math.random() * 0.8;
     }
     this.dustGeo.setAttribute('position', new THREE.BufferAttribute(this.dustPositions, 3));
+    this.dustGeo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(this.dustCount * 2), 2));
 
     this.dustMaterial = new THREE.PointsMaterial({
       size: 0.32,

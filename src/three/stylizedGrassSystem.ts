@@ -49,6 +49,7 @@ import {
   createDriftingCloudShadowNode,
   getSharedBotwUniforms,
 } from './botwStyleUtils';
+import { getSharedSnowUniforms } from './snowWeatherSystem';
 import {
   ensureUpgradedTerrain,
   getTerrainRadius,
@@ -1078,7 +1079,25 @@ function createGrassNodeMaterial(opts: {
     // Blend blade roots & lower body softly toward the underlying painted terrain color map
     const groundBlendFactor = clamp(float(0.52).sub(vHeight.mul(0.24)), 0.16, 0.52);
     const groundMatched = styledCol.mul(vGroundTint).mul(1.26);
-    const baseCol = mix(styledCol, groundMatched, groundBlendFactor);
+    const baseCol = mix(styledCol, groundMatched, groundBlendFactor).toVar();
+
+    // Dynamic snowfall frosting on grass blades (tips frost first, meadows blanket smoothly)
+    const uSnow = getSharedSnowUniforms();
+    const grassSnowAmt = float(0.0).toVar();
+    If(uSnow.uSnowCoverage.greaterThan(0.002), () => {
+      const sN1 = sin(vWorldPos.x.mul(0.21).add(cos(vWorldPos.z.mul(0.18)).mul(1.2)))
+        .mul(cos(vWorldPos.z.mul(0.23).sub(vWorldPos.x.mul(0.15))))
+        .mul(0.5)
+        .add(0.5);
+      const sN2 = sin(vWorldPos.x.mul(0.78).sub(vWorldPos.z.mul(0.64))).mul(0.5).add(0.5);
+      const drift = sN1.mul(0.65).add(sN2.mul(0.35));
+      const tipBias = smoothstep(0.1, 0.88, vHeight).mul(0.42).add(0.58);
+      const thresh = float(1.0).sub(uSnow.uSnowCoverage);
+      const mask = smoothstep(thresh.sub(0.25), thresh.add(0.18), drift.mul(0.55).add(tipBias.mul(0.58)))
+        .mul(smoothstep(0.0, 0.12, uSnow.uSnowCoverage));
+      grassSnowAmt.assign(clamp(mask, 0.0, 0.94));
+      baseCol.assign(mix(baseCol, vec3(uSnow.uSnowTint.r, uSnow.uSnowTint.g, uSnow.uSnowTint.b), grassSnowAmt));
+    });
 
     const camDist = length(cameraPosition.sub(vWorldPos));
     const nearNormalMix = float(1.0).sub(smoothstep(9.0, 28.0, camDist));
@@ -1124,7 +1143,8 @@ function createGrassNodeMaterial(opts: {
       .mul(uTipGlow)
       .mul(sssDistScale)
       .mul(cloudShade)
-      .mul(clamp(uSunIntensity.mul(0.65), 0.15, 1.2));
+      .mul(clamp(uSunIntensity.mul(0.65), 0.15, 1.2))
+      .mul(float(1.0).sub(grassSnowAmt.mul(0.82)));
 
     const shadowMask = clamp(float(0.52).sub(ndl.mul(0.52)), 0.0, 1.0);
     const coolShadowTint = baseCol.mul(uShadowCoolColor).mul(shadowMask).mul(uShadowLiftStrength);

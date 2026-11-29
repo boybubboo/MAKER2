@@ -39,6 +39,12 @@ import {
   updateSkyClouds,
 } from '../../three/islandScene';
 import { computeWeatherWindFactor } from '../../three/canopyClusterBuilder';
+import {
+  RESET_SNOW_ACCUMULATION_EVENT,
+  SnowAccumulationController,
+  SnowDriftGustSystem,
+  getSnowflakeSpriteTexture,
+} from '../../three/snowWeatherSystem';
 import { forceReleaseRendererContext } from '../../three/webglUtils';
 import type { GameLevel, PostProcessingConfig } from '../../types/maker';
 import type { AtmosphereSectionId } from '../../utils/editorPrefs';
@@ -441,6 +447,7 @@ export const AtmospherePreviewViewport: React.FC<AtmospherePreviewViewportProps>
     }
     const dustGeo = new THREE.BufferGeometry();
     dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3));
+    dustGeo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(dustCount * 2), 2));
     const dustTex = createSoftParticleTexture();
     const dustMat = new THREE.PointsMaterial({
       size: 0.34,
@@ -454,20 +461,35 @@ export const AtmospherePreviewViewport: React.FC<AtmospherePreviewViewportProps>
     const dustPoints = new THREE.Points(dustGeo, dustMat);
     scene.add(dustPoints);
 
-    // 7. Localized Weather Particles Helper
+    // 7. Localized Weather Particles & Sky Snow Drifts Helper
     let weatherPoints: THREE.Points | null = null;
+    let snowDriftSystem: SnowDriftGustSystem | null = null;
+    const snowAccum = new SnowAccumulationController();
+    const baseTerrainCol = new THREE.Color('#65A852');
+    const baseFoliageCol = new THREE.Color('#3F8739');
+    const baseMountainCol = new THREE.Color('#5A6D82');
+    const snowCol = new THREE.Color('#EEF5FF');
+    const onResetPreviewSnow = () => snowAccum.resetToFreshDusting();
+    window.addEventListener(RESET_SNOW_ACCUMULATION_EVENT, onResetPreviewSnow);
+
     const rebuildWeather = (weather: GameLevel['weather']) => {
       if (weatherPoints) {
         scene.remove(weatherPoints);
         disposeObject3D(weatherPoints);
         weatherPoints = null;
       }
+      if (snowDriftSystem) {
+        scene.remove(snowDriftSystem.group);
+        snowDriftSystem.dispose();
+        snowDriftSystem = null;
+      }
       if (weather === 'none') return;
       const isFireflies = weather === 'fireflies';
       const isLeaves = weather === 'leaves';
       const isStorm = weather === 'storm';
       const isRain = weather === 'rain' || isStorm;
-      const count = isStorm ? 260 : isRain ? 180 : isFireflies ? 70 : isLeaves ? 80 : 140;
+      const isSnow = weather === 'snow';
+      const count = isStorm ? 260 : isRain ? 180 : isSnow ? 210 : isFireflies ? 70 : isLeaves ? 80 : 140;
       const pos = new Float32Array(count * 3);
       for (let i = 0; i < count; i++) {
         pos[i * 3] = (Math.random() - 0.5) * 28;
@@ -476,6 +498,7 @@ export const AtmospherePreviewViewport: React.FC<AtmospherePreviewViewportProps>
       }
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
       const mat = new THREE.PointsMaterial({
         color: isStorm
           ? '#98C7EB'
@@ -486,16 +509,21 @@ export const AtmospherePreviewViewport: React.FC<AtmospherePreviewViewportProps>
           : isLeaves
           ? '#F59E0B'
           : '#FFFFFF',
-        map: isFireflies ? dustTex : undefined,
-        size: isStorm ? 0.22 : isRain ? 0.18 : isFireflies ? 0.58 : isLeaves ? 0.36 : 0.28,
+        map: isFireflies ? dustTex : isSnow ? getSnowflakeSpriteTexture() : undefined,
+        size: isStorm ? 0.22 : isRain ? 0.18 : isFireflies ? 0.58 : isLeaves ? 0.36 : 0.34,
         transparent: true,
-        opacity: isStorm ? 0.8 : isRain ? 0.65 : isFireflies ? 0.95 : 0.88,
+        opacity: isStorm ? 0.8 : isRain ? 0.65 : isFireflies ? 0.95 : 0.9,
         blending: isFireflies ? THREE.AdditiveBlending : THREE.NormalBlending,
         depthWrite: false,
       });
       weatherPoints = new THREE.Points(geo, mat);
       weatherPoints.userData.weather = weather;
       scene.add(weatherPoints);
+      if (isSnow) {
+        snowDriftSystem = new SnowDriftGustSystem(3, 28, 7);
+        snowDriftSystem.group.scale.setScalar(0.32);
+        scene.add(snowDriftSystem.group);
+      }
       if (sceneCtxRef.current) {
         sceneCtxRef.current.weatherPoints = weatherPoints;
         sceneCtxRef.current.currentWeather = weather;
@@ -532,13 +560,16 @@ export const AtmospherePreviewViewport: React.FC<AtmospherePreviewViewportProps>
 
       // Sync Biome Terrain & Water Palette
       const biome = getBiome(lvl.biome);
-      terrainMat.color.set(biome.ground).lerp(new THREE.Color('#FFFFFF'), 0.25);
-      foliageMat.color.set(biome.detail).lerp(new THREE.Color('#3F8739'), 0.35);
+      baseTerrainCol.set(biome.ground).lerp(new THREE.Color('#FFFFFF'), 0.25);
+      baseFoliageCol.set(biome.detail).lerp(new THREE.Color('#3F8739'), 0.35);
+      terrainMat.color.copy(baseTerrainCol);
+      foliageMat.color.copy(baseFoliageCol);
       waterMat.color.set(biome.water).lerp(atmo.horizonColor, 0.28);
-      mountainMat.color
+      baseMountainCol
         .set(biome.detail)
         .lerp(atmo.midColor, 0.45)
         .lerp(new THREE.Color('#5A6D82'), 0.35);
+      mountainMat.color.copy(baseMountainCol);
 
       // Sync Visual Style Roughness feel
       const style = lvl.visualStyle ?? 'painterlyPBR';
@@ -701,10 +732,28 @@ export const AtmospherePreviewViewport: React.FC<AtmospherePreviewViewportProps>
         dAttr.needsUpdate = true;
       }
 
+      // Preview snow accumulation frosting & intermittent sky snow drifts
+      const previewWind = lvl.wind ?? 0.45;
+      const previewSnowCov = snowAccum.update(
+        dt,
+        lvl.weather,
+        lvl.snowAccumulation,
+        lvl.snowAutoAccumulate,
+        previewWind
+      );
+      terrainMat.color.copy(baseTerrainCol).lerp(snowCol, previewSnowCov * 0.86);
+      foliageMat.color.copy(baseFoliageCol).lerp(snowCol, previewSnowCov * 0.72);
+      mountainMat.color.copy(baseMountainCol).lerp(snowCol, previewSnowCov * 0.78);
+      if (snowDriftSystem) {
+        snowDriftSystem.update(dt, t, previewWind, lvl.snowDriftIntensity ?? 0.68, camera, 0, 5, 0);
+      }
+
       // Animate localized weather particles
       if (weatherPoints) {
         const wAttr = weatherPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
         const kind = weatherPoints.userData.weather as GameLevel['weather'];
+        const gustSurge = snowDriftSystem?.currentGustSurge ?? 0;
+        const snowWindPush = previewWind * 2.1 + gustSurge * 3.0;
         for (let i = 0; i < wAttr.count; i++) {
           let px = wAttr.getX(i);
           let py = wAttr.getY(i);
@@ -726,8 +775,14 @@ export const AtmospherePreviewViewport: React.FC<AtmospherePreviewViewportProps>
           } else {
             const isStorm = kind === 'storm';
             const isRain = kind === 'rain' || isStorm;
-            py -= dt * (isStorm ? 18 : isRain ? 12.5 : 2.3);
-            px += isStorm ? dt * 5.2 : isRain ? dt * 1.1 : Math.sin(t + i) * dt * 0.5;
+            if (isRain) {
+              py -= dt * (isStorm ? 18 : 12.5);
+              px += isStorm ? dt * 5.2 : dt * 1.1;
+            } else {
+              py -= dt * (1.9 + previewWind * 0.35);
+              px += dt * (snowWindPush * 0.84 + Math.sin(t * 1.2 + i) * 0.6);
+              pz += dt * (snowWindPush * 0.54 + Math.cos(t * 0.9 + i) * 0.45);
+            }
             if (py < -1.2) {
               py = 13.5;
               px = (Math.random() - 0.5) * 26;
@@ -794,6 +849,9 @@ export const AtmospherePreviewViewport: React.FC<AtmospherePreviewViewportProps>
         cancelAnimationFrame(frameId);
       }
       ro.disconnect();
+      window.removeEventListener(RESET_SNOW_ACCUMULATION_EVENT, onResetPreviewSnow);
+      snowDriftSystem?.dispose();
+      snowDriftSystem = null;
       sceneCtxRef.current = null;
       disposeObject3D(scene);
       dustTex.dispose();

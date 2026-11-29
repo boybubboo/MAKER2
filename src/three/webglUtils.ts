@@ -400,6 +400,36 @@ export function optimizeObjectBuffers(
   return { meshesVisited, totalBufferBytes };
 }
 
+/**
+ * Ensures a BufferGeometry has a `uv` attribute so WebGPU/TSL node materials
+ * never emit `THREE.AttributeNode: Vertex attribute "uv" not found on geometry.`
+ */
+export function ensureGeometryHasUV(geometry: THREE.BufferGeometry): void {
+  if (!geometry || geometry.attributes.uv) return;
+  const posAttr = geometry.attributes.position;
+  if (!posAttr || posAttr.count === 0) return;
+  const uvs = new Float32Array(posAttr.count * 2);
+  const uvAttr = new THREE.BufferAttribute(uvs, 2);
+  uvAttr.setUsage(THREE.StaticDrawUsage);
+  geometry.setAttribute('uv', uvAttr);
+}
+
+/**
+ * Ensures every Mesh and Points geometry under an Object3D hierarchy has a `uv` attribute.
+ */
+export function ensureObjectGeometriesHaveUV(root: THREE.Object3D): void {
+  const seen = new Set<THREE.BufferGeometry>();
+  root.traverse((obj) => {
+    const renderable = obj as THREE.Mesh | THREE.Points;
+    const geo = renderable.geometry;
+    if (!geo || seen.has(geo)) return;
+    seen.add(geo);
+    if ((obj as THREE.Mesh).isMesh || (obj as THREE.Points).isPoints) {
+      ensureGeometryHasUV(geo);
+    }
+  });
+}
+
 let knownWebGPUMaxTextureArrayLayers: number | null = null;
 
 /**

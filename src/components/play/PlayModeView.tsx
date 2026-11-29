@@ -8,6 +8,11 @@ import { PlayNavMeshEngine } from '../../three/navMeshEngine';
 import { HybridRapierPhysicsWorld } from '../../three/rapierPhysicsWorld';
 import { WildlifeFlockingSystem } from '../../three/wildlifeFlockingSystem';
 import {
+  SnowAccumulationController,
+  SnowDriftGustSystem,
+  syncWorldSnowCoverage,
+} from '../../three/snowWeatherSystem';
+import {
   WorldInteractivitySystem,
   type DebrisTheme,
   type PushableStoneBlock,
@@ -183,6 +188,19 @@ import {
   type CustomModelInstance,
 } from '../../three/gltfAssetManager';
 import {
+  resolveEffectiveAutoHeadFocus,
+  resolveEffectiveStrollSkill,
+} from '../../data/storybookAnimalSkills';
+import {
+  buildStrollWorldIndex,
+  computeAutoHeadFocus,
+  createStrollRuntimeState,
+  stepStrollSkill,
+  type StrollActorSample,
+  type StrollStepResult,
+  type StrollWorldIndex,
+} from '../../three/strollSkillEngine';
+import {
   buildSingleCanopyTreeGroup,
   computeWeatherWindFactor,
 } from '../../three/canopyClusterBuilder';
@@ -217,6 +235,7 @@ import {
 } from '../../three/islandScene';
 import { hideBatchEntry, setBatchEntryMatrix } from '../../three/batchedScatterBuilder';
 import {
+  ensureObjectGeometriesHaveUV,
   forceReleaseRendererContext,
   getRendererMaxTextureArrayLayers,
   isIOSDevice,
@@ -331,244 +350,16 @@ import { PlayLevelCompleteModal } from '../../features/play/components/PlayLevel
 import { PlayInteractionPrompts } from '../../features/play/components/PlayInteractionPrompts';
 import { PlayCutawayOverlay } from '../../features/play/components/PlayCutawayOverlay';
 
-type BaddieAIState =
-  | 'patrol'
-  | 'chase'
-  | 'landing'
-  | 'windup'
-  | 'strike'
-  | 'recover'
-  | 'stagger'
-  | 'dying';
-
-interface ActiveCharacterSpeech {
-  key: string; // 'hero' or entity.id
-  entityId: string | 'hero';
-  speaker: string;
-  roleLabel: string;
-  kind: EntityKind | 'hero';
-  lines: string[];
-  lineIndex: number;
-  style: ChatBubbleStyle;
-  voiceConfig?: DialogueVoiceConfig;
-  outputMode: DialogueOutputMode;
-  isProximity: boolean;
-  expiresAt: number | null;
-  nonce: number;
-}
+import {
+  animateCreatureRig,
+  splitDialogueLines,
+  type ActiveCharacterSpeech,
+  type BaddieAIState,
+  type RuntimeEntity,
+} from './playRuntimeHelpers';
 
 const _bubbleProjVec = new THREE.Vector3();
 
-function splitDialogueLines(
-  raw: string,
-  conversationWords?: string[],
-  voiceConfig?: DialogueVoiceConfig
-): string[] {
-  const fromRaw = raw
-    .split(/\r?\n/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const fromConv = (conversationWords ?? []).map((s) => s.trim()).filter(Boolean);
-  const merged = [...fromRaw];
-  for (const line of fromConv) {
-    if (!merged.includes(line)) merged.push(line);
-  }
-  let maxVoiceIdx = -1;
-  if (voiceConfig?.clipId) maxVoiceIdx = 0;
-  if (voiceConfig?.lineClipIds) {
-    for (const [k, v] of Object.entries(voiceConfig.lineClipIds)) {
-      if (v) maxVoiceIdx = Math.max(maxVoiceIdx, Number(k));
-    }
-  }
-  if (merged.length === 0 && maxVoiceIdx < 0) {
-    return ['Hello, traveller!'];
-  }
-  while (merged.length <= maxVoiceIdx) {
-    merged.push('');
-  }
-  return merged;
-}
-
-function animateCreatureRig(
-  refs: CreatureAnimRefs | null | undefined,
-  time: number,
-  moving: boolean,
-  speedMult = 1,
-  celebrating = false
-) {
-  if (!refs) return;
-  const wagFreq = celebrating ? 13 : moving ? 8.5 * speedMult : 2.6;
-  const wagAmp = celebrating ? 0.42 : moving ? 0.28 : 0.1;
-  if (refs.tail) {
-    refs.tail.rotation.y = Math.sin(time * wagFreq) * wagAmp;
-    refs.tail.rotation.x = celebrating
-      ? 0.16 + Math.abs(Math.sin(time * 9)) * 0.14
-      : moving
-      ? 0.08
-      : Math.sin(time * 1.9) * 0.05;
-  }
-  if (refs.wingL && refs.wingR) {
-    const flap = celebrating
-      ? Math.sin(time * 12) * 0.65
-      : moving
-      ? Math.sin(time * 8.5) * 0.48
-      : Math.sin(time * 2.2) * 0.08;
-    refs.wingL.rotation.z = (moving || celebrating ? 0.35 : 0.12) + flap;
-    refs.wingR.rotation.z = -(moving || celebrating ? 0.35 : 0.12) - flap;
-  }
-  if (refs.head && celebrating) {
-    refs.head.rotation.z = Math.sin(time * 7) * 0.12;
-  }
-}
-
-// Note: EnemyHealthBar systems and buildChestLootEntriesForEntity extracted to src/features/play/systems/
-
-
-interface RuntimeEntity {
-  id: string;
-  kind: string;
-  name: string;
-  mesh: THREE.Group;
-  customInst: CustomModelInstance | null;
-  baddieRig: BaddieRig | null;
-  quadrupedRig: QuadrupedMonsterRig | null;
-  npcRig: HeroRig | null;
-  npcBaseBodyY: number;
-  creatureHeroRig: HeroRig | null;
-  creatureBaseBodyY: number;
-  sourceEntity?: LevelEntity;
-  resolvedMonster?: MonsterBlueprint | null;
-  customFlashMats: Array<{ emissive: THREE.Color; emissiveIntensity: number }>;
-  hpBar: EnemyHealthBar | null;
-  x: number;
-  z: number;
-  startX: number;
-  startZ: number;
-  vx: number;
-  vz: number;
-  vy: number;
-  yOffset: number;
-  health: number;
-  maxHealth: number;
-  speed: number;
-  isBoss: boolean;
-  brain: string;
-  alive: boolean;
-  opened: boolean;
-  dialogue: string;
-  dialogueLines: string[];
-  chatStyle: ChatBubbleStyle;
-  voiceConfig?: DialogueVoiceConfig;
-  lastProximityVoiceAt: number;
-  headHeight: number;
-  aggroShouted: boolean;
-  lowHpShouted: boolean;
-  patrolDir: number;
-  attackCooldown: number;
-  aiState: BaddieAIState;
-  stateTimer: number;
-  attackDirX: number;
-  attackDirZ: number;
-  strikeDidHit: boolean;
-  hitFlashTimer: number;
-  recoilPitch: number;
-  recoilRoll: number;
-  walkPhase: number;
-  defeatSpin: number;
-  monsterPrimaryAttack?: MonsterAttackType;
-  monsterSecondaryAttack?: MonsterAttackType;
-  monsterAbility?: MonsterAbilityId;
-  monsterAttackPower?: number;
-  monsterAttackRange?: number;
-  monsterAttackCooldown?: number;
-  activeAttack: MonsterAttackType;
-  attackCycleCount: number;
-  regenTimer: number;
-  pickupable: boolean;
-  pickupItemId?: string;
-  pickupQty: number;
-  giftGiven: boolean;
-  treeHp?: number;
-  mechanisms: ObjectMechanism[];
-  mechController: MechanismRuntimeController | null;
-  mechNearState: Record<string, boolean>;
-  mechFlagFired: Record<string, boolean>;
-  chestAnim: TreasureChestAnimRig | null;
-  chestLootEntries: ChestLootEntry[];
-  chestOpening: boolean;
-  chestOpenTimer: number;
-  fxRuntime: FxEmitterRuntime | null;
-  isBuddy: boolean;
-  buddyAreaLabel?: string;
-  misfitAbility?: MisfitAbilityId;
-  critterAttitude?: CritterAttitude;
-  critterWarmOn?: CritterWarmTrigger;
-  critterWarmFlag?: string;
-  critterWarmLines?: string[];
-  warmedUp: boolean;
-  critterCelebrateTimer: number;
-  lastCritterReactAt: number;
-  puzzleRequires?: MisfitAbilityId;
-  puzzleRewardText?: string;
-  puzzleFlag?: string;
-  propPreset?: PropPresetId;
-  checkpointOrder?: number;
-  recruited: boolean;
-  creatureRefs: CreatureAnimRefs | null;
-  floatSpinMeshes: THREE.Object3D[];
-  cards: BehaviorCard[];
-  elevationY?: number;
-  buildingBlock?: BuildingBlockConfig;
-  doorConfig?: DoorConfig;
-  requiresKey?: boolean;
-  wallTorchLight?: THREE.PointLight;
-  torchFlames?: Array<{ mesh: THREE.Object3D; baseY: number; phase: number }>;
-  skitEmote?: SkitBeatEmote | null;
-  skitMoving?: boolean;
-  interactionAttributes?: ObjectInteractionAttributeId[];
-  interactionCalibrations?: Partial<
-    Record<ObjectInteractionAttributeId, ObjectInteractionCalibration>
-  >;
-  entityYaw?: number;
-  entityScale?: number;
-  npcWanderAngle?: number;
-  npcWanderTimer?: number;
-  npcPauseTimer?: number;
-  chickenMode?: 'walk' | 'peck' | 'idle';
-  chickenTimer?: number;
-  chickenYaw?: number;
-  chickenSpeedVal?: number;
-  propHp?: number;
-  propMaxHp?: number;
-  propShakeTimer?: number;
-  propShakeDirX?: number;
-  propShakeDirZ?: number;
-  baddieAI?: BaddieAIConfig;
-  flightY: number;
-  targetFlightY: number;
-  patrolAngle: number;
-  lockedTargetX: number;
-  lockedTargetZ: number;
-  varietyCooldownMult: number;
-  behaviorChaseOrdered: boolean;
-  behaviorFleeOrdered: boolean;
-  behaviorAttackQueue: MonsterAttackType | null;
-  enraged: boolean;
-  dyingDuration: number;
-  deathFinalized: boolean;
-  keyFillColor: string;
-  keyBorderColor: string;
-  airAttacksSinceLand: number;
-  postAirHoverTimer: number;
-  groundedHoldTimer: number;
-  mustLandBeforeAttack: boolean;
-  logicAnimName: string | null;
-  logicAnimTimer: number;
-  logicAnimDuration: number;
-  motionBlend: number;
-  motionElapsed: number;
-  motionKey: string;
-}
 
 export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
   const { currentProject, currentLevel } = store;
@@ -2223,6 +2014,8 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
     let envTex: THREE.Texture | null = null;
     let postPipeline: PostProcessingPipeline | null = null;
     let wildlifeSystem: WildlifeFlockingSystem | null = null;
+    let snowDriftSystem: SnowDriftGustSystem | null = null;
+    const snowAccum = new SnowAccumulationController();
     let worldInteract: WorldInteractivitySystem | null = null;
     let navMeshEngine: PlayNavMeshEngine | null = null;
     let rapierPhysics: HybridRapierPhysicsWorld | null = null;
@@ -2602,22 +2395,17 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         wildlifeSystem = new WildlifeFlockingSystem(activeLevel, isIOS ? 0.6 : 1.0);
         scene.add(wildlifeSystem.group);
       }
-      if (!isSoftwareGl) {
-        navMeshEngine = new PlayNavMeshEngine();
-        // Defer Recast WASM NavMesh baking until after initial PlayMode frames settle
-        navMeshBuildTimer = window.setTimeout(() => {
-          navMeshBuildTimer = null;
-          if (!disposed && navMeshEngine) {
-            void navMeshEngine.buildForLevel(activeLevel);
-          }
-        }, 450);
-      }
+      // NavMesh baking is scheduled after GPU precompilation & first frames settle (only when ground baddies exist)
       // Yield one frame between terrain mesh construction and entity construction
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
       if (disposed) return;
 
       const weatherPts = buildWeatherParticles(activeLevel.weather);
       if (weatherPts) scene.add(weatherPts);
+      if (activeLevel.weather === 'snow') {
+        snowDriftSystem = new SnowDriftGustSystem();
+        scene.add(snowDriftSystem.group);
+      }
 
       // Hero (custom rigged GLB or native procedural rig)
       let heroCustom: CustomModelInstance | null = null;
@@ -3369,6 +3157,11 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             ent.interactionCalibrations ?? customMeta?.interactionCalibrations,
           entityYaw: (ent.rotation * Math.PI) / 180,
           entityScale: Math.max(0.25, ent.scale || 1),
+          strollSkillEnabled: resolveEffectiveStrollSkill(ent, customMeta),
+          autoHeadFocus: resolveEffectiveAutoHeadFocus(ent, customMeta),
+          strollState: resolveEffectiveStrollSkill(ent, customMeta)
+            ? createStrollRuntimeState()
+            : undefined,
           baddieAI,
           flightY: canFly && baddieAI ? baddieAI.flightAltitude : 0,
           targetFlightY: canFly && baddieAI ? baddieAI.flightAltitude : 0,
@@ -3925,10 +3718,154 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         }
       }
 
-      const buddyEntities = runtimeEntities.filter((r) => r.isBuddy);
+      let strollWorldIndex: StrollWorldIndex = buildStrollWorldIndex(
+        activeLevel,
+        islandHandles.harvestableScatter,
+        runtimeEntities
+      );
+      let strollIndexScatterCount = islandHandles.harvestableScatter.length;
+      const strollActorsBuffer: StrollActorSample[] = [];
 
-      // Non-blocking Hybrid Rapier 3D WASM Physics for pushable/tumbleable props & melee blasts
-      if (!isSoftwareGl) {
+      const buddyEntities = runtimeEntities.filter((r) => r.isBuddy);
+      const runtimeEntityById = new Map<string, RuntimeEntity>();
+      for (let ri = 0; ri < runtimeEntities.length; ri++) {
+        runtimeEntityById.set(runtimeEntities[ri].id, runtimeEntities[ri]);
+      }
+
+      // Pre-index static modular building blocks, stair markers & legacy moving platforms once at boot (zero per-frame scans)
+      const buildingBlockEntries: {
+        entData: LevelEntity;
+        bx: number;
+        bz: number;
+        baseY: number;
+        isStair: boolean;
+      }[] = [];
+      const stairAttrEntries: { wx: number; wz: number }[] = [];
+      const legacyPlatformEntries: {
+        entData: LevelEntity;
+        rt: RuntimeEntity;
+        sx: number;
+        sy: number;
+        sz: number;
+        ex: number;
+        ey: number;
+        ez: number;
+        half: number;
+      }[] = [];
+      for (let ei = 0; ei < activeLevel.entities.length; ei++) {
+        const entData = activeLevel.entities[ei];
+        if (entData.buildingBlock) {
+          const [bx, bz] = levelBoardToWorld(activeLevel, entData.position);
+          const baseY = sampleLevelHeight(activeLevel, bx, bz) + (entData.elevationY ?? 0);
+          const isStair =
+            entData.buildingBlock.shape === 'stairsStraight' ||
+            entData.buildingBlock.shape === 'stairsSpiral' ||
+            Boolean(entData.interactionAttributes?.includes('climbStairs'));
+          buildingBlockEntries.push({ entData, bx, bz, baseY, isStair });
+          continue;
+        }
+        if (entData.interactionAttributes?.includes('climbStairs')) {
+          const [wx, wz] = levelBoardToWorld(activeLevel, entData.position);
+          stairAttrEntries.push({ wx, wz });
+        }
+        if (entData.kind === 'platform' && !entData.platformerAddon) {
+          const rt = runtimeEntityById.get(entData.id);
+          if (rt) {
+            const [sx, sz] = levelBoardToWorld(activeLevel, entData.position);
+            const sy =
+              sampleLevelHeight(activeLevel, sx, sz) +
+              PlatformMotion.hover(entData.platformPreset) +
+              (entData.elevationY ?? 0);
+            const endBp = entData.platformEnd ?? entData.position;
+            const [ex, ez] = levelBoardToWorld(activeLevel, endBp);
+            const ey =
+              sampleLevelHeight(activeLevel, ex, ez) +
+              PlatformMotion.hover(entData.platformPreset) +
+              (entData.elevationY ?? 0);
+            const half = PlatformMotion.halfExtent(entData.platformPreset) * (entData.scale || 1);
+            legacyPlatformEntries.push({ entData, rt, sx, sy, sz, ex, ey, ez, half });
+          }
+        }
+      }
+
+      // Pre-index forest canopy scatter trees & tall canopy/building entities once at boot (zero per-frame sampleLevelHeight/string allocs)
+      const canopyScatterTrees: {
+        key: string;
+        x: number;
+        z: number;
+        radius: number;
+        minY: number;
+        maxY: number;
+      }[] = [];
+      const initScatterList = activeLevel.terrain?.scatter;
+      if (env === 'openWorld' && initScatterList && initScatterList.length > 0) {
+        for (let si = 0; si < initScatterList.length; si++) {
+          const scItem = initScatterList[si];
+          if (
+            scItem.kind !== 'tree' &&
+            scItem.kind !== 'pine' &&
+            scItem.kind !== 'oak' &&
+            scItem.kind !== 'birch'
+          ) {
+            continue;
+          }
+          const sc = Math.max(0.6, scItem.size || 1);
+          const treeBaseY = sampleLevelHeight(activeLevel, scItem.x, scItem.z);
+          canopyScatterTrees.push({
+            key: `scatter_${si}`,
+            x: scItem.x,
+            z: scItem.z,
+            radius: 2.85 * sc,
+            minY: treeBaseY + 2.6 * sc,
+            maxY: treeBaseY + 13.0 * sc,
+          });
+        }
+      }
+      const canopyEntityObstacles: {
+        rt: RuntimeEntity;
+        radius: number;
+        minY: number;
+        maxY: number;
+        isTree: boolean;
+      }[] = [];
+      if (env === 'openWorld') {
+        for (let ri = 0; ri < runtimeEntities.length; ri++) {
+          const rt = runtimeEntities[ri];
+          const lName = rt.name.toLowerCase();
+          const isTreeEnt =
+            Boolean(rt.mesh.userData?.canopyTree) ||
+            lName.includes('tree') ||
+            lName.includes('tropical') ||
+            lName.includes('canopy') ||
+            lName.includes('jungle');
+          if (isTreeEnt) {
+            const sc = Math.max(0.6, rt.mesh.scale.x || 1);
+            const tBaseY = sampleLevelHeight(activeLevel, rt.x, rt.z);
+            canopyEntityObstacles.push({
+              rt,
+              radius: 3.05 * sc,
+              minY: tBaseY + 2.6 * sc,
+              maxY: tBaseY + 13.4 * sc,
+              isTree: true,
+            });
+          } else if (rt.mesh.userData?.walkInBuilding && rt.mesh.userData?.walkInSpec) {
+            const spec = rt.mesh.userData.walkInSpec as WalkInBuildingSpec;
+            const bBaseY = sampleLevelHeight(activeLevel, rt.x, rt.z);
+            canopyEntityObstacles.push({
+              rt,
+              radius: Math.max(spec.halfW, spec.halfD) * 0.92,
+              minY: bBaseY + 1.2,
+              maxY: bBaseY + spec.wallHeight + 3.0,
+              isTree: false,
+            });
+          }
+        }
+      }
+
+      // Deferred non-blocking Rapier 3D physics & Recast NavMesh bootstrap (triggered after precompileAsync & initial frames)
+      const startDeferredBackgroundSystems = () => {
+        if (disposed || isSoftwareGl) return;
+
         rapierPhysics = new HybridRapierPhysicsWorld();
         const physRef = rapierPhysics;
         void physRef.initForLevel(activeLevel).then((ok) => {
@@ -3968,7 +3905,22 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             registeredCount++;
           }
         });
-      }
+
+        const hasGroundBaddies = runtimeEntities.some(
+          (rt) => rt.kind === 'baddie' && rt.alive && !rt.baddieAI?.canFly
+        );
+        if (hasGroundBaddies) {
+          navMeshEngine = new PlayNavMeshEngine();
+          const navRef = navMeshEngine;
+          navMeshBuildTimer = window.setTimeout(() => {
+            navMeshBuildTimer = null;
+            if (!disposed && navEngineMatches(navRef)) {
+              void navRef.buildForLevel(activeLevel);
+            }
+          }, 900);
+        }
+      };
+      const navEngineMatches = (ref: PlayNavMeshEngine) => navMeshEngine === ref;
 
       // Baby Duckling companion (follows behind hero trail and peeps gently!)
       let ducklingMesh: THREE.Group | null = null;
@@ -5061,10 +5013,13 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         label: string;
       }[] = [];
 
+      const entityAttrsCache = new WeakMap<RuntimeEntity, ObjectInteractionAttributeId[]>();
       const getEntityAttrs = (rt: RuntimeEntity): ObjectInteractionAttributeId[] => {
         if (rt.interactionAttributes && rt.interactionAttributes.length > 0) {
           return rt.interactionAttributes;
         }
+        const cached = entityAttrsCache.get(rt);
+        if (cached) return cached;
         const out: ObjectInteractionAttributeId[] = [];
         const lower = rt.name.toLowerCase();
         if (
@@ -5094,6 +5049,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         ) {
           out.push('climbStairs');
         }
+        entityAttrsCache.set(rt, out);
         return out;
       };
 
@@ -6768,59 +6724,43 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               ? sampleSideScrollerSurfaceAtY(activeLevel, heroX, heroZ, heroY, sideDropThrough)
               : sampleLevelHeight(activeLevel, heroX, heroZ);
           let nearStairSurface = false;
-          for (const entData of activeLevel.entities) {
-            if (entData.buildingBlock) {
-              const [bx, bz] = levelBoardToWorld(activeLevel, entData.position);
-              const baseY = sampleLevelHeight(activeLevel, bx, bz) + (entData.elevationY ?? 0);
-              const surfY = sampleBuildingSurfaceY(
-                entData,
-                bx,
-                bz,
-                baseY,
-                heroX,
-                heroZ,
-                heroY,
-                openedDoorIds.has(entData.id)
-              );
-              if (surfY !== null) {
-                floorY = Math.max(floorY, surfY);
-                if (
-                  entData.buildingBlock.shape === 'stairsStraight' ||
-                  entData.buildingBlock.shape === 'stairsSpiral' ||
-                  entData.interactionAttributes?.includes('climbStairs')
-                ) {
-                  nearStairSurface = true;
-                }
+          for (let bi = 0; bi < buildingBlockEntries.length; bi++) {
+            const b = buildingBlockEntries[bi];
+            const surfY = sampleBuildingSurfaceY(
+              b.entData,
+              b.bx,
+              b.bz,
+              b.baseY,
+              heroX,
+              heroZ,
+              heroY,
+              openedDoorIds.has(b.entData.id)
+            );
+            if (surfY !== null) {
+              floorY = Math.max(floorY, surfY);
+              if (b.isStair) {
+                nearStairSurface = true;
               }
-              continue;
             }
-            if (
-              entData.interactionAttributes?.includes('climbStairs') &&
-              Math.hypot(
-                levelBoardToWorld(activeLevel, entData.position)[0] - heroX,
-                levelBoardToWorld(activeLevel, entData.position)[1] - heroZ
-              ) < 3.4
-            ) {
-              nearStairSurface = true;
+          }
+          if (!nearStairSurface) {
+            for (let si = 0; si < stairAttrEntries.length; si++) {
+              const st = stairAttrEntries[si];
+              const dx = st.wx - heroX;
+              const dz = st.wz - heroZ;
+              if (dx * dx + dz * dz < 11.56) {
+                nearStairSurface = true;
+                break;
+              }
             }
-            if (entData.kind !== 'platform' || entData.platformerAddon) continue;
-            const rt = runtimeEntities.find((r) => r.id === entData.id);
-            if (!rt) continue;
-            const [sx, sz] = levelBoardToWorld(activeLevel, entData.position);
-            const sy =
-              sampleLevelHeight(activeLevel, sx, sz) +
-              PlatformMotion.hover(entData.platformPreset) +
-              (entData.elevationY ?? 0);
-            const endBp = entData.platformEnd ?? entData.position;
-            const [ex, ez] = levelBoardToWorld(activeLevel, endBp);
-            const ey =
-              sampleLevelHeight(activeLevel, ex, ez) +
-              PlatformMotion.hover(entData.platformPreset) +
-              (entData.elevationY ?? 0);
+          }
+          for (let pi = 0; pi < legacyPlatformEntries.length; pi++) {
+            const pl = legacyPlatformEntries[pi];
+            const { entData, rt } = pl;
             const pose = PlatformMotion.pose(
               gameElapsed,
-              [sx, sy, sz],
-              [ex, ey, ez],
+              [pl.sx, pl.sy, pl.sz],
+              [pl.ex, pl.ey, pl.ez],
               entData.platformSpeed,
               entData.platformWait,
               entData.platformMotion
@@ -6828,8 +6768,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             rt.mesh.position.set(pose.position[0], pose.position[1], pose.position[2]);
             if (entData.platformMotion === 'spin') rt.mesh.rotation.y = pose.yaw;
             else if (entData.platformMotion === 'pendulum') rt.mesh.rotation.z = pose.swingAngle ?? 0;
-            const half = PlatformMotion.halfExtent(entData.platformPreset) * (entData.scale || 1);
-            if (Math.abs(heroX - pose.position[0]) < half && Math.abs(heroZ - pose.position[2]) < half) {
+            if (Math.abs(heroX - pose.position[0]) < pl.half && Math.abs(heroZ - pose.position[2]) < pl.half) {
               const platTopY = pose.position[1] + 0.34;
               if (entData.platformPreset === 'sawWheel' && Math.abs(heroY - pose.position[1]) < 1.25 && hitInvuln <= 0) {
                 health -= 1;
@@ -10104,6 +10043,41 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           heroInsideWalkInBuilding = false;
           insideBuildingCeilingY = 999;
 
+          // Refresh stroll seat index when progressive island rock scatter finishes streaming in
+          if (islandHandles.harvestableScatter.length !== strollIndexScatterCount) {
+            strollIndexScatterCount = islandHandles.harvestableScatter.length;
+            strollWorldIndex = buildStrollWorldIndex(
+              activeLevel,
+              islandHandles.harvestableScatter,
+              runtimeEntities
+            );
+          }
+
+          // Populate zero-GC character positions for Auto Head Focus & Stroll passerby awareness
+          strollActorsBuffer.length = 0;
+          strollActorsBuffer.push({
+            id: '__hero__',
+            x: heroX,
+            y: heroY,
+            z: heroZ,
+            eyeHeight: 1.42,
+            isHero: true,
+          });
+          for (let ai = 0; ai < runtimeEntities.length; ai++) {
+            const art = runtimeEntities[ai];
+            if (!art.alive) continue;
+            if (art.kind !== 'npc' && art.kind !== 'baddie') continue;
+            if (art.kind === 'baddie' && art.aiState === 'dying') continue;
+            strollActorsBuffer.push({
+              id: art.id,
+              x: art.x,
+              y: art.mesh.position.y,
+              z: art.z,
+              eyeHeight: Math.max(0.65, art.headHeight * 0.82),
+              isHero: false,
+            });
+          }
+
           for (const rt of runtimeEntities) {
             if (!rt.alive) continue;
 
@@ -11033,7 +11007,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                       }
                     }
                   }
-                } else if (dist < 10) {
+                } else if (dist < 10 && !rt.strollSkillEnabled) {
                   rt.mesh.rotation.y = Math.atan2(heroX - rt.x, heroZ - rt.z);
                 }
               }
@@ -11253,7 +11227,37 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 rt.mesh.rotation.z = THREE.MathUtils.damp(rt.mesh.rotation.z, 0, 12, dt);
               }
               let npcWanderMoving = false;
+              let strollResult: StrollStepResult | null = null;
               if (
+                rt.kind === 'npc' &&
+                rt.strollSkillEnabled &&
+                !skitAnimating &&
+                !(rt.isBuddy && rt.recruited) &&
+                (!rt.critterAttitude || rt.critterAttitude === 'none' || rt.warmedUp)
+              ) {
+                if (!rt.strollState) {
+                  rt.strollState = createStrollRuntimeState();
+                }
+                strollResult = stepStrollSkill({
+                  world: strollWorldIndex,
+                  state: rt.strollState,
+                  entityId: rt.id,
+                  x: rt.x,
+                  z: rt.z,
+                  yaw: rt.mesh.rotation.y,
+                  baseSpeed: rt.speed,
+                  elevationY: rt.elevationY ?? 0,
+                  dt,
+                  actors: strollActorsBuffer,
+                  dynamicStumps: choppedStumps,
+                  collisionCtx,
+                });
+                rt.x = strollResult.x;
+                rt.z = strollResult.z;
+                rt.mesh.position.set(strollResult.x, strollResult.y, strollResult.z);
+                rt.mesh.rotation.y = strollResult.yaw;
+                npcWanderMoving = strollResult.moving;
+              } else if (
                 !skitAnimating &&
                 rt.quadrupedRig &&
                 !rt.isBuddy &&
@@ -11430,6 +11434,8 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   npcSlot = 'grumpy';
                 } else if (isNpcSpeaking) {
                   npcSlot = 'talk';
+                } else if (strollResult) {
+                  npcSlot = strollResult.slot;
                 } else if (isMovingNpc) {
                   npcSlot = buddyMoving ? 'run' : 'walk';
                 }
@@ -11667,9 +11673,70 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                     rt.customInst.setTestOverride(null);
                   }
                   rt.customInst.setAction(npcSlot, 0.14);
+                  rt.customInst.setSeatedWave(Boolean(strollResult?.seatedWave));
+                  if (rt.autoHeadFocus && !skitAnimating) {
+                    const focus = computeAutoHeadFocus({
+                      selfId: rt.id,
+                      selfX: rt.x,
+                      selfY: rt.mesh.position.y,
+                      selfZ: rt.z,
+                      selfYaw: rt.mesh.rotation.y,
+                      selfEyeHeight: Math.max(0.65, rt.headHeight * 0.82),
+                      actors: strollActorsBuffer,
+                      radius: 13.5,
+                    });
+                    if (focus.weight > 0.01) {
+                      rt.customInst.setHeadLookTarget(focus.yaw, focus.pitch, focus.weight);
+                    } else if (strollResult && strollResult.ambientGazeWeight > 0.01) {
+                      rt.customInst.setHeadLookTarget(
+                        strollResult.ambientGazeYaw,
+                        strollResult.ambientGazePitch,
+                        strollResult.ambientGazeWeight
+                      );
+                    } else {
+                      rt.customInst.setHeadLookTarget(0, 0, 0);
+                    }
+                  } else if (strollResult && strollResult.ambientGazeWeight > 0.01) {
+                    rt.customInst.setHeadLookTarget(
+                      strollResult.ambientGazeYaw,
+                      strollResult.ambientGazePitch,
+                      strollResult.ambientGazeWeight
+                    );
+                  } else {
+                    rt.customInst.setHeadLookTarget(0, 0, 0);
+                  }
                 } else {
                   rt.motionBlend = THREE.MathUtils.damp(rt.motionBlend, 0, 14, dt);
                   if (rt.motionBlend <= 0.02) rt.motionKey = '';
+                }
+
+                // Auto Head Focus for procedural NPC & creature rigs as well
+                if (rt.autoHeadFocus && !skitAnimating && (rt.npcRig || rt.creatureHeroRig)) {
+                  const focus = computeAutoHeadFocus({
+                    selfId: rt.id,
+                    selfX: rt.x,
+                    selfY: rt.mesh.position.y,
+                    selfZ: rt.z,
+                    selfYaw: rt.mesh.rotation.y,
+                    selfEyeHeight: Math.max(0.65, rt.headHeight * 0.82),
+                    actors: strollActorsBuffer,
+                    radius: 13.5,
+                  });
+                  const headNode = rt.npcRig?.head ?? rt.creatureHeroRig?.head;
+                  if (headNode && focus.weight > 0.01) {
+                    headNode.rotation.y = THREE.MathUtils.damp(
+                      headNode.rotation.y,
+                      focus.yaw * focus.weight,
+                      7,
+                      dt
+                    );
+                    headNode.rotation.x = THREE.MathUtils.damp(
+                      headNode.rotation.x,
+                      focus.pitch * focus.weight,
+                      7,
+                      dt
+                    );
+                  }
                 }
               }
 
@@ -13224,14 +13291,36 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             }
 
             if (rt.customInst) {
-              const rtMovedSpeed =
-                simDt > 0.0001 ? Math.hypot(rt.x - prevRtX, rt.z - prevRtZ) / simDt : 0;
-              const isRtLocomoting =
-                rt.customInst.currentSlot === 'walk' || rt.customInst.currentSlot === 'run';
-              const rtSpd = isRtLocomoting
-                ? THREE.MathUtils.clamp(rtMovedSpeed / 3.4, 0.38, 1.75)
-                : 1;
-              rt.customInst.update(dt, rtSpd);
+              const cdx = rt.x - camera.position.x;
+              const cdz = rt.z - camera.position.z;
+              const isFarCustom = !activeCutaway && cdx * cdx + cdz * cdz > 48 * 48;
+              if (isFarCustom) {
+                rt.farAnimAccumDt = (rt.farAnimAccumDt ?? 0) + dt;
+                rt.farAnimSkip = !rt.farAnimSkip;
+                if (!rt.farAnimSkip) {
+                  const stepDt = rt.farAnimAccumDt;
+                  rt.farAnimAccumDt = 0;
+                  const rtMovedSpeed =
+                    simDt > 0.0001 ? Math.hypot(rt.x - prevRtX, rt.z - prevRtZ) / simDt : 0;
+                  const isRtLocomoting =
+                    rt.customInst.currentSlot === 'walk' || rt.customInst.currentSlot === 'run';
+                  const rtSpd = isRtLocomoting
+                    ? THREE.MathUtils.clamp(rtMovedSpeed / 3.4, 0.38, 1.75)
+                    : 1;
+                  rt.customInst.update(stepDt, rtSpd);
+                }
+              } else {
+                const stepDt = (rt.farAnimAccumDt ?? 0) + dt;
+                rt.farAnimAccumDt = 0;
+                const rtMovedSpeed =
+                  simDt > 0.0001 ? Math.hypot(rt.x - prevRtX, rt.z - prevRtZ) / simDt : 0;
+                const isRtLocomoting =
+                  rt.customInst.currentSlot === 'walk' || rt.customInst.currentSlot === 'run';
+                const rtSpd = isRtLocomoting
+                  ? THREE.MathUtils.clamp(rtMovedSpeed / 3.4, 0.38, 1.75)
+                  : 1;
+                rt.customInst.update(stepDt, rtSpd);
+              }
             }
           }
           mechLevelStartsFired = true;
@@ -13709,16 +13798,23 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   let fallbackSeatH = 0.44 * (rt.entityScale ?? 1);
                   let fallbackSeatFwd = 0.14 * (rt.entityScale ?? 1);
                   if (!rt.interactionCalibrations?.sit) {
-                    _scratchBox3.setFromObject(rt.mesh);
-                    if (!_scratchBox3.isEmpty()) {
-                      fallbackSeatH = THREE.MathUtils.clamp(_scratchBox3.max.y - baseY - 0.03, 0.24, 1.35);
-                      _scratchBox3.getSize(_scratchVec3);
-                      fallbackSeatFwd = THREE.MathUtils.clamp(
-                        Math.min(_scratchVec3.x, _scratchVec3.z) * 0.34,
-                        0.14,
-                        0.72
-                      );
+                    if (rt.cachedFallbackSeatH === undefined || rt.cachedFallbackSeatFwd === undefined) {
+                      _scratchBox3.setFromObject(rt.mesh);
+                      if (!_scratchBox3.isEmpty()) {
+                        rt.cachedFallbackSeatH = THREE.MathUtils.clamp(_scratchBox3.max.y - baseY - 0.03, 0.24, 1.35);
+                        _scratchBox3.getSize(_scratchVec3);
+                        rt.cachedFallbackSeatFwd = THREE.MathUtils.clamp(
+                          Math.min(_scratchVec3.x, _scratchVec3.z) * 0.34,
+                          0.14,
+                          0.72
+                        );
+                      } else {
+                        rt.cachedFallbackSeatH = fallbackSeatH;
+                        rt.cachedFallbackSeatFwd = fallbackSeatFwd;
+                      }
                     }
+                    fallbackSeatH = rt.cachedFallbackSeatH;
+                    fallbackSeatFwd = rt.cachedFallbackSeatFwd;
                   }
                   nearestSitTarget = {
                     label: rt.name,
@@ -13977,6 +14073,29 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             }
           }
 
+          // Live snow accumulation on terrain/foliage/props & intermittent sky snow drifts
+          const levelWind = activeLevel.wind ?? 0.45;
+          const playSnowCov = snowAccum.update(
+            dt,
+            activeLevel.weather,
+            activeLevel.snowAccumulation,
+            activeLevel.snowAutoAccumulate,
+            levelWind
+          );
+          syncWorldSnowCoverage(playSnowCov);
+          if (snowDriftSystem) {
+            snowDriftSystem.update(
+              dt,
+              gameElapsed,
+              levelWind,
+              activeLevel.snowDriftIntensity ?? 0.68,
+              camera,
+              heroX,
+              heroY,
+              heroZ
+            );
+          }
+
           // Weather particles (throttled ~30Hz buffer upload, localized around hero)
           if (weatherPts) {
             weatherSyncTimer += dt;
@@ -13986,6 +14105,8 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               const posAttr = weatherPts.geometry.getAttribute('position') as THREE.BufferAttribute;
               const kind = weatherPts.userData.weather;
               const halfBox = 60;
+              const gustSurge = snowDriftSystem?.currentGustSurge ?? 0;
+              const snowWindPush = levelWind * 3.4 + gustSurge * 4.8;
               for (let i = 0; i < posAttr.count; i++) {
                 let px = posAttr.getX(i);
                 let py = posAttr.getY(i);
@@ -14007,8 +14128,14 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 } else {
                   const isStorm = kind === 'storm';
                   const isRain = kind === 'rain' || isStorm;
-                  py -= wDt * (isStorm ? 26 : isRain ? 18 : 3.2);
-                  px += isStorm ? wDt * 7.5 : isRain ? wDt * 1.4 : Math.sin(gameElapsed + i) * wDt * 0.5;
+                  if (isRain) {
+                    py -= wDt * (isStorm ? 26 : 18);
+                    px += isStorm ? wDt * 7.5 : wDt * 1.4;
+                  } else {
+                    py -= wDt * (2.6 + levelWind * 0.45);
+                    px += wDt * (snowWindPush * 0.84 + Math.sin(gameElapsed * 1.15 + i) * 0.9);
+                    pz += wDt * (snowWindPush * 0.54 + Math.cos(gameElapsed * 0.95 + i * 0.7) * 0.6);
+                  }
                   if (py < -2) {
                     py = 24;
                     px = heroX + (Math.random() - 0.5) * 120;
@@ -14312,63 +14439,21 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             }
           };
 
-          // 1. Check ALL scatter forest trees (tree, pine, oak, birch)
-          const scatterList = activeLevel.terrain?.scatter;
-          if (scatterList && scatterList.length > 0) {
-            for (let si = 0; si < scatterList.length; si++) {
-              const scItem = scatterList[si];
-              if (
-                scItem.kind !== 'tree' &&
-                scItem.kind !== 'pine' &&
-                scItem.kind !== 'oak' &&
-                scItem.kind !== 'birch'
-              ) {
-                continue;
-              }
-              if (Math.abs(scItem.x - heroX) > 28 || Math.abs(scItem.z - heroZ) > 28) continue;
-              const treeKey = `scatter_${si}`;
-              if (choppedTreeIds.has(treeKey)) continue;
-              const sc = Math.max(0.6, scItem.size || 1);
-              const treeBaseY = sampleLevelHeight(activeLevel, scItem.x, scItem.z);
-              testCanopyCylinder(
-                scItem.x,
-                scItem.z,
-                2.85 * sc,
-                treeBaseY + 2.6 * sc,
-                treeBaseY + 13.0 * sc,
-                true
-              );
-            }
+          // 1. Check pre-indexed scatter forest trees (tree, pine, oak, birch)
+          for (let ti = 0; ti < canopyScatterTrees.length; ti++) {
+            const tr = canopyScatterTrees[ti];
+            if (Math.abs(tr.x - heroX) > 28 || Math.abs(tr.z - heroZ) > 28) continue;
+            if (choppedTreeIds.has(tr.key)) continue;
+            testCanopyCylinder(tr.x, tr.z, tr.radius, tr.minY, tr.maxY, true);
           }
 
-          // 2. Check placed EZ-Tree / Canopy Tree / Tropical Jungle Tree / Hollow Tree / Tall Building entities
-          for (let ri = 0; ri < runtimeEntities.length; ri++) {
-            const rt = runtimeEntities[ri];
+          // 2. Check pre-indexed canopy tree & tall walk-in building entities
+          for (let oi = 0; oi < canopyEntityObstacles.length; oi++) {
+            const obs = canopyEntityObstacles[oi];
+            const rt = obs.rt;
             if (!rt.alive || choppedTreeIds.has(rt.id)) continue;
             if (Math.abs(rt.x - heroX) > 28 || Math.abs(rt.z - heroZ) > 28) continue;
-            const lName = rt.name.toLowerCase();
-            const isTreeEnt =
-              Boolean(rt.mesh.userData?.canopyTree) ||
-              lName.includes('tree') ||
-              lName.includes('tropical') ||
-              lName.includes('canopy') ||
-              lName.includes('jungle');
-            if (isTreeEnt) {
-              const sc = Math.max(0.6, rt.mesh.scale.x || 1);
-              const tBaseY = sampleLevelHeight(activeLevel, rt.x, rt.z);
-              testCanopyCylinder(rt.x, rt.z, 3.05 * sc, tBaseY + 2.6 * sc, tBaseY + 13.4 * sc, true);
-            } else if (rt.mesh.userData?.walkInBuilding && rt.mesh.userData?.walkInSpec) {
-              const spec = rt.mesh.userData.walkInSpec as WalkInBuildingSpec;
-              const bBaseY = sampleLevelHeight(activeLevel, rt.x, rt.z);
-              testCanopyCylinder(
-                rt.x,
-                rt.z,
-                Math.max(spec.halfW, spec.halfD) * 0.92,
-                bBaseY + 1.2,
-                bBaseY + spec.wallHeight + 3.0,
-                false
-              );
-            }
+            testCanopyCylinder(rt.x, rt.z, obs.radius, obs.minY, obs.maxY, obs.isTree);
           }
         }
 
@@ -14899,7 +14984,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 wz = ducklingMesh.position.z;
               }
             } else if (sp.entityId !== 'hero') {
-              const rt = runtimeEntities.find((r) => r.id === sp.entityId);
+              const rt = runtimeEntityById.get(sp.entityId);
               if (!rt || !rt.alive) {
                 visible = false;
               } else {
@@ -15085,56 +15170,10 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             }
           }
 
-          // Adaptive FPS governor: gently tune dynamic resolution & CSM shadow tier when GPU-bound (never disables fog/atmosphere)
-          if (!pausedNow && !isSoftwareGl && !postPipeline?.isPrecompiling()) {
-            if (fps < 42) {
-              lowFpsStreak++;
-              highFpsStreak = 0;
-              if (lowFpsStreak >= 3 && adaptiveScale > 0.7) {
-                lowFpsStreak = 0;
-                adaptiveScale = adaptiveScale > 0.88 ? 0.82 : 0.7;
-                islandHandles.grassSystem?.setDynamicViewScale(adaptiveScale);
-                if (adaptiveScale <= 0.82) {
-                  sunCsm?.setQualityTier('performance');
-                }
-                const effResScale = liveQualityValuesRef.current.resolutionScale * adaptiveScale;
-                applyLiveRendererQuality(
-                  renderer,
-                  sun,
-                  postPipeline,
-                  container?.clientWidth || 800,
-                  container?.clientHeight || 600,
-                  isSoftwareGl,
-                  effResScale,
-                  liveQualityValuesRef.current.shadowQuality
-                );
-              }
-            } else if (fps >= 55 && adaptiveScale < 1) {
-              highFpsStreak++;
-              lowFpsStreak = 0;
-              if (highFpsStreak >= 8) {
-                highFpsStreak = 0;
-                adaptiveScale = adaptiveScale < 0.76 ? 0.82 : 1;
-                islandHandles.grassSystem?.setDynamicViewScale(adaptiveScale);
-                if (adaptiveScale >= 1) {
-                  sunCsm?.setQualityTier(liveQualityValuesRef.current.terrainQuality);
-                }
-                const effResScale = liveQualityValuesRef.current.resolutionScale * adaptiveScale;
-                applyLiveRendererQuality(
-                  renderer,
-                  sun,
-                  postPipeline,
-                  container?.clientWidth || 800,
-                  container?.clientHeight || 600,
-                  isSoftwareGl,
-                  effResScale,
-                  liveQualityValuesRef.current.shadowQuality
-                );
-              }
-            } else {
-              lowFpsStreak = Math.max(0, lowFpsStreak - 1);
-            }
-          }
+          // Preserve 100% configured visual quality at all times without mid-play RenderTarget or shadow-map rebuilds
+          void adaptiveScale;
+          void lowFpsStreak;
+          void highFpsStreak;
 
           perfFrames = 0;
           perfWindowStart = nowPerfMs;
@@ -15196,6 +15235,15 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       if (!isSoftwareGl && sun.castShadow) {
         sun.shadow.needsUpdate = true;
       }
+      // Temporarily keep key gameplay overlays visible at opacity 0 during GPU precompile so first swim/slash has zero WebGPU pipeline hitch
+      const prevRippleVis = waterRipple.visible;
+      const prevSlashVis = heroSlashArc.visible;
+      waterRippleMat.opacity = 0;
+      heroSlashMat.opacity = 0;
+      waterRipple.visible = true;
+      heroSlashArc.visible = true;
+      // Guarantee every mesh/points geometry (including procedural or legacy saved assets) has a `uv` attribute before WebGPU shader compilation
+      ensureObjectGeometriesHaveUV(scene);
       try {
         if (postPipeline) {
           await postPipeline.precompileAsync(currentProject?.postProcessing);
@@ -15204,6 +15252,9 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         }
       } catch {
         // ignore if fallback adapter skips precompile
+      } finally {
+        waterRipple.visible = prevRippleVis;
+        heroSlashArc.visible = prevSlashVis;
       }
       if (disposed) return;
       const postCompileResize = pendingResize as { w: number; h: number } | null;
@@ -15215,8 +15266,11 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
       if (disposed) return;
 
+      // Reset frame delta timer after async boot so frame 1 starts cleanly, then launch time-sliced background systems
+      timer.update();
       perfWindowStart = performance.now();
       tick();
+      startDeferredBackgroundSystems();
     };
 
     void bootAndRun();
@@ -15262,6 +15316,9 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       currentAtmoRef = null;
       wildlifeSystem?.dispose();
       wildlifeSystem = null;
+      snowDriftSystem?.dispose();
+      snowDriftSystem = null;
+      syncWorldSnowCoverage(0);
       worldInteract?.dispose();
       worldInteract = null;
       navMeshEngine?.dispose();
@@ -16566,7 +16623,11 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             project={currentProject}
             level={currentLevel}
             storybook={currentProject.storybook}
-            onStart={() => setShowTitle(false)}
+            onStart={() => {
+              (document.activeElement as HTMLElement | null)?.blur?.();
+              AudioEngine.unlock();
+              setShowTitle(false);
+            }}
             onBackToEditor={() => {
               store.setPlayFromPoint(null);
               store.setIsPlaying(false);

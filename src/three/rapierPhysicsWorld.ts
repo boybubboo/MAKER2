@@ -73,7 +73,7 @@ export class HybridRapierPhysicsWorld {
       const worldR = terrain ? getTerrainRadius(terrain) : 78;
       const physSpan = Math.min(worldR, 156);
 
-      // 1. Static Terrain Heightfield collider (64x64 grid = crisp slopes & mountain bounce)
+      // 1. Static Terrain Heightfield collider (64x64 grid = crisp slopes & mountain bounce), time-sliced <=4ms
       if (env !== 'dungeon') {
         const nrows = 64;
         const ncols = 64;
@@ -82,11 +82,20 @@ export class HybridRapierPhysicsWorld {
         const stepZ = (physSpan * 2) / ncols;
 
         // Rapier heightfield is column-major: index = col * (nrows + 1) + row
+        let sliceStart = performance.now();
         for (let col = 0; col <= ncols; col++) {
           const wz = -physSpan + col * stepZ;
           for (let row = 0; row <= nrows; row++) {
             const wx = -physSpan + row * stepX;
             heights[col * (nrows + 1) + row] = sampleLevelHeight(level, wx, wz);
+          }
+          if (performance.now() - sliceStart >= 4) {
+            await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+            if (this.disposed) {
+              world.free();
+              return false;
+            }
+            sliceStart = performance.now();
           }
         }
 

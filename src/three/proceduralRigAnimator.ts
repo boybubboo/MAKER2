@@ -1300,6 +1300,15 @@ export class ProceduralRigController {
   private previewHoldElapsed = 0;
   private blinkTimer = 1.6 + Math.random() * 2.4;
   private blinkActiveElapsed = -1;
+  private headLookTargetYaw = 0;
+  private headLookTargetPitch = 0;
+  private headLookTargetWeight = 0;
+  private headLookYaw = 0;
+  private headLookPitch = 0;
+  private headLookWeight = 0;
+  private seatedWaveActive = false;
+  private seatedWaveBlend = 0;
+  private seatedWavePhase = 0;
 
   constructor(
     charRoot: THREE.Object3D,
@@ -1624,6 +1633,7 @@ export class ProceduralRigController {
   }
 
   public setTestOverride(override: RigTestOverride) {
+    if (!override && !this.testOverride) return;
     const prev = this.testOverride;
     this.testOverride = override;
     if (override?.kind === 'presetPreview') {
@@ -1678,7 +1688,123 @@ export class ProceduralRigController {
     });
   }
 
+  public setHeadLookTarget(yawRad: number, pitchRad: number, weight: number) {
+    this.headLookTargetYaw = THREE.MathUtils.clamp(yawRad, -1.08, 1.08);
+    this.headLookTargetPitch = THREE.MathUtils.clamp(pitchRad, -0.5, 0.56);
+    this.headLookTargetWeight = THREE.MathUtils.clamp(weight, 0, 1);
+  }
+
+  public setSeatedWave(active: boolean) {
+    this.seatedWaveActive = active;
+  }
+
+  private applySeatedWaveOverlay(dt: number) {
+    const target = this.seatedWaveActive && this.lastSlot === 'sit' && !this.testOverride ? 1 : 0;
+    const rate = target > this.seatedWaveBlend ? 7.5 : 5.5;
+    this.seatedWaveBlend += (target - this.seatedWaveBlend) * (1 - Math.exp(-rate * Math.max(0.001, dt)));
+    if (this.seatedWaveBlend < 0.01) {
+      this.seatedWaveBlend = 0;
+      return;
+    }
+    this.seatedWavePhase += Math.max(0.001, dt) * 7.4;
+    const wave = Math.sin(this.seatedWavePhase);
+    const b = this.seatedWaveBlend;
+
+    const rightUpperName = this.settings.boneMap.rightUpperArm;
+    const rightUpperCap = rightUpperName ? this.allBones.get(rightUpperName) : undefined;
+    if (rightUpperCap) {
+      const savedQ = rightUpperCap.node.quaternion.clone();
+      const rightOutward = Math.abs(rightUpperCap.charPosX) > 0.01 ? Math.sign(rightUpperCap.charPosX) : -1;
+      this.applyCharSpacePose(
+        'rightUpperArm',
+        -2.05,
+        0.16,
+        rightOutward * (0.48 + wave * 0.16),
+        true
+      );
+      rightUpperCap.node.quaternion.slerp(savedQ, 1 - b);
+    }
+
+    const rightLowerName = this.settings.boneMap.rightLowerArm;
+    const rightLowerCap = rightLowerName ? this.allBones.get(rightLowerName) : undefined;
+    if (rightLowerCap) {
+      const savedQ = rightLowerCap.node.quaternion.clone();
+      const rightOutward = rightUpperCap && Math.abs(rightUpperCap.charPosX) > 0.01 ? Math.sign(rightUpperCap.charPosX) : -1;
+      this.applyCharSpacePose(
+        'rightLowerArm',
+        -0.55,
+        0,
+        rightOutward * (-0.18 + wave * 0.44),
+        true
+      );
+      rightLowerCap.node.quaternion.slerp(savedQ, 1 - b);
+    }
+  }
+
+  private applyHeadLookOverlay(dt: number) {
+    const safeDt = Math.max(0.001, dt);
+    const targetWeight = this.testOverride ? 0 : this.headLookTargetWeight;
+    const wAlpha = 1 - Math.exp(-5.5 * safeDt);
+    const aAlpha = 1 - Math.exp(-6.5 * safeDt);
+    this.headLookWeight += (targetWeight - this.headLookWeight) * wAlpha;
+    this.headLookYaw += (this.headLookTargetYaw - this.headLookYaw) * aAlpha;
+    this.headLookPitch += (this.headLookTargetPitch - this.headLookPitch) * aAlpha;
+
+    if (this.headLookWeight < 0.006) return;
+    const yaw = this.headLookYaw * this.headLookWeight;
+    const pitch = this.headLookPitch * this.headLookWeight;
+    if (Math.abs(yaw) < 0.002 && Math.abs(pitch) < 0.002) return;
+
+    const neckName = this.settings.boneMap.neck;
+    const headName = this.settings.boneMap.head;
+    const neckCap = neckName ? this.allBones.get(neckName) : undefined;
+    const headCap = headName ? this.allBones.get(headName) : undefined;
+    if (!neckCap && !headCap) return;
+
+    this.charRoot.updateWorldMatrix(true, false);
+    this.charRoot.getWorldQuaternion(_qRootWorld);
+    _qRootInv.copy(_qRootWorld).invert();
+
+    const applyAdditiveLook = (cap: CapturedBone, role: 'neck' | 'head', frac: number) => {
+      if (cap.node.parent) {
+        cap.node.parent.updateWorldMatrix(true, false);
+        cap.node.parent.getWorldQuaternion(_qParentLive);
+        _qParentLive.premultiply(_qRootInv);
+      } else {
+        _qParentLive.identity();
+      }
+      _qParentLiveInv.copy(_qParentLive).invert();
+
+      const roleInvert = this.settings.invertedRoles?.[role] ? -1 : 1;
+      _qDeltaChar.identity();
+      if (Math.abs(pitch * frac) > 0.0002) {
+        _qStep.setFromAxisAngle(CHAR_X, pitch * frac * roleInvert);
+        _qDeltaChar.premultiply(_qStep);
+      }
+      if (Math.abs(yaw * frac) > 0.0002) {
+        _qStep.setFromAxisAngle(CHAR_Y, yaw * frac);
+        _qDeltaChar.premultiply(_qStep);
+      }
+      _qDeltaLocal
+        .copy(_qParentLiveInv)
+        .multiply(_qDeltaChar)
+        .multiply(_qParentLive);
+      cap.node.quaternion.premultiply(_qDeltaLocal);
+    };
+
+    if (neckCap && headCap && neckCap !== headCap) {
+      applyAdditiveLook(neckCap, 'neck', 0.32);
+      applyAdditiveLook(headCap, 'head', 0.68);
+    } else if (headCap) {
+      applyAdditiveLook(headCap, 'head', 1.0);
+    } else if (neckCap) {
+      applyAdditiveLook(neckCap, 'neck', 1.0);
+    }
+  }
+
   private smoothLiveBoneQuaternions(dt: number, lambda = 16) {
+    this.applySeatedWaveOverlay(dt);
+    this.applyHeadLookOverlay(dt);
     const alpha = 1 - Math.exp(-lambda * Math.max(0.001, dt));
     this.allBones.forEach((b) => {
       if (!b.hasSmoothQuat) {

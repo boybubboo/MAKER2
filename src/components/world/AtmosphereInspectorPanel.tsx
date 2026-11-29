@@ -9,6 +9,8 @@ import {
   Moon,
   Mountain,
   Palette,
+  RotateCcw,
+  Snowflake,
   Sparkles,
   Sun,
   Trash2,
@@ -41,6 +43,7 @@ import { getEnvironmentType, uid } from '../../utils/terrain';
 import { MakerIcon } from '../shared/IconMap';
 import { FieldLabel } from '../shared/MakerUI';
 import { PostProcessingPanel } from './PostProcessingPanel';
+import { dispatchResetSnowAccumulation } from '../../three/snowWeatherSystem';
 
 type SkySubTab = 'sun' | 'moonStars' | 'aurora' | 'clouds';
 
@@ -1830,6 +1833,9 @@ export const AtmosphereInspectorPanel: React.FC<AtmosphereInspectorPanelProps> =
       currentLevel.stormClouds ?? (currentLevel.weather === 'storm' || currentLevel.sky === 'storm');
     const stormIntensity = currentLevel.stormIntensity ?? 0.8;
     const stormLightning = currentLevel.stormLightning ?? stormActive;
+    const snowAccumulation = currentLevel.snowAccumulation ?? 0.78;
+    const snowAutoAccumulate = currentLevel.snowAutoAccumulate ?? true;
+    const snowDriftIntensity = currentLevel.snowDriftIntensity ?? 0.68;
     return (
       <div className="space-y-4">
         <div className="flex items-center gap-2">
@@ -1858,6 +1864,16 @@ export const AtmosphereInspectorPanel: React.FC<AtmosphereInspectorPanelProps> =
                           stormLightning: lvl.stormLightning ?? true,
                         };
                       }
+                      if (w.id === 'snow') {
+                        return {
+                          ...lvl,
+                          weather: 'snow',
+                          stormClouds: lvl.weather === 'storm' ? undefined : lvl.stormClouds,
+                          snowAccumulation: lvl.snowAccumulation ?? 0.78,
+                          snowAutoAccumulate: lvl.snowAutoAccumulate ?? true,
+                          snowDriftIntensity: lvl.snowDriftIntensity ?? 0.68,
+                        };
+                      }
                       return {
                         ...lvl,
                         weather: w.id,
@@ -1870,6 +1886,8 @@ export const AtmosphereInspectorPanel: React.FC<AtmosphereInspectorPanelProps> =
                       detail:
                         w.id === 'storm'
                           ? 'Stormy weather activated! Dark brooding storm clouds, gusting rain, and sheet lightning are now active.'
+                          : w.id === 'snow'
+                          ? 'Snowfall active! Snow gradually settles on mountains, trees, rocks, bushes, grass, roads, and roofs while wind drives intermittent sky snow drifts.'
                           : `Active weather set to ${w.title}. Adjust Wind Strength below to control gusts and sway.`,
                     });
                   }}
@@ -1938,6 +1956,121 @@ export const AtmosphereInspectorPanel: React.FC<AtmosphereInspectorPanelProps> =
                 }
                 className="w-full accent-[#6366F1]"
               />
+            </div>
+          </div>
+        )}
+
+        {currentLevel.weather === 'snow' && (
+          <div className="p-3 rounded-2xl bg-[#38BDF8]/10 dark:bg-[#38BDF8]/12 border border-[#38BDF8]/25 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#0369A1] dark:text-[#BAE6FD]">
+                <Snowflake size={13} />
+                <span>Snowfall &amp; Sky Drifts</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => dispatchResetSnowAccumulation()}
+                title="Reset ground & tree snow back to a fresh dusting so you can watch it accumulate"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold bg-white/75 dark:bg-[#1F2430] text-[#0284C7] dark:text-[#7DD3FC] border border-[#38BDF8]/30 hover:bg-white dark:hover:bg-[#283041] transition-colors"
+              >
+                <RotateCcw size={10} />
+                <span>Fresh Dusting</span>
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <div className="space-y-0.5">
+                <span className="text-[11px] font-bold text-slate-700 dark:text-[#DCE6F7]">
+                  Accumulate While Snowing
+                </span>
+                <p className="text-[10px] text-slate-500 dark:text-[#94A3B8]">
+                  Gradually blankets terrain, trees, rocks, bushes &amp; roads
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={snowAutoAccumulate}
+                onClick={() =>
+                  store.updateLevel('toggle snow accumulation', (lvl) => ({
+                    ...lvl,
+                    snowAutoAccumulate: !snowAutoAccumulate,
+                  }))
+                }
+                style={{ backgroundColor: snowAutoAccumulate ? '#38BDF8' : undefined }}
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                  snowAutoAccumulate ? '' : 'bg-slate-300 dark:bg-[#2C3346]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform ${
+                    snowAutoAccumulate ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex justify-between text-[11px] font-semibold">
+                <span>Snow Cover Depth</span>
+                <span className="tabular-nums font-mono text-[10px] text-[#0284C7] dark:text-[#7DD3FC]">
+                  {snowAccumulation <= 0.04
+                    ? 'Bare'
+                    : snowAccumulation <= 0.35
+                    ? `Frost (${Math.round(snowAccumulation * 100)}%)`
+                    : snowAccumulation <= 0.72
+                    ? `Patchy (${Math.round(snowAccumulation * 100)}%)`
+                    : `Blanket (${Math.round(snowAccumulation * 100)}%)`}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.02}
+                value={snowAccumulation}
+                onChange={(e) =>
+                  store.updateLevel(
+                    'adjust snow accumulation',
+                    (lvl) => ({ ...lvl, snowAccumulation: Number(e.target.value) }),
+                    false
+                  )
+                }
+                className="w-full accent-[#38BDF8]"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex justify-between text-[11px] font-semibold">
+                <span>Sky Snow Drift (Wind Gusts)</span>
+                <span className="tabular-nums font-mono text-[10px] text-[#0284C7] dark:text-[#7DD3FC]">
+                  {snowDriftIntensity <= 0.02
+                    ? 'Off'
+                    : snowDriftIntensity <= 0.38
+                    ? `Light Wisps (${Math.round(snowDriftIntensity * 100)}%)`
+                    : snowDriftIntensity <= 0.76
+                    ? `Gust Sessions (${Math.round(snowDriftIntensity * 100)}%)`
+                    : `Squall Bursts (${Math.round(snowDriftIntensity * 100)}%)`}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.02}
+                value={snowDriftIntensity}
+                onChange={(e) =>
+                  store.updateLevel(
+                    'adjust snow drift intensity',
+                    (lvl) => ({ ...lvl, snowDriftIntensity: Number(e.target.value) }),
+                    false
+                  )
+                }
+                className="w-full accent-[#38BDF8]"
+              />
+              <p className="text-[10px] text-slate-500 dark:text-[#94A3B8]">
+                Localized pockets of blowing snow sweep across the sky in intermittent bursts driven by Wind Strength.
+              </p>
             </div>
           </div>
         )}

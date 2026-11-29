@@ -130,6 +130,7 @@ export function readJsHeapUsageMB(): { usedMB: number; totalMB: number; limitMB:
 
 class EditorResourceMonitor {
   private enabled = true;
+  private consoleLogging = false;
   private running = false;
   private thresholds: MonitorThresholds = { ...DEFAULT_THRESHOLDS };
   private events: ResourceMonitorEvent[] = [];
@@ -152,6 +153,7 @@ class EditorResourceMonitor {
   private lastFrameTimestamp = 0;
   private hiddenSince = 0;
   private resumeGraceUntil = 0;
+  private startupGraceUntil = 0;
   private longTaskObserver: PerformanceObserver | null = null;
   private visibilityListener: (() => void) | null = null;
   private activeConsumers = 0;
@@ -176,6 +178,10 @@ class EditorResourceMonitor {
 
   isEnabled(): boolean {
     return this.enabled;
+  }
+
+  setConsoleLogging(next: boolean): void {
+    this.consoleLogging = next;
   }
 
   setThresholds(partial: Partial<MonitorThresholds>): void {
@@ -240,9 +246,11 @@ class EditorResourceMonitor {
       return unsupported;
     }
 
-    if (this.memoryBaselineBytes === null) {
+    // During initial 3D scene/WebGPU warm-up, let baseline settle to loaded-scene memory
+    if (this.memoryBaselineBytes === null || now < this.startupGraceUntil) {
       this.memoryBaselineBytes = mem.usedJSHeapSize;
       this.memoryBaselineMs = now;
+      this.consecutiveGrowthCount = 0;
     }
 
     const usedMB = round1(mem.usedJSHeapSize / BYTES_PER_MB);
@@ -257,8 +265,8 @@ class EditorResourceMonitor {
         ? round1((mem.usedJSHeapSize - this.prevMemoryBytes) / BYTES_PER_MB)
         : 0;
 
-    if (this.prevMemoryBytes !== null) {
-      if (deltaFromPreviousMB >= 0.25) {
+    if (this.prevMemoryBytes !== null && now >= this.startupGraceUntil) {
+      if (deltaFromPreviousMB >= 1.5) {
         this.consecutiveGrowthCount += 1;
       } else if (deltaFromPreviousMB <= -1.0) {
         this.consecutiveGrowthCount = 0;
@@ -266,16 +274,16 @@ class EditorResourceMonitor {
     }
     this.prevMemoryBytes = mem.usedJSHeapSize;
 
-    const elapsedMin = Math.max(0.05, (now - this.memoryBaselineMs) / 60000);
+    const elapsedMin = Math.max(0.25, (now - this.memoryBaselineMs) / 60000);
     const growthMBPerMin = round1(deltaFromBaselineMB / elapsedMin);
 
-    const highHeapPressure = usagePct !== undefined && usagePct >= 75;
-    const sustainedGrowth = deltaFromBaselineMB >= 32 && this.consecutiveGrowthCount >= 3;
+    const highHeapPressure = usagePct !== undefined && usagePct >= 80;
+    const sustainedGrowth = deltaFromBaselineMB >= 160 && this.consecutiveGrowthCount >= 5;
     const rapidSpike =
-      deltaFromBaselineMB >= 24 &&
-      deltaFromPreviousMB >= 4 &&
-      this.consecutiveGrowthCount >= 2 &&
-      growthMBPerMin >= 30;
+      deltaFromBaselineMB >= 120 &&
+      deltaFromPreviousMB >= 12 &&
+      this.consecutiveGrowthCount >= 4 &&
+      growthMBPerMin >= 120;
     const leakSuspected = highHeapPressure || sustainedGrowth || rapidSpike;
 
     let hint: string | undefined;
@@ -285,7 +293,7 @@ class EditorResourceMonitor {
       hint = `Heap grew +${deltaFromBaselineMB} MB over ${this.consecutiveGrowthCount} consecutive warnings; possible memory leak (check undisposed geometries/textures or retained closures).`;
     } else if (rapidSpike) {
       hint = `Rapid heap allocation (+${deltaFromBaselineMB} MB, ~${growthMBPerMin} MB/min) accompanying stall.`;
-    } else if (deltaFromPreviousMB >= 4) {
+    } else if (deltaFromPreviousMB >= 12) {
       hint = `Transient allocation spike (+${deltaFromPreviousMB} MB since previous warning) may have triggered GC freeze.`;
     }
 
@@ -310,12 +318,12 @@ class EditorResourceMonitor {
       this.memoryHistory.shift();
     }
 
-    if (emitLog) {
+    if (emitLog && this.consoleLogging) {
       const summaryLine = `Heap ${usedMB}/${totalMB} MB (limit ${limitMB} MB${usagePct !== undefined ? `, ${usagePct}%` : ''}, Δbase ${deltaFromBaselineMB >= 0 ? '+' : ''}${deltaFromBaselineMB} MB, Δprev ${deltaFromPreviousMB >= 0 ? '+' : ''}${deltaFromPreviousMB} MB)`;
       if (leakSuspected) {
-        console.error(`[ResourceMonitor][Memory][LEAK_SUSPECTED] ${summaryLine} — ${hint}`, snapshot);
+        console.warn(`[ResourceMonitor][Memory][LEAK_SUSPECTED] ${summaryLine} — ${hint}`, snapshot);
       } else {
-        console.warn(`[ResourceMonitor][Memory] ${summaryLine}`, snapshot);
+        console.debug(`[ResourceMonitor][Memory] ${summaryLine}`, snapshot);
       }
     }
 
@@ -384,12 +392,14 @@ class EditorResourceMonitor {
     }
 
     this.running = true;
-    this.lastFrameTimestamp = nowMs();
+    const startTs = nowMs();
+    this.lastFrameTimestamp = startTs;
+    this.startupGraceUntil = startTs + 10000;
 
     const mem = readMemoryInfo();
     if (mem && this.memoryBaselineBytes === null) {
       this.memoryBaselineBytes = mem.usedJSHeapSize;
-      this.memoryBaselineMs = nowMs();
+      this.memoryBaselineMs = startTs;
       this.prevMemoryBytes = mem.usedJSHeapSize;
     }
 
@@ -640,29 +650,31 @@ class EditorResourceMonitor {
       this.events.shift();
     }
 
-    const prefix = `[ResourceMonitor][${event.severity.toUpperCase()}][${event.kind}]`;
-    const meta = {
-      source: event.source,
-      durationMs: event.durationMs,
-      stage: event.stage,
-      ...(event.phase ? { phase: event.phase } : {}),
-      ...(event.baseDurationMs !== undefined ? { baseDurationMs: event.baseDurationMs } : {}),
-      ...(event.payloadBytes !== undefined ? { payloadBytes: event.payloadBytes } : {}),
-      ...(event.attributedTo ? { attributedTo: event.attributedTo } : {}),
-      ...(event.jsHeapMB !== undefined ? { jsHeapMB: event.jsHeapMB } : {}),
-      ...(memoryDiagnostic.supported
-        ? {
-            heapDeltaBaseMB: memoryDiagnostic.deltaFromBaselineMB,
-            heapUsagePct: memoryDiagnostic.usagePct,
-            leakSuspected: memoryDiagnostic.leakSuspected,
-          }
-        : {}),
-    };
+    if (this.consoleLogging) {
+      const prefix = `[ResourceMonitor][${event.severity.toUpperCase()}][${event.kind}]`;
+      const meta = {
+        source: event.source,
+        durationMs: event.durationMs,
+        stage: event.stage,
+        ...(event.phase ? { phase: event.phase } : {}),
+        ...(event.baseDurationMs !== undefined ? { baseDurationMs: event.baseDurationMs } : {}),
+        ...(event.payloadBytes !== undefined ? { payloadBytes: event.payloadBytes } : {}),
+        ...(event.attributedTo ? { attributedTo: event.attributedTo } : {}),
+        ...(event.jsHeapMB !== undefined ? { jsHeapMB: event.jsHeapMB } : {}),
+        ...(memoryDiagnostic.supported
+          ? {
+              heapDeltaBaseMB: memoryDiagnostic.deltaFromBaselineMB,
+              heapUsagePct: memoryDiagnostic.usagePct,
+              leakSuspected: memoryDiagnostic.leakSuspected,
+            }
+          : {}),
+      };
 
-    if (event.severity === 'critical') {
-      console.error(`${prefix} ${event.detail ?? event.source}`, meta);
-    } else {
-      console.warn(`${prefix} ${event.detail ?? event.source}`, meta);
+      if (event.severity === 'critical') {
+        console.warn(`${prefix} ${event.detail ?? event.source}`, meta);
+      } else {
+        console.debug(`${prefix} ${event.detail ?? event.source}`, meta);
+      }
     }
   }
 }
@@ -732,6 +744,7 @@ export interface ResourceMonitorDebugHandle {
   checkMemory: (reason?: string) => MemoryDiagnosticSnapshot;
   clear: () => void;
   setEnabled: (enabled: boolean) => void;
+  setConsoleLogging: (enabled: boolean) => void;
   setThresholds: (partial: Partial<MonitorThresholds>) => void;
   getThresholds: () => MonitorThresholds;
   dump: () => void;
@@ -752,6 +765,7 @@ if (typeof window !== 'undefined') {
       resourceMonitor.sampleMemoryDiagnostic(reason, true),
     clear: () => resourceMonitor.clear(),
     setEnabled: (enabled: boolean) => resourceMonitor.setEnabled(enabled),
+    setConsoleLogging: (enabled: boolean) => resourceMonitor.setConsoleLogging(enabled),
     setThresholds: (partial: Partial<MonitorThresholds>) =>
       resourceMonitor.setThresholds(partial),
     getThresholds: () => resourceMonitor.getThresholds(),

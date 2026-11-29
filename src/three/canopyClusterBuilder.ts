@@ -44,6 +44,7 @@ import {
 import { getCachedAssetSync } from './gltfAssetManager';
 import { getTerrainTextureAtlas } from './proceduralTextures';
 import { adaptMaterialForVisualStyle, attachBotwPainterlyShader } from './botwStyleUtils';
+import { applyWorldSnowRgbTsl } from './snowWeatherSystem';
 import {
   deriveNormalMapFromImageTexture,
   getProceduralCanopyBaseTextures,
@@ -530,7 +531,10 @@ export function patchCanopyMaterial(
         )
       : shiftedRgb.rgb;
     const uWearFactor = safeMaterialReference('userData.uWearFactor', 'float', 0) as unknown as ReturnType<typeof float>;
-    const finalRgb = applyWearDingsScratchesTsl(degradedRgb, clamp(uWearFactor, 0.0, 1.0));
+    const finalRgb = applyWorldSnowRgbTsl(
+      applyWearDingsScratchesTsl(degradedRgb, clamp(uWearFactor, 0.0, 1.0)),
+      { isFoliage: true }
+    );
     cachedColorNode = vec4(finalRgb, materialOpacity);
     _canopyColorNodeCache.set(colKey, cachedColorNode);
   }
@@ -564,6 +568,7 @@ export function patchCanopyMaterial(
     rimStrengthScale: 0.9,
     shadowLiftScale: 0.85,
     translucencyScale: 1.0,
+    skipWorldSnow: true,
   });
   nodeMat.needsUpdate = true;
   return nodeMat;

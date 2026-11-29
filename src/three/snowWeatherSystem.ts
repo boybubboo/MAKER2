@@ -1,0 +1,650 @@
+import * as THREE from 'three';
+import { MeshBasicNodeMaterial } from 'three/webgpu';
+import {
+  Fn,
+  If,
+  attribute,
+  clamp,
+  cos,
+  float,
+  mix,
+  normalWorld,
+  positionWorld,
+  sin,
+  smoothstep,
+  texture,
+  uniform,
+  uv,
+  vec3,
+  vec4,
+} from 'three/tsl';
+import type { WeatherKind } from '../types/maker';
+
+export const RESET_SNOW_ACCUMULATION_EVENT = 'maker:reset-snow-accumulation';
+
+export function dispatchResetSnowAccumulation(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(RESET_SNOW_ACCUMULATION_EVENT));
+  }
+}
+
+function createSharedSnowUniforms() {
+  return {
+    uSnowCoverage: uniform(0),
+    uSnowTint: uniform(new THREE.Color('#EEF5FF')),
+    uSnowShadowTint: uniform(new THREE.Color('#C8DCF2')),
+    uSnowWindDir: uniform(new THREE.Vector2(0.84, 0.54)),
+  };
+}
+
+export type SharedSnowUniforms = ReturnType<typeof createSharedSnowUniforms>;
+
+let _snowUniforms: SharedSnowUniforms | null = null;
+
+/**
+ * Shared global TSL snow uniforms so terrain, mountains, roads, grass, trees, rocks, bushes,
+ * roofs, and distant vista mountains all accumulate snow cohesively with zero shader recompiles.
+ */
+export function getSharedSnowUniforms(): SharedSnowUniforms {
+  if (_snowUniforms) return _snowUniforms;
+  _snowUniforms = createSharedSnowUniforms();
+  return _snowUniforms;
+}
+
+export function syncWorldSnowCoverage(coverage: number, windDirX = 0.84, windDirZ = 0.54): void {
+  const u = getSharedSnowUniforms();
+  u.uSnowCoverage.value = THREE.MathUtils.clamp(coverage, 0, 1);
+  u.uSnowWindDir.value.set(windDirX, windDirZ);
+}
+
+export interface WorldSnowMaskOptions {
+  isFoliage?: boolean;
+  slopeStrength?: number;
+  heightBoost?: number;
+}
+
+/**
+ * Computes a world-space top-down snow accumulation mask [0..1] using world normal + organic
+ * multi-frequency snow drift patches so snow settles naturally on upward faces, ridges, leaves,
+ * bushes, rocks, and roofs before deepening into a full winter blanket.
+ */
+export function computeWorldSnowMaskTsl(opts: WorldSnowMaskOptions = {}) {
+  const isFoliage = Boolean(opts.isFoliage);
+  const slopeStrength = opts.slopeStrength ?? (isFoliage ? 0.72 : 0.92);
+  const heightBoost = opts.heightBoost ?? 0.08;
+
+  return Fn(() => {
+    const u = getSharedSnowUniforms();
+    const maskOut = float(0.0).toVar();
+    If(u.uSnowCoverage.greaterThan(0.002), () => {
+      const wp = positionWorld;
+      const nW = normalWorld.normalize();
+
+      // Lightweight multi-frequency organic drift noise (zero texture fetches)
+      const n1 = sin(wp.x.mul(0.19).add(cos(wp.z.mul(0.16)).mul(1.35)))
+        .mul(cos(wp.z.mul(0.21).sub(wp.x.mul(0.13))))
+        .mul(0.5)
+        .add(0.5);
+      const n2 = sin(wp.x.mul(0.82).sub(wp.z.mul(0.71)).add(1.4))
+        .mul(cos(wp.x.mul(0.57).add(wp.z.mul(0.93))))
+        .mul(0.5)
+        .add(0.5);
+      const driftNoise = n1.mul(0.64).add(n2.mul(0.36));
+
+      // Subtle elevation bonus so mountains & upper boughs frost slightly earlier than lowlands
+      const elevBonus = clamp(wp.y.sub(1.0).mul(0.032), -0.06, 0.24).mul(heightBoost > 0 ? 1.0 : 0.0);
+      const effCov = clamp(u.uSnowCoverage.add(elevBonus.mul(u.uSnowCoverage)), 0.0, 1.0);
+
+      // Foliage has varied normal angles, so bias upward catch slightly softer than solid rocks/roofs
+      const upLo = isFoliage ? float(-0.08) : float(0.26);
+      const upHi = isFoliage ? float(0.62) : float(0.78);
+      const upFacing = smoothstep(
+        mix(upLo, float(-0.22), effCov.mul(0.65)),
+        upHi,
+        nW.y.add(driftNoise.sub(0.5).mul(0.26))
+      );
+
+      const threshold = float(1.0).sub(effCov);
+      const patchMask = smoothstep(
+        threshold.sub(0.24),
+        threshold.add(0.16),
+        driftNoise.mul(0.58).add(upFacing.mul(0.56))
+      );
+
+      const slopeFactor = mix(float(1.0), upFacing, float(slopeStrength));
+      maskOut.assign(clamp(patchMask.mul(slopeFactor).mul(smoothstep(0.0, 0.14, u.uSnowCoverage)), 0.0, 0.94));
+    });
+    return maskOut;
+  })();
+}
+
+/**
+ * Blends crisp powdery snow albedo over any linear RGB TSL color node using top-down world snow mask.
+ */
+export function applyWorldSnowRgbTsl(baseRgbNode: unknown, opts: WorldSnowMaskOptions = {}) {
+  return Fn(() => {
+    const u = getSharedSnowUniforms();
+    const out = vec3(baseRgbNode as THREE.Vector3).toVar();
+    If(u.uSnowCoverage.greaterThan(0.002), () => {
+      const mask = computeWorldSnowMaskTsl(opts);
+      const wp = positionWorld;
+      const microTone = sin(wp.x.mul(1.7).add(wp.z.mul(1.3))).mul(0.025).add(0.985);
+      const snowRgb = vec3(u.uSnowTint.r, u.uSnowTint.g, u.uSnowTint.b).mul(microTone);
+      out.assign(mix(out, snowRgb, mask));
+    });
+    return out;
+  })();
+}
+
+/**
+ * Tracks real-time snow buildup on world surfaces as snow falls, supports instant slider scrubbing,
+ * "Fresh Dusting" reset, and smooth thawing when switching away from Snow weather.
+ */
+export class SnowAccumulationController {
+  public coverage = 0;
+  private initialized = false;
+  private lastWeather: WeatherKind = 'none';
+  private lastTargetSlider = -1;
+
+  public resetToFreshDusting(): void {
+    this.coverage = 0.02;
+  }
+
+  public update(
+    dt: number,
+    weather: WeatherKind,
+    targetSlider: number | undefined,
+    autoAccumulate: boolean | undefined,
+    wind: number
+  ): number {
+    const clampedTarget = THREE.MathUtils.clamp(targetSlider ?? 0.78, 0, 1);
+    const useAuto = autoAccumulate ?? true;
+
+    if (!this.initialized) {
+      this.initialized = true;
+      this.lastWeather = weather;
+      this.lastTargetSlider = clampedTarget;
+      // On initial load into an already-snowy level, start with visible dusting if auto, or full target if manual
+      this.coverage = weather === 'snow' ? (useAuto ? Math.min(clampedTarget, 0.34) : clampedTarget) : 0;
+      return this.coverage;
+    }
+
+    if (weather !== 'snow') {
+      this.lastWeather = weather;
+      // Smooth natural melt when switching weather away from snow
+      if (this.coverage > 0.0005) {
+        this.coverage = Math.max(0, this.coverage - dt * 0.28);
+      } else {
+        this.coverage = 0;
+      }
+      return this.coverage;
+    }
+
+    // Just switched into snow weather: start with gentle dusting and build up smoothly
+    if (this.lastWeather !== 'snow') {
+      this.lastWeather = 'snow';
+      this.lastTargetSlider = clampedTarget;
+      if (useAuto) {
+        this.coverage = Math.max(this.coverage, Math.min(clampedTarget, 0.06));
+      } else {
+        this.coverage = clampedTarget;
+      }
+      return this.coverage;
+    }
+
+    const sliderChanged = Math.abs(clampedTarget - this.lastTargetSlider) > 0.004;
+    if (sliderChanged) {
+      this.lastTargetSlider = clampedTarget;
+      // Instant responsive scrub when user moves Snow Cover slider
+      this.coverage = clampedTarget;
+      return this.coverage;
+    }
+
+    if (!useAuto) {
+      this.coverage = THREE.MathUtils.damp(this.coverage, clampedTarget, 7.0, dt);
+      return this.coverage;
+    }
+
+    // Gradual realistic snowfall buildup (~28–36s from bare ground to full target blanket)
+    if (this.coverage < clampedTarget) {
+      const rate = 0.024 + THREE.MathUtils.clamp(wind, 0, 2) * 0.008;
+      this.coverage = Math.min(clampedTarget, this.coverage + dt * rate);
+    } else if (this.coverage > clampedTarget) {
+      this.coverage = THREE.MathUtils.damp(this.coverage, clampedTarget, 3.5, dt);
+    }
+
+    return this.coverage;
+  }
+}
+
+let _cachedSnowflakeTex: THREE.CanvasTexture | null = null;
+let _cachedSnowWispTex: THREE.CanvasTexture | null = null;
+
+export function getSnowflakeSpriteTexture(): THREE.CanvasTexture {
+  if (_cachedSnowflakeTex) return _cachedSnowflakeTex;
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const cx = size * 0.5;
+    const grad = ctx.createRadialGradient(cx, cx, 1, cx, cx, cx);
+    grad.addColorStop(0, 'rgba(255,255,255,1.0)');
+    grad.addColorStop(0.38, 'rgba(242,248,255,0.92)');
+    grad.addColorStop(0.72, 'rgba(218,236,255,0.35)');
+    grad.addColorStop(1, 'rgba(210,232,255,0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  _cachedSnowflakeTex = tex;
+  return tex;
+}
+
+export function getSnowDriftWispTexture(): THREE.CanvasTexture {
+  if (_cachedSnowWispTex) return _cachedSnowWispTex;
+  const w = 128;
+  const h = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, w, h);
+    // Elongated soft wind-sheared snow spindrift cloudlet
+    ctx.save();
+    ctx.translate(w * 0.5, h * 0.5);
+    ctx.scale(1.0, 0.44);
+    const g1 = ctx.createRadialGradient(0, 0, 2, 0, 0, w * 0.48);
+    g1.addColorStop(0, 'rgba(255,255,255,0.58)');
+    g1.addColorStop(0.45, 'rgba(236,246,255,0.32)');
+    g1.addColorStop(0.8, 'rgba(220,238,255,0.09)');
+    g1.addColorStop(1, 'rgba(215,235,255,0.0)');
+    ctx.fillStyle = g1;
+    ctx.beginPath();
+    ctx.arc(0, 0, w * 0.48, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Secondary offset tuft for organic ragged drift feel
+    const g2 = ctx.createRadialGradient(-w * 0.16, -h * 0.1, 1, -w * 0.16, -h * 0.1, w * 0.32);
+    g2.addColorStop(0, 'rgba(255,255,255,0.36)');
+    g2.addColorStop(1, 'rgba(225,240,255,0.0)');
+    ctx.fillStyle = g2;
+    ctx.beginPath();
+    ctx.arc(-w * 0.16, -h * 0.1, w * 0.32, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  _cachedSnowWispTex = tex;
+  return tex;
+}
+
+interface DriftCell {
+  active: boolean;
+  age: number;
+  duration: number;
+  cooldown: number;
+  originX: number;
+  originY: number;
+  originZ: number;
+  radiusXZ: number;
+  radiusY: number;
+  speedMult: number;
+  swirlPhase: number;
+  peakStrength: number;
+  flakeStart: number;
+  flakeCount: number;
+  wispStart: number;
+  wispCount: number;
+}
+
+interface DriftParticleSeed {
+  lx: number;
+  ly: number;
+  lz: number;
+  phase: number;
+  scale: number;
+  speedJitter: number;
+}
+
+const _driftDummyObj = new THREE.Object3D();
+const _driftCamQuat = new THREE.Quaternion();
+const _driftRollQuat = new THREE.Quaternion();
+const _driftZAxis = new THREE.Vector3(0, 0, 1);
+
+/**
+ * Intermittent, wind-driven localized sky snow-drift system.
+ * Spawns small, organic pockets/streams of wind-whipped snow crystals & misty spindrift wisps
+ * across scattered regions of the sky in realistic gust sessions separated by calm lulls.
+ * Uses only 2 InstancedMesh draw calls (WebGPU + WebGL compatible, zero per-frame allocations).
+ */
+export class SnowDriftGustSystem {
+  public readonly group = new THREE.Group();
+  public currentGustSurge = 0;
+
+  private readonly cells: DriftCell[] = [];
+  private readonly flakeSeeds: DriftParticleSeed[] = [];
+  private readonly wispSeeds: DriftParticleSeed[] = [];
+  private readonly flakeMesh: THREE.InstancedMesh;
+  private readonly wispMesh: THREE.InstancedMesh;
+  private readonly flakeAlphaAttr: THREE.InstancedBufferAttribute;
+  private readonly wispAlphaAttr: THREE.InstancedBufferAttribute;
+  private readonly flakeCountTotal: number;
+  private readonly wispCountTotal: number;
+  private readonly uDriftIntensity = uniform(0.68);
+
+  // Macro session scheduler alternates between quiet lulls and active gust sessions
+  private sessionActive = true;
+  private sessionTimer = 4.2;
+
+  constructor(cellCount = 6, flakesPerCell = 56, wispsPerCell = 14) {
+    this.group.name = 'SnowDriftGustSystem';
+    this.flakeCountTotal = cellCount * flakesPerCell;
+    this.wispCountTotal = cellCount * wispsPerCell;
+
+    for (let c = 0; c < cellCount; c++) {
+      this.cells.push({
+        active: false,
+        age: 0,
+        duration: 4.5,
+        cooldown: 0.4 + c * 0.85 + Math.random() * 1.4,
+        originX: 0,
+        originY: 14,
+        originZ: 0,
+        radiusXZ: 10,
+        radiusY: 3.5,
+        speedMult: 1,
+        swirlPhase: Math.random() * Math.PI * 2,
+        peakStrength: 0.85,
+        flakeStart: c * flakesPerCell,
+        flakeCount: flakesPerCell,
+        wispStart: c * wispsPerCell,
+        wispCount: wispsPerCell,
+      });
+    }
+
+    for (let i = 0; i < this.flakeCountTotal; i++) {
+      // Cluster densely near the ribbon core with feathered tails
+      const u1 = Math.random() * 2 - 1;
+      const u2 = Math.random() * 2 - 1;
+      const u3 = Math.random() * 2 - 1;
+      this.flakeSeeds.push({
+        lx: u1 * (0.4 + Math.random() * 0.85),
+        ly: u2 * (0.35 + Math.random() * 0.65),
+        lz: u3 * (0.4 + Math.random() * 0.75),
+        phase: Math.random() * Math.PI * 2,
+        scale: 0.14 + Math.random() * 0.24,
+        speedJitter: 0.78 + Math.random() * 0.48,
+      });
+    }
+
+    for (let i = 0; i < this.wispCountTotal; i++) {
+      this.wispSeeds.push({
+        lx: (Math.random() * 2 - 1) * 0.9,
+        ly: (Math.random() * 2 - 1) * 0.55,
+        lz: (Math.random() * 2 - 1) * 0.75,
+        phase: Math.random() * Math.PI * 2,
+        scale: 2.8 + Math.random() * 3.8,
+        speedJitter: 0.85 + Math.random() * 0.34,
+      });
+    }
+
+    const flakeGeo = new THREE.PlaneGeometry(1, 1);
+    const flakeAlphas = new Float32Array(this.flakeCountTotal);
+    this.flakeAlphaAttr = new THREE.InstancedBufferAttribute(flakeAlphas, 1);
+    this.flakeAlphaAttr.setUsage(THREE.DynamicDrawUsage);
+    flakeGeo.setAttribute('aDriftAlpha', this.flakeAlphaAttr);
+
+    const flakeTex = getSnowflakeSpriteTexture();
+    const flakeMat = new MeshBasicNodeMaterial({
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const flakeSample = texture(flakeTex, uv());
+    const flakeAlphaNode = attribute('aDriftAlpha', 'float');
+    flakeMat.colorNode = vec4(vec3(0.95, 0.98, 1.0), float(1.0));
+    flakeMat.opacityNode = flakeSample.a.mul(flakeAlphaNode).mul(0.88);
+
+    this.flakeMesh = new THREE.InstancedMesh(flakeGeo, flakeMat, this.flakeCountTotal);
+    this.flakeMesh.frustumCulled = false;
+    this.flakeMesh.renderOrder = 14;
+
+    const wispGeo = new THREE.PlaneGeometry(2.1, 0.95);
+    const wispAlphas = new Float32Array(this.wispCountTotal);
+    this.wispAlphaAttr = new THREE.InstancedBufferAttribute(wispAlphas, 1);
+    this.wispAlphaAttr.setUsage(THREE.DynamicDrawUsage);
+    wispGeo.setAttribute('aDriftAlpha', this.wispAlphaAttr);
+
+    const wispTex = getSnowDriftWispTexture();
+    const wispMat = new MeshBasicNodeMaterial({
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const wispSample = texture(wispTex, uv());
+    const wispAlphaNode = attribute('aDriftAlpha', 'float');
+    wispMat.colorNode = vec4(vec3(0.92, 0.96, 1.0), float(1.0));
+    wispMat.opacityNode = wispSample.a.mul(wispAlphaNode).mul(0.36);
+
+    this.wispMesh = new THREE.InstancedMesh(wispGeo, wispMat, this.wispCountTotal);
+    this.wispMesh.frustumCulled = false;
+    this.wispMesh.renderOrder = 13;
+
+    // Initialize all instances collapsed/invisible
+    _driftDummyObj.position.set(0, -500, 0);
+    _driftDummyObj.scale.setScalar(0.0001);
+    _driftDummyObj.updateMatrix();
+    for (let i = 0; i < this.flakeCountTotal; i++) {
+      this.flakeMesh.setMatrixAt(i, _driftDummyObj.matrix);
+    }
+    for (let i = 0; i < this.wispCountTotal; i++) {
+      this.wispMesh.setMatrixAt(i, _driftDummyObj.matrix);
+    }
+    this.flakeMesh.instanceMatrix.needsUpdate = true;
+    this.wispMesh.instanceMatrix.needsUpdate = true;
+
+    this.group.add(this.wispMesh, this.flakeMesh);
+  }
+
+  private spawnCell(
+    cell: DriftCell,
+    centerX: number,
+    centerY: number,
+    centerZ: number,
+    wind: number,
+    driftIntensity: number
+  ): void {
+    // Place each drift pocket in a localized area of the sky & upper ridges around the viewer
+    const angle = Math.random() * Math.PI * 2;
+    const dist = 12 + Math.random() * 44;
+    cell.active = true;
+    cell.age = 0;
+    cell.duration = THREE.MathUtils.lerp(5.8, 3.0, THREE.MathUtils.clamp(wind * 0.45, 0, 1)) + Math.random() * 2.2;
+    cell.originX = centerX + Math.cos(angle) * dist - 14 * (0.4 + wind * 0.65);
+    cell.originY = Math.max(4.5, centerY + 3.5 + Math.random() * 19.5);
+    cell.originZ = centerZ + Math.sin(angle) * dist - 8 * (0.4 + wind * 0.65);
+    cell.radiusXZ = (6.5 + Math.random() * 9.5) * (0.75 + driftIntensity * 0.45);
+    cell.radiusY = 2.0 + Math.random() * 3.2;
+    cell.speedMult = 0.78 + Math.random() * 0.52;
+    cell.swirlPhase = Math.random() * Math.PI * 2;
+    cell.peakStrength = (0.55 + Math.random() * 0.45) * driftIntensity;
+  }
+
+  public update(
+    dt: number,
+    elapsed: number,
+    windRaw: number,
+    driftIntensityRaw: number,
+    camera: THREE.Camera,
+    focusX: number,
+    focusY: number,
+    focusZ: number
+  ): void {
+    const driftIntensity = THREE.MathUtils.clamp(driftIntensityRaw, 0, 1);
+    const wind = THREE.MathUtils.clamp(windRaw, 0, 2);
+    this.uDriftIntensity.value = driftIntensity;
+
+    if (driftIntensity <= 0.01) {
+      this.group.visible = false;
+      this.currentGustSurge = 0;
+      return;
+    }
+    this.group.visible = true;
+
+    // Intermittent macro sessions: quiet air lulls alternating with localized gust bursts
+    this.sessionTimer -= dt;
+    if (this.sessionTimer <= 0) {
+      this.sessionActive = !this.sessionActive;
+      if (this.sessionActive) {
+        // Active gust session lasts ~4.5–9s
+        this.sessionTimer = 4.5 + Math.random() * 4.5 + driftIntensity * 2.0;
+      } else {
+        // Calm lull between drift sessions lasts ~2.2–6.0s (shorter in strong gales, longer in calm air)
+        const calmFactor = 1.0 - THREE.MathUtils.clamp(wind * 0.35 + driftIntensity * 0.25, 0, 0.7);
+        this.sessionTimer = 2.0 + Math.random() * 4.0 * (0.55 + calmFactor);
+      }
+    }
+
+    // Wind vector (matches meadow & cloud drift direction)
+    const dirX = 0.84;
+    const dirZ = 0.54;
+    const baseSpeed = 2.2 + wind * 10.5;
+    // Max simultaneous pockets in sky depends on session state + driftIntensity + wind
+    const maxConcurrent = this.sessionActive
+      ? Math.max(1, Math.min(this.cells.length, Math.round(1 + driftIntensity * 3.4 + wind * 0.8)))
+      : driftIntensity > 0.7 && wind > 0.8
+      ? 1
+      : 0;
+
+    let activeCount = 0;
+    for (let c = 0; c < this.cells.length; c++) {
+      if (this.cells[c].active) activeCount++;
+    }
+
+    let surgeSum = 0;
+    _driftCamQuat.copy(camera.quaternion);
+    const flakeAlphas = this.flakeAlphaAttr.array as Float32Array;
+    const wispAlphas = this.wispAlphaAttr.array as Float32Array;
+
+    for (let c = 0; c < this.cells.length; c++) {
+      const cell = this.cells[c];
+      if (!cell.active) {
+        cell.cooldown -= dt;
+        if (cell.cooldown <= 0 && activeCount < maxConcurrent) {
+          this.spawnCell(cell, focusX, focusY, focusZ, wind, driftIntensity);
+          activeCount++;
+        }
+      }
+
+      if (cell.active) {
+        cell.age += dt;
+        if (cell.age >= cell.duration) {
+          cell.active = false;
+          // Randomized lull before this sky pocket can re-spawn
+          cell.cooldown = 1.6 + Math.random() * (4.8 - driftIntensity * 2.0);
+        }
+      }
+
+      // Compute smooth bell envelope (quick gust attack, lingering wispy fade-out)
+      let env = 0;
+      if (cell.active) {
+        const u = THREE.MathUtils.clamp(cell.age / Math.max(0.1, cell.duration), 0, 1);
+        const fadeIn = THREE.MathUtils.smoothstep(u, 0.0, 0.24);
+        const fadeOut = 1.0 - THREE.MathUtils.smoothstep(u, 0.52, 1.0);
+        env = fadeIn * fadeOut * cell.peakStrength;
+      }
+
+      surgeSum += env;
+
+      const travel = cell.age * baseSpeed * cell.speedMult;
+      const cellCx = cell.originX + dirX * travel;
+      const cellCz = cell.originZ + dirZ * travel;
+      const cellCy =
+        cell.originY +
+        Math.sin(elapsed * (0.9 + wind * 0.5) + cell.swirlPhase) * (0.8 + wind * 0.75) -
+        cell.age * (0.32 + (1.0 - Math.min(1, wind)) * 0.45);
+
+      const windStretch = 1.0 + wind * 0.85;
+
+      // Update swirling crystals inside this localized sky cell
+      for (let k = 0; k < cell.flakeCount; k++) {
+        const idx = cell.flakeStart + k;
+        if (env <= 0.008) {
+          flakeAlphas[idx] = 0;
+          _driftDummyObj.position.set(0, -500, 0);
+          _driftDummyObj.scale.setScalar(0.0001);
+          _driftDummyObj.updateMatrix();
+          this.flakeMesh.setMatrixAt(idx, _driftDummyObj.matrix);
+          continue;
+        }
+        const seed = this.flakeSeeds[idx];
+        const swirlT = elapsed * (1.6 + wind * 1.1) * seed.speedJitter + seed.phase;
+        const along = seed.lx * cell.radiusXZ * windStretch + Math.sin(swirlT * 0.7) * 1.6;
+        const across = seed.lz * cell.radiusXZ * 0.65 + Math.cos(swirlT * 0.9) * 1.3;
+        const px = cellCx + dirX * along - dirZ * across;
+        const pz = cellCz + dirZ * along + dirX * across;
+        const py = cellCy + seed.ly * cell.radiusY + Math.sin(swirlT * 1.35) * (0.55 + wind * 0.45);
+
+        // Soft twinkle as flakes catch sunlight/skylight
+        const shimmer = 0.72 + 0.28 * Math.sin(swirlT * 2.1 + seed.phase);
+        flakeAlphas[idx] = env * shimmer;
+
+        _driftDummyObj.position.set(px, py, pz);
+        _driftDummyObj.quaternion.copy(_driftCamQuat);
+        const s = seed.scale * (0.8 + env * 0.45);
+        _driftDummyObj.scale.set(s * (1.0 + wind * 0.42), s, 1);
+        _driftDummyObj.updateMatrix();
+        this.flakeMesh.setMatrixAt(idx, _driftDummyObj.matrix);
+      }
+
+      // Update soft wind-blown snow mist wisps inside this localized sky cell
+      for (let k = 0; k < cell.wispCount; k++) {
+        const idx = cell.wispStart + k;
+        if (env <= 0.008) {
+          wispAlphas[idx] = 0;
+          _driftDummyObj.position.set(0, -500, 0);
+          _driftDummyObj.scale.setScalar(0.0001);
+          _driftDummyObj.updateMatrix();
+          this.wispMesh.setMatrixAt(idx, _driftDummyObj.matrix);
+          continue;
+        }
+        const seed = this.wispSeeds[idx];
+        const swirlT = elapsed * (0.85 + wind * 0.65) * seed.speedJitter + seed.phase;
+        const along = seed.lx * cell.radiusXZ * windStretch;
+        const across = seed.lz * cell.radiusXZ * 0.55;
+        const px = cellCx + dirX * along - dirZ * across;
+        const pz = cellCz + dirZ * along + dirX * across;
+        const py = cellCy + seed.ly * cell.radiusY + Math.sin(swirlT) * 0.9;
+
+        wispAlphas[idx] = env * (0.7 + 0.3 * Math.sin(swirlT));
+        _driftDummyObj.position.set(px, py, pz);
+        _driftRollQuat.setFromAxisAngle(_driftZAxis, -0.14 * wind + Math.sin(swirlT * 0.6) * 0.12);
+        _driftDummyObj.quaternion.copy(_driftCamQuat).multiply(_driftRollQuat);
+        const s = seed.scale * (0.85 + wind * 0.28);
+        _driftDummyObj.scale.set(s * (1.0 + wind * 0.35), s * 0.78, 1);
+        _driftDummyObj.updateMatrix();
+        this.wispMesh.setMatrixAt(idx, _driftDummyObj.matrix);
+      }
+    }
+
+    this.currentGustSurge = THREE.MathUtils.clamp(surgeSum * 0.45, 0, 1.5);
+    this.flakeAlphaAttr.needsUpdate = true;
+    this.wispAlphaAttr.needsUpdate = true;
+    this.flakeMesh.instanceMatrix.needsUpdate = true;
+    this.wispMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  public dispose(): void {
+    this.flakeMesh.geometry.dispose();
+    (this.flakeMesh.material as THREE.Material).dispose();
+    this.wispMesh.geometry.dispose();
+    (this.wispMesh.material as THREE.Material).dispose();
+  }
+}

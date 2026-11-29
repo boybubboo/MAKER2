@@ -12,6 +12,10 @@ import {
   PresetLibrary,
 } from '../../data/registries';
 import { resolveHeroProfile } from '../../data/heroTraits';
+import {
+  resolveEffectiveAutoHeadFocus,
+  resolveEffectiveStrollSkill,
+} from '../../data/storybookAnimalSkills';
 import type { MakerStore } from '../../store/useMakerStore';
 import { HERO_START_ENTITY_ID } from '../../types/maker';
 import type {
@@ -1011,6 +1015,46 @@ const EntityInspector: React.FC<{
                 store.updateEntity(entity.id, 'toggle recruitable buddy', (ent) => ({
                   ...ent,
                   isBuddy: e.target.checked,
+                }))
+              }
+              className="accent-[#20B46A] w-4 h-4"
+            />
+          </label>
+
+          <label className="flex items-center justify-between text-xs font-semibold cursor-pointer pt-0.5">
+            <span>Stroll Skill (Roads, Sit &amp; Wave)</span>
+            <input
+              type="checkbox"
+              checked={resolveEffectiveStrollSkill(
+                entity,
+                entity.customAssetId
+                  ? store.customAssets.find((a) => a.id === entity.customAssetId)
+                  : undefined
+              )}
+              onChange={(e) =>
+                store.updateEntity(entity.id, 'toggle stroll skill', (ent) => ({
+                  ...ent,
+                  strollSkillEnabled: e.target.checked,
+                }))
+              }
+              className="accent-[#7C5CFF] w-4 h-4"
+            />
+          </label>
+
+          <label className="flex items-center justify-between text-xs font-semibold cursor-pointer pt-0.5">
+            <span>Auto Head Focus (Look at Characters)</span>
+            <input
+              type="checkbox"
+              checked={resolveEffectiveAutoHeadFocus(
+                entity,
+                entity.customAssetId
+                  ? store.customAssets.find((a) => a.id === entity.customAssetId)
+                  : undefined
+              )}
+              onChange={(e) =>
+                store.updateEntity(entity.id, 'toggle auto head focus', (ent) => ({
+                  ...ent,
+                  autoHeadFocus: e.target.checked,
                 }))
               }
               className="accent-[#20B46A] w-4 h-4"

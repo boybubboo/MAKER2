@@ -30,6 +30,10 @@ import {
 import {
   MOTION_SLOT_META_BY_SLOT,
 } from '../data/motionLibrary';
+import {
+  buildStorybookFullMotionLibrary,
+  isStorybookAnimalMeta,
+} from '../data/storybookAnimalSkills';
 import type {
   BonePoseAngles,
   CreatureBodyId,
@@ -504,6 +508,12 @@ function createVirtualInstanceWrapper(opts: {
     setAnimSpeed: (speed) => {
       animSpeed = THREE.MathUtils.clamp(speed || 1, 0.25, 3);
     },
+    setHeadLookTarget: (yawRad, pitchRad, weight) => {
+      controller.setHeadLookTarget(yawRad, pitchRad, weight);
+    },
+    setSeatedWave: (active) => {
+      controller.setSeatedWave(active);
+    },
   };
   return instance;
 }
@@ -524,6 +534,19 @@ export function resolveStudioCustomAnimationsAndDefaults(
 
   if (target.kind === 'customAsset') {
     const meta = customAssets.find((a) => a.id === target.assetId);
+    if (meta && isStorybookAnimalMeta(meta)) {
+      const fullLib = buildStorybookFullMotionLibrary(
+        meta.rigSettings?.boneMap ?? {},
+        meta.customAnimations,
+        meta.defaultSlotPresets
+      );
+      const mergedPresets = mergePresetsById(fullLib.customAnimations, projectLib);
+      return {
+        customAnimations: mergedPresets,
+        defaultSlotPresets: { ...fullLib.defaultSlotPresets },
+        assetMeta: meta,
+      };
+    }
     const mergedPresets = mergePresetsById(meta?.customAnimations ?? [], projectLib);
     return {
       customAnimations: mergedPresets,

@@ -665,6 +665,7 @@ export function ensureSkyDome(scene: THREE.Scene) {
     }
 
     starGeo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+    starGeo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(starCount * 2), 2));
     starGeo.setAttribute('color', new THREE.BufferAttribute(colArr, 3));
 
     const starMat = new THREE.PointsMaterial({

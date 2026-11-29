@@ -118,31 +118,45 @@ function pushBox(
   pushQuad(positions, indices, x1, y0, z1, x1, y0, z0, x1, y1, z0, x1, y1, z1);
 }
 
-function buildLevelNavGeometry(level: GameLevel): {
+function yieldToMainThread(): Promise<void> {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, 0);
+  });
+}
+
+async function buildLevelNavGeometryAsync(
+  level: GameLevel,
+  isCancelled: () => boolean
+): Promise<{
   positions: Float32Array;
   indices: Uint32Array;
-} {
+} | null> {
   const positions: number[] = [];
   const indices: number[] = [];
 
   const env = getEnvironmentType(level);
   const terrain = level.terrain;
   const worldR = terrain ? getTerrainRadius(terrain) : 78;
-  // Clamp navmesh span to active playable island area for fast 40-100ms baking
   const navSpan = Math.min(worldR, 145);
   const gridCells = env === 'dungeon' ? 36 : 84;
   const stride = gridCells + 1;
   const step = (navSpan * 2) / gridCells;
   const waterCut = IslandTerrain.waterLevel - 0.15;
 
-  // 1. Sample walkable ground grid
+  // 1. Sample walkable ground grid in <=4ms slices so gameplay frames stay responsive
   const vertBase = 0;
+  let sliceStart = performance.now();
   for (let gz = 0; gz < stride; gz++) {
     const wz = -navSpan + gz * step;
     for (let gx = 0; gx < stride; gx++) {
       const wx = -navSpan + gx * step;
       const wy = sampleLevelHeight(level, wx, wz);
       positions.push(wx, wy, wz);
+    }
+    if (performance.now() - sliceStart >= 4) {
+      await yieldToMainThread();
+      if (isCancelled()) return null;
+      sliceStart = performance.now();
     }
   }
 
@@ -165,6 +179,11 @@ function buildLevelNavGeometry(level: GameLevel): {
       }
       indices.push(a, c, b, b, c, d);
     }
+    if (performance.now() - sliceStart >= 4) {
+      await yieldToMainThread();
+      if (isCancelled()) return null;
+      sliceStart = performance.now();
+    }
   }
 
   // 2. Add explicit walkable floor strips through carved cave tunnels so AI navigates inside mountains
@@ -179,7 +198,6 @@ function buildLevelNavGeometry(level: GameLevel): {
       const n = nodes[i];
       const fy = n.floorY ?? baseFloor;
       const r = Math.max(1.8, (n.radius ?? 4.2) * 0.78);
-      // Floor pad at node
       pushQuad(
         positions,
         indices,
@@ -197,7 +215,6 @@ function buildLevelNavGeometry(level: GameLevel): {
         n.z + r
       );
 
-      // Connect consecutive tunnel nodes with a continuous walkable bridge strip
       if (i > 0) {
         const prev = nodes[i - 1];
         const prevY = prev.floorY ?? baseFloor;
@@ -314,15 +331,20 @@ export class PlayNavMeshEngine {
 
   /**
    * Asynchronously initializes Recast WASM and bakes the level's walkable NavMesh.
-   * Non-blocking so Play Mode opens immediately while pathfinding activates in ~60-120ms.
+   * Time-sliced geometry extraction ensures zero frame hitches while pathfinding warms up.
    */
   public async buildForLevel(level: GameLevel): Promise<boolean> {
     try {
       await ensureRecastInit();
       if (this.disposed) return false;
 
-      const { positions, indices } = buildLevelNavGeometry(level);
+      const geo = await buildLevelNavGeometryAsync(level, () => this.disposed);
+      if (!geo || this.disposed) return false;
+      const { positions, indices } = geo;
       if (positions.length < 9 || indices.length < 3) return false;
+
+      await yieldToMainThread();
+      if (this.disposed) return false;
 
       const result = generateSoloNavMesh(positions, indices, {
         cs: 0.75,

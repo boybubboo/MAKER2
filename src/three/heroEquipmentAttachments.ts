@@ -1091,11 +1091,11 @@ export function attachEquipmentToCustomModel(
   leftHandAnchor.add(customShield);
 
   // Match project visual style on all newly constructed equipment meshes
-  applyBotwStyleToObject(headAnchor, visualStyle);
-  applyBotwStyleToObject(cloakAnchor, visualStyle);
-  applyBotwStyleToObject(amuletAnchor, visualStyle);
-  applyBotwStyleToObject(handAnchor, visualStyle);
-  applyBotwStyleToObject(leftHandAnchor, visualStyle);
+  applyBotwStyleToObject(headAnchor, visualStyle, { skipWorldSnow: true });
+  applyBotwStyleToObject(cloakAnchor, visualStyle, { skipWorldSnow: true });
+  applyBotwStyleToObject(amuletAnchor, visualStyle, { skipWorldSnow: true });
+  applyBotwStyleToObject(handAnchor, visualStyle, { skipWorldSnow: true });
+  applyBotwStyleToObject(leftHandAnchor, visualStyle, { skipWorldSnow: true });
 
   // Restore original root transform cleanly
   heroCustom.group.position.copy(prevPos);
@@ -1605,7 +1605,7 @@ function buildNormalizedAttachmentMesh(
   }
 
   wrapper.add(normalized);
-  applyBotwStyleToObject(wrapper, visualStyle);
+  applyBotwStyleToObject(wrapper, visualStyle, { skipWorldSnow: true });
   return wrapper;
 }
 

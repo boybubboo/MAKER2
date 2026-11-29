@@ -35,6 +35,10 @@ import {
   primeCustomTextureCanvas,
 } from '../three/customTextureManager';
 import { measurePersistence, measureStateUpdate } from '../utils/resourceMonitor';
+import {
+  isStorybookAnimalMeta,
+  isStorybookBearMeta,
+} from '../data/storybookAnimalSkills';
 import { HERO_START_ENTITY_ID } from '../types/maker';
 import type {
   AssetCategory,
@@ -139,25 +143,23 @@ import {
   inferRoofStyleFromMaterial,
 } from '../three/buildingBlocks';
 
-type LiveTelemetryListener = (telemetry: PlayerTelemetry | null) => void;
-let currentLivePlayerTelemetry: PlayerTelemetry | null = null;
-const liveTelemetryListeners = new Set<LiveTelemetryListener>();
-
-export function getLivePlayerTelemetry(): PlayerTelemetry | null {
-  return currentLivePlayerTelemetry;
-}
-
-export function publishLivePlayerTelemetry(telemetry: PlayerTelemetry | null): void {
-  currentLivePlayerTelemetry = telemetry;
-  liveTelemetryListeners.forEach((listener) => listener(telemetry));
-}
-
-export function subscribeLivePlayerTelemetry(listener: LiveTelemetryListener): () => void {
-  liveTelemetryListeners.add(listener);
-  return () => {
-    liveTelemetryListeners.delete(listener);
-  };
-}
+import { publishLivePlayerTelemetry } from './liveTelemetry';
+export {
+  getLivePlayerTelemetry,
+  publishLivePlayerTelemetry,
+  subscribeLivePlayerTelemetry,
+} from './liveTelemetry';
+import {
+  LOCAL_STORAGE_FALLBACK_MAX_BYTES,
+  MAX_UNDO_HISTORY,
+  STORAGE_KEY,
+  THEME_KEY,
+  VIEWPORT_QUALITY_KEY,
+  loadInitialProjects,
+  loadInitialTheme,
+  loadInitialViewportQuality,
+  migrateProject,
+} from './makerStorage';
 import { createDefaultCanopyConfig } from '../data/canopyEnginePresets';
 import {
   buildCanopyConfigFromUserDefaults,
@@ -237,18 +239,6 @@ import {
   saveProjectsSnapshotToIDB,
 } from '../utils/projectStorage';
 
-const STORAGE_KEY = 'maker.projects.v1';
-const MAX_UNDO_HISTORY = 12;
-const LOCAL_STORAGE_FALLBACK_MAX_BYTES = 256 * 1024;
-const THEME_KEY = 'maker.theme.v1';
-const VIEWPORT_QUALITY_KEY = 'maker.viewportQuality.v1';
-const WARM_SKY_MIGRATION_KEY = 'maker.warmForestSky.v1';
-const ORGANIC_MOSS_MIGRATION_KEY = 'maker.organicMoss.v1';
-const MOUNTAIN_CAVE_MIGRATION_KEY = 'maker.mountainCave.v1';
-const INVENTORY_STARTER_MIGRATION_KEY = 'maker.inventoryStarter.v1';
-const LUSH_FLORA_MIGRATION_KEY = 'maker.lushFlora.v1';
-const DUNGEON_BUILDER_FRONT_CAM_MIGRATION_KEY = 'maker.dungeonBuilderFrontCam.v1';
-
 interface HistorySnapshot {
   label: string;
   projects: GameProject[];
@@ -262,283 +252,6 @@ export interface IdeaSuggestion {
   tint: string;
   actionTitle: string;
   perform: () => void;
-}
-
-function migrateProject(proj: GameProject): GameProject {
-  const levels = (proj.levels ?? []).map((lvl) => {
-    const env = getEnvironmentType(lvl);
-    const rawStyle = lvl.visualStyle as string | undefined;
-    const visualStyle: VisualStyleId =
-      rawStyle === 'celToon' || rawStyle === 'softFantasy' || rawStyle === 'painterlyPBR'
-        ? rawStyle
-        : 'painterlyPBR';
-    return {
-      ...lvl,
-      environmentType: env,
-      visualStyle,
-      cameraMode: lvl.cameraMode ?? (env === 'sideScroller' ? 'sideScroll' : 'front'),
-      terrain: ensureUpgradedTerrain(lvl.terrain),
-    };
-  });
-
-  const baseWidgets = proj.hud?.widgets ?? [];
-  const hasEnergyBar = baseWidgets.some(
-    (w) => w.kind === 'bar' && w.binding === 'energy'
-  );
-  const relocatedWidgets = baseWidgets.map((w) => {
-    if (w.kind === 'objectiveList' && w.anchor === 'top' && w.offsetX === 0 && w.offsetY === 0) {
-      return {
-        ...w,
-        anchor: 'topLeading' as const,
-        offsetX: 0,
-        offsetY: 138,
-        width: Math.max(w.width, 236),
-        height: Math.max(w.height, 76),
-      };
-    }
-    if (
-      !hasEnergyBar &&
-      w.kind === 'objectiveList' &&
-      w.anchor === 'topLeading' &&
-      w.offsetY <= 112
-    ) {
-      return {
-        ...w,
-        offsetY: 138,
-      };
-    }
-    return w;
-  });
-
-  if (!hasEnergyBar) {
-    relocatedWidgets.push(
-      makeWidget('bar', 'topLeading', 'energy', '#FACC15', 'Energy', 0, 102)
-    );
-  }
-
-  const hasControls = relocatedWidgets.some((w) => w.kind === 'joystick' || w.kind === 'actionButton');
-  const hud = hasControls
-    ? {
-        ...proj.hud,
-        widgets: relocatedWidgets,
-      }
-    : {
-        ...proj.hud,
-        widgets: [
-          ...relocatedWidgets,
-          makeWidget('joystick', 'bottomLeading', 'move', '#1E2434', 'Move', 8, -8, {
-            width: 112,
-            height: 112,
-            knobColorHex: '#FFFFFF',
-            opacity: 0.85,
-          }),
-          makeWidget('actionButton', 'bottomTrailing', 'action', '#20B46A', 'Jump', -8, -8, {
-            width: 68,
-            height: 68,
-            actionId: 'jump',
-            shape: 'circle',
-          }),
-          makeWidget('actionButton', 'bottomTrailing', 'action', '#F2545B', 'Hit', -86, -4, {
-            width: 56,
-            height: 56,
-            actionId: 'attack',
-            shape: 'circle',
-          }),
-          makeWidget('actionButton', 'bottomTrailing', 'action', '#F59E0B', 'Use', -18, -84, {
-            width: 52,
-            height: 52,
-            actionId: 'interact',
-            shape: 'rounded',
-          }),
-        ],
-      };
-
-  const hydratedWorldMap = hydrateWorldMapFromStorage(proj.worldMap);
-  const upgradedWorldMap =
-    hydratedWorldMap &&
-    (hydratedWorldMap.worldRadius !== WORLD_MAP_RADIUS ||
-      hydratedWorldMap.gridSize !== WORLD_MAP_GRID_SIZE)
-      ? ensureWorldMapForProject({ ...proj, levels, worldMap: hydratedWorldMap })
-      : hydratedWorldMap;
-
-  return {
-    ...proj,
-    levels,
-    hud,
-    ...(upgradedWorldMap ? { worldMap: upgradedWorldMap } : {}),
-  };
-}
-
-function loadInitialProjects(): GameProject[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as GameProject[];
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        const shouldWarmForest = localStorage.getItem(WARM_SKY_MIGRATION_KEY) !== '1';
-        const shouldOrganicMoss = localStorage.getItem(ORGANIC_MOSS_MIGRATION_KEY) !== '1';
-        const shouldMountainCave = localStorage.getItem(MOUNTAIN_CAVE_MIGRATION_KEY) !== '1';
-        const shouldInventoryStarter = localStorage.getItem(INVENTORY_STARTER_MIGRATION_KEY) !== '1';
-        const shouldLushFlora = localStorage.getItem(LUSH_FLORA_MIGRATION_KEY) !== '1';
-        const shouldDungeonBuilderFrontCam =
-          localStorage.getItem(DUNGEON_BUILDER_FRONT_CAM_MIGRATION_KEY) !== '1';
-        const migrated = parsed.map((p) => {
-          const base = migrateProject(p);
-          if (
-            !shouldWarmForest &&
-            !shouldOrganicMoss &&
-            !shouldMountainCave &&
-            !shouldInventoryStarter &&
-            !shouldLushFlora &&
-            !shouldDungeonBuilderFrontCam
-          ) {
-            return base;
-          }
-          return {
-            ...base,
-            levels: base.levels.map((lvl, lvlIdx) => {
-              const env = getEnvironmentType(lvl);
-              let nextLvl = lvl;
-              if (
-                shouldWarmForest &&
-                env === 'openWorld' &&
-                nextLvl.sky === 'sunny' &&
-                nextLvl.timeOfDay === undefined
-              ) {
-                nextLvl = {
-                  ...nextLvl,
-                  sky: 'golden' as const,
-                  sunAngle: 32,
-                  fog: Math.max(nextLvl.fog ?? 0.15, 0.24),
-                  weather: nextLvl.weather === 'none' ? ('fireflies' as const) : nextLvl.weather,
-                };
-              }
-              if (shouldOrganicMoss && env === 'openWorld' && nextLvl.terrain) {
-                nextLvl = {
-                  ...nextLvl,
-                  terrain: smoothOrganicMossLayers(nextLvl.terrain),
-                };
-              }
-              if (
-                shouldMountainCave &&
-                env === 'openWorld' &&
-                nextLvl.terrain &&
-                !nextLvl.terrain.freeformWorld
-              ) {
-                nextLvl = {
-                  ...nextLvl,
-                  terrain: applyMountainCaveToTerrain(nextLvl.terrain),
-                };
-              }
-              if (shouldLushFlora && env === 'openWorld' && nextLvl.terrain) {
-                nextLvl = {
-                  ...nextLvl,
-                  terrain: applyLushGroundFloraToTerrain(nextLvl.terrain),
-                };
-              }
-              if (
-                shouldInventoryStarter &&
-                env === 'openWorld' &&
-                lvlIdx === 0 &&
-                !nextLvl.entities.some((e) => e.pickupItemId === 'wood_axe')
-              ) {
-                const updatedEntities = nextLvl.entities.map((e) =>
-                  e.kind === 'treasure' && !e.pickupItemId
-                    ? { ...e, pickupable: true, pickupItemId: 'leaf_cloak', pickupQty: 1 }
-                    : e.kind === 'prop' && !e.pickupItemId
-                    ? { ...e, pickupable: true, pickupItemId: 'river_stone', pickupQty: 2 }
-                    : e
-                );
-                nextLvl = {
-                  ...nextLvl,
-                  entities: [...updatedEntities, ...createStarterOpenWorldPickups()],
-                };
-              }
-              if (
-                shouldDungeonBuilderFrontCam &&
-                env === 'dungeon' &&
-                nextLvl.gameplayMode !== 'roguelike' &&
-                nextLvl.cameraMode === 'chase' &&
-                (nextLvl.name.includes('Crypt Keep') ||
-                  nextLvl.entities.some((e) => Boolean(e.buildingBlock)))
-              ) {
-                nextLvl = {
-                  ...nextLvl,
-                  cameraMode: 'front',
-                };
-              }
-              return nextLvl;
-            }),
-          };
-        });
-        if (shouldWarmForest) {
-          localStorage.setItem(WARM_SKY_MIGRATION_KEY, '1');
-        }
-        if (shouldOrganicMoss) {
-          localStorage.setItem(ORGANIC_MOSS_MIGRATION_KEY, '1');
-        }
-        if (shouldMountainCave) {
-          localStorage.setItem(MOUNTAIN_CAVE_MIGRATION_KEY, '1');
-        }
-        if (shouldInventoryStarter) {
-          localStorage.setItem(INVENTORY_STARTER_MIGRATION_KEY, '1');
-        }
-        if (shouldLushFlora) {
-          localStorage.setItem(LUSH_FLORA_MIGRATION_KEY, '1');
-        }
-        if (shouldDungeonBuilderFrontCam) {
-          localStorage.setItem(DUNGEON_BUILDER_FRONT_CAM_MIGRATION_KEY, '1');
-        }
-        return migrated;
-      }
-    }
-  } catch {
-    // ignore storage errors
-  }
-  return starterProjects();
-}
-
-function loadInitialTheme(): StudioTheme {
-  try {
-    const stored = localStorage.getItem(THEME_KEY);
-    if (stored === 'light' || stored === 'dark') return stored;
-  } catch {
-    // ignore
-  }
-  return 'dark';
-}
-
-function loadInitialViewportQuality(): {
-  resolutionScale: ViewportResolutionScale;
-  shadowQuality: ViewportShadowQuality;
-  terrainQuality: TerrainQualityTier;
-} {
-  try {
-    const raw = localStorage.getItem(VIEWPORT_QUALITY_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as {
-        resolutionScale?: number;
-        shadowQuality?: string;
-        terrainQuality?: string;
-      };
-      const validScales: ViewportResolutionScale[] = [0.5, 0.75, 1, 1.25, 1.5];
-      const resolutionScale = validScales.includes(parsed.resolutionScale as ViewportResolutionScale)
-        ? (parsed.resolutionScale as ViewportResolutionScale)
-        : 1;
-      const validShadows: ViewportShadowQuality[] = ['off', 'low', 'medium', 'high'];
-      const shadowQuality = validShadows.includes(parsed.shadowQuality as ViewportShadowQuality)
-        ? (parsed.shadowQuality as ViewportShadowQuality)
-        : 'medium';
-      const validTerrainQualities: TerrainQualityTier[] = ['performance', 'balanced', 'ultra'];
-      const terrainQuality = validTerrainQualities.includes(parsed.terrainQuality as TerrainQualityTier)
-        ? (parsed.terrainQuality as TerrainQualityTier)
-        : 'balanced';
-      return { resolutionScale, shadowQuality, terrainQuality };
-    }
-  } catch {
-    // ignore
-  }
-  return { resolutionScale: 1, shadowQuality: 'medium', terrainQuality: 'balanced' };
 }
 
 export function useMakerStore() {
@@ -2572,6 +2285,16 @@ export function useMakerStore() {
         extraProps.interactionCalibrations = JSON.parse(
           JSON.stringify(meta.interactionCalibrations)
         ) as Partial<Record<ObjectInteractionAttributeId, ObjectInteractionCalibration>>;
+      }
+      if (meta?.defaultStrollSkill !== undefined) {
+        extraProps.strollSkillEnabled = meta.defaultStrollSkill;
+      } else if (isStorybookBearMeta(meta)) {
+        extraProps.strollSkillEnabled = true;
+      }
+      if (meta?.defaultAutoHeadFocus !== undefined) {
+        extraProps.autoHeadFocus = meta.defaultAutoHeadFocus;
+      } else if (isStorybookAnimalMeta(meta)) {
+        extraProps.autoHeadFocus = true;
       }
       const entity = createEntity(
         resolvedKind,

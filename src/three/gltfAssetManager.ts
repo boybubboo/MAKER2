@@ -39,7 +39,13 @@ import {
 } from './proceduralRigAnimator';
 import { computeCharacterMakerRigSettings } from './characterMakerBuilder';
 import {
+  buildStorybookFullMotionLibrary,
+  isStorybookAnimalMeta,
+  isStorybookBearMeta,
+} from '../data/storybookAnimalSkills';
+import {
   createHardwareWebGL2Context,
+  ensureObjectGeometriesHaveUV,
   getKnownWebGPUMaxTextureArrayLayers,
   optimizeObjectBuffers,
   sanitizeObjectMorphTargets,
@@ -77,6 +83,8 @@ export interface CustomModelInstance {
   ) => void;
   setTestOverride: (override: RigTestOverride) => void;
   setAnimSpeed: (speed: number) => void;
+  setHeadLookTarget: (yawRad: number, pitchRad: number, weight: number) => void;
+  setSeatedWave: (active: boolean) => void;
 }
 
 const loader = new GLTFLoader();
@@ -286,25 +294,43 @@ function prepareGLTFScene(gltf: GLTF, category: AssetCategory): CachedGLTF {
   const root = new THREE.Group();
   root.add(gltf.scene);
   const processedTextures = new Set<THREE.Texture>();
+  const allMeshes: THREE.Mesh[] = [];
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
     if (mesh.isMesh) {
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-      mats.forEach((mat) => {
-        if (!mat) return;
-        const std = mat as THREE.MeshStandardMaterial;
-        downsampleGLTFTexture(std.map, MAX_GLTF_COLOR_TEX_DIM, true, processedTextures);
-        downsampleGLTFTexture(std.emissiveMap, MAX_GLTF_COLOR_TEX_DIM, true, processedTextures);
-        downsampleGLTFTexture(std.normalMap, MAX_GLTF_DATA_TEX_DIM, false, processedTextures);
-        downsampleGLTFTexture(std.roughnessMap, MAX_GLTF_DATA_TEX_DIM, false, processedTextures);
-        downsampleGLTFTexture(std.metalnessMap, MAX_GLTF_DATA_TEX_DIM, false, processedTextures);
-        downsampleGLTFTexture(std.aoMap, MAX_GLTF_DATA_TEX_DIM, false, processedTextures);
-        downsampleGLTFTexture(std.bumpMap, MAX_GLTF_DATA_TEX_DIM, false, processedTextures);
-      });
+      allMeshes.push(mesh);
     }
   });
+  const hasMultipleMeshes = allMeshes.length > 1;
+  for (const mesh of allMeshes) {
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    const vertCount = mesh.geometry?.attributes?.position?.count ?? 0;
+    const isNamedFurOverlay = /OrganicFurCoatMesh|MonsterFurSkinnedMesh|FurCoat/i.test(mesh.name || '');
+    const isDenseFurShell =
+      hasMultipleMeshes &&
+      Boolean((mesh as THREE.SkinnedMesh).isSkinnedMesh) &&
+      vertCount >= 25_000 &&
+      mats.some((m) => {
+        const std = m as THREE.MeshStandardMaterial | undefined;
+        return Boolean(std && std.vertexColors && std.side === THREE.DoubleSide && !std.map);
+      });
+    // High-poly fur tuft shells sit directly over the solid body mesh which casts the full silhouette shadow;
+    // skipping shadow-casting on the fur shell avoids skinning & rasterizing 200k-500k fur tris into CSM cascades.
+    mesh.castShadow = !(isNamedFurOverlay || isDenseFurShell);
+    mesh.receiveShadow = true;
+    mats.forEach((mat) => {
+      if (!mat) return;
+      const std = mat as THREE.MeshStandardMaterial;
+      downsampleGLTFTexture(std.map, MAX_GLTF_COLOR_TEX_DIM, true, processedTextures);
+      downsampleGLTFTexture(std.emissiveMap, MAX_GLTF_COLOR_TEX_DIM, true, processedTextures);
+      downsampleGLTFTexture(std.normalMap, MAX_GLTF_DATA_TEX_DIM, false, processedTextures);
+      downsampleGLTFTexture(std.roughnessMap, MAX_GLTF_DATA_TEX_DIM, false, processedTextures);
+      downsampleGLTFTexture(std.metalnessMap, MAX_GLTF_DATA_TEX_DIM, false, processedTextures);
+      downsampleGLTFTexture(std.aoMap, MAX_GLTF_DATA_TEX_DIM, false, processedTextures);
+      downsampleGLTFTexture(std.bumpMap, MAX_GLTF_DATA_TEX_DIM, false, processedTextures);
+    });
+  }
+  ensureObjectGeometriesHaveUV(root);
   const animations = gltf.animations ?? [];
   sanitizeObjectMorphTargets(root, { animations });
   optimizeObjectBuffers(root, {
@@ -707,6 +733,22 @@ export async function registerGeneratedGlbAsset(opts: {
     createdAt: opts.existingMeta?.createdAt ?? new Date().toISOString(),
   };
 
+  if (isStorybookAnimalMeta(meta)) {
+    const fullLib = buildStorybookFullMotionLibrary(
+      meta.rigSettings?.boneMap ?? cached.defaultRigSettings.boneMap,
+      meta.customAnimations,
+      meta.defaultSlotPresets
+    );
+    meta.customAnimations = fullLib.customAnimations;
+    meta.defaultSlotPresets = fullLib.defaultSlotPresets;
+    if (meta.defaultAutoHeadFocus === undefined) {
+      meta.defaultAutoHeadFocus = true;
+    }
+    if (isStorybookBearMeta(meta) && meta.defaultStrollSkill === undefined) {
+      meta.defaultStrollSkill = true;
+    }
+  }
+
   notifyAssetCache();
   return { meta, buffer: opts.buffer };
 }
@@ -858,6 +900,14 @@ export function instantiateCustomModel(
     applyVisualStyleToObject(clone, opts.visualStyle);
   }
 
+  const storybookEnrichedLib = isStorybookAnimalMeta(meta)
+    ? buildStorybookFullMotionLibrary(
+        rigSettings.boneMap,
+        meta?.customAnimations,
+        meta?.defaultSlotPresets
+      )
+    : null;
+
   // Capture procedural rig controller BEFORE any animation mixer mutates bind-pose bone rotations
   const proceduralRig =
     cached.skeletonInfo.boneNames.length > 0
@@ -865,8 +915,8 @@ export function instantiateCustomModel(
           holder,
           clone,
           rigSettings,
-          meta?.customAnimations,
-          meta?.defaultSlotPresets
+          storybookEnrichedLib?.customAnimations ?? meta?.customAnimations,
+          storybookEnrichedLib?.defaultSlotPresets ?? meta?.defaultSlotPresets
         )
       : null;
 
@@ -1160,6 +1210,7 @@ export function instantiateCustomModel(
       instance.setAction(instance.currentSlot, 0.08);
     },
     setTestOverride(override: RigTestOverride) {
+      if (override === null && activeTestOverride === null) return;
       activeTestOverride = override;
       if (override && mixer) {
         mixer.stopAllAction();
@@ -1172,6 +1223,12 @@ export function instantiateCustomModel(
     },
     setAnimSpeed(speed: number) {
       baseAnimSpeed = Math.max(0.1, speed);
+    },
+    setHeadLookTarget(yawRad: number, pitchRad: number, weight: number) {
+      proceduralRig?.setHeadLookTarget(yawRad, pitchRad, weight);
+    },
+    setSeatedWave(active: boolean) {
+      proceduralRig?.setSeatedWave(active);
     },
   };
 
