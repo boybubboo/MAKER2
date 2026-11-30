@@ -2092,7 +2092,11 @@ export class ProceduralRigController {
    * automatically folding natural arm-hang clearance into uncustomized built-in / storybook presets
    * and respecting the free-hand wave rule when holding an object in the right hand.
    */
-  public applyCustomPresetAtTime(preset: CustomMotionPreset, timeNorm: number) {
+  public applyCustomPresetAtTime(
+    preset: CustomMotionPreset,
+    timeNorm: number,
+    preserveRawKeyframes = false
+  ) {
     this.resetToRestPose();
     const seg = resolveKeyframeSegment(preset, timeNorm);
     if (!seg) return;
@@ -2101,6 +2105,7 @@ export class ProceduralRigController {
     const leftArmName = this.settings.boneMap.leftUpperArm;
     const rightArmName = this.settings.boneMap.rightUpperArm;
     const isBuiltinLibraryPreset =
+      !preserveRawKeyframes &&
       preset.sourceType !== 'custom' &&
       Boolean(
         preset.sourcePresetId?.startsWith('builtin_') ||
@@ -2120,7 +2125,15 @@ export class ProceduralRigController {
       const role: 'leftUpperArm' | 'rightUpperArm' = isLeft
         ? 'leftUpperArm'
         : 'rightUpperArm';
-      const relaxRoll = this.getArmRelaxRoll(role, preset.slot);
+      const extraSpreadDeg =
+        this.settings.armRelaxAngle > 10
+          ? preset.slot === 'run'
+            ? 16
+            : preset.slot === 'walk'
+            ? 10
+            : 0
+          : 0;
+      const relaxRoll = this.getArmRelaxRoll(role, preset.slot, extraSpreadDeg);
       if (Math.abs(relaxRoll) < 0.001) return;
       _euler.setFromQuaternion(qDeltaChar, 'XYZ');
       const pitchDeg = Math.abs(THREE.MathUtils.radToDeg(_euler.x));
@@ -2132,7 +2145,9 @@ export class ProceduralRigController {
       if (factor <= 0.01) return;
       const roleInvert = this.settings.invertedRoles?.[role] ? -1 : 1;
       _qStep.setFromAxisAngle(CHAR_Z, relaxRoll * factor * roleInvert);
-      qDeltaChar.premultiply(_qStep);
+      // Apply CHAR_Z arm-lowering BEFORE keyframe swing/twist (multiply, not premultiply)
+      // so forward/back arm swing around CHAR_X does not collapse into bicep axial twist.
+      qDeltaChar.multiply(_qStep);
     };
 
     const resolveBoneKeyWithHandRule = (name: string): string => {
@@ -2278,7 +2293,7 @@ export class ProceduralRigController {
       preset.slot === 'greetBow' ||
       preset.slot === 'chopWood' ||
       preset.slot === 'pickFruit';
-    if (isGroundedStandingSlot && Math.abs(hipsY) < 0.05) {
+    if (!preserveRawKeyframes && isGroundedStandingSlot && Math.abs(hipsY) < 0.05) {
       this.pinFeetToGround();
     }
   }
@@ -2570,7 +2585,11 @@ export class ProceduralRigController {
       slot === 'idle'
         ? (this.settings.idleArmSpreadAngle ?? 0)
         : (this.settings.armSpreadAngle ?? 0);
-    const netLowerDeg = this.settings.armRelaxAngle - activeSpreadDeg - extraSpreadDeg;
+    const effectiveSpread =
+      extraSpreadDeg > 0 && this.settings.armRelaxAngle > 0
+        ? Math.min(this.settings.armRelaxAngle, activeSpreadDeg + extraSpreadDeg)
+        : activeSpreadDeg + extraSpreadDeg;
+    const netLowerDeg = this.settings.armRelaxAngle - effectiveSpread;
     if (Math.abs(netLowerDeg) < 0.25) return 0;
     const rad = THREE.MathUtils.degToRad(netLowerDeg);
     const boneName = this.settings.boneMap[role];
@@ -2818,7 +2837,7 @@ export class ProceduralRigController {
         this.previewHoldElapsed = 0;
         this.previewTimeNorm = THREE.MathUtils.clamp(this.testOverride.timeNorm, 0, 1);
       }
-      this.applyCustomPresetAtTime(preset, this.previewTimeNorm);
+      this.applyCustomPresetAtTime(preset, this.previewTimeNorm, true);
       this.drinkPropVisible = preset.slot === 'drink';
       this.drinkSipWeight = 0;
       return;

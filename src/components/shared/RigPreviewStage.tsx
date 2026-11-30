@@ -53,6 +53,11 @@ import {
 } from '../../three/universalMotionAdapter';
 import { getProjectInventoryItems } from '../../data/registries';
 import { applyStudioInventoryAttachment } from '../../three/heroEquipmentAttachments';
+import {
+  applyStudioHeldObject,
+  buildStudioInteractedObjectGroup,
+  updateStudioPropsTick,
+} from '../../three/motionStudioProps';
 import { buildQuickJointList } from './MotionEditorPanel';
 
 export type StageCameraPreset = 'front' | 'side' | 'back' | 'threeQuarter';
@@ -242,6 +247,7 @@ interface StageRefs {
   gizmoDragging: boolean;
   lastGizmoDragEndMs: number;
   modelContainer: THREE.Group;
+  interactedContainer: THREE.Group;
   onionContainer: THREE.Group;
   prevGhostInstance: CustomModelInstance | null;
   nextGhostInstance: CustomModelInstance | null;
@@ -279,7 +285,7 @@ export interface RigPreviewStageProps {
   previewSlot: CustomClipSlot;
   paused: boolean;
   showSkeleton: boolean;
-  xrayMesh: boolean;
+  xrayMesh?: boolean;
   cameraPreset: StageCameraPreset;
   cameraResetNonce: number;
   testOverride: RigTestOverride;
@@ -332,7 +338,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
   previewSlot,
   paused,
   showSkeleton,
-  xrayMesh,
+  xrayMesh = false,
   cameraPreset,
   cameraResetNonce,
   testOverride,
@@ -767,6 +773,9 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     const modelContainer = new THREE.Group();
     scene.add(modelContainer);
 
+    const interactedContainer = new THREE.Group();
+    scene.add(interactedContainer);
+
     const onionContainer = new THREE.Group();
     scene.add(onionContainer);
 
@@ -830,6 +839,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       gizmoDragging: false,
       lastGizmoDragEndMs: 0,
       modelContainer,
+      interactedContainer,
       onionContainer,
       prevGhostInstance: null,
       nextGhostInstance: null,
@@ -1172,11 +1182,26 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
           }
 
           if (refs.drinkCupGroup) {
-            const cupVisible = inst.proceduralRig
-              ? inst.proceduralRig.isDrinkPropVisible()
-              : cur.previewSlot === 'drink';
+            const cupVisible =
+              cur.contextProps?.heldObjectId === undefined &&
+              (inst.proceduralRig
+                ? inst.proceduralRig.isDrinkPropVisible()
+                : cur.previewSlot === 'drink');
             refs.drinkCupGroup.visible = cupVisible;
           }
+
+          if (
+            refs.studioRuntime?.studioHeldGroup &&
+            cur.testOverride?.kind === 'logicChainPreview' &&
+            cur.previewSlot === 'drink' &&
+            inst.proceduralRig
+          ) {
+            refs.studioRuntime.studioHeldGroup.visible = inst.proceduralRig.isDrinkPropVisible();
+          } else if (refs.studioRuntime?.studioHeldGroup) {
+            refs.studioRuntime.studioHeldGroup.visible = true;
+          }
+
+          updateStudioPropsTick(refs.interactedContainer, refs.studioRuntime, timer.getElapsed());
 
           if (cur.motionPlaying && inst.proceduralRig) {
             const now = performance.now();
@@ -1649,6 +1674,8 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
 
       disposeObject3D(refs.modelContainer);
       refs.modelContainer.clear();
+      disposeObject3D(refs.interactedContainer);
+      refs.interactedContainer.clear();
       refs.instance = null;
       refs.studioRuntime = null;
       refs.drinkCupGroup = null;
@@ -1685,9 +1712,12 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       refs.skeletonHelper = helper;
       refs.scene.add(helper);
 
-      // Scale turntable smoothly for large dragons vs compact critters
+      // Scale turntable smoothly for large dragons or staged interaction props
+      const ctx = cur.contextProps;
+      const hasInteractedProp = Boolean(ctx?.interactedObjectId && ctx.interactedObjectId !== 'none');
       const stageRadius = runtime ? Math.max(1.0, Math.min(4.8, runtime.radius)) : 1.0;
-      const floorScale = stageRadius > 1.4 ? stageRadius / 1.45 : 1.0;
+      const baseFloorScale = stageRadius > 1.4 ? stageRadius / 1.45 : 1.0;
+      const floorScale = hasInteractedProp ? Math.max(baseFloorScale, 1.55) : baseFloorScale;
       refs.floorMesh.scale.set(floorScale, 1, floorScale);
       refs.groundRingMesh.scale.set(floorScale, floorScale, 1);
       refs.gridHelper.scale.set(floorScale, 1, floorScale);
@@ -1714,22 +1744,24 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
         }
       }
 
-      // Mount warm-drink kraft paper coffee cup onto right hand/forearm so 'drink' & Logic Chains preview the live cup prop
-      const cupMountNode =
-        inst.proceduralRig?.getRoleBoneNode('rightHand') ??
-        inst.proceduralRig?.getRoleBoneNode('rightLowerArm') ??
-        runtime?.heroRig?.forearmR ??
-        runtime?.heroRig?.armR ??
-        null;
-      if (cupMountNode) {
-        cupMountNode.updateWorldMatrix(true, false);
-        cupMountNode.getWorldScale(_cupBoneScaleTmp);
-        const boneWorldScale = Math.max(0.002, _cupBoneScaleTmp.y);
-        const cupScale = 1 / boneWorldScale;
-        const cup = createWarmDrinkCupMesh({ mountMode: 'handGrip', scale: cupScale });
-        cup.visible = inst.proceduralRig ? inst.proceduralRig.isDrinkPropVisible() : cur.previewSlot === 'drink';
-        cupMountNode.add(cup);
-        refs.drinkCupGroup = cup;
+      // Legacy fallback drink cup when contextProps.heldObjectId is not managed by Motion Maker
+      if (ctx?.heldObjectId === undefined) {
+        const cupMountNode =
+          inst.proceduralRig?.getRoleBoneNode('rightHand') ??
+          inst.proceduralRig?.getRoleBoneNode('rightLowerArm') ??
+          runtime?.heroRig?.forearmR ??
+          runtime?.heroRig?.armR ??
+          null;
+        if (cupMountNode) {
+          cupMountNode.updateWorldMatrix(true, false);
+          cupMountNode.getWorldScale(_cupBoneScaleTmp);
+          const boneWorldScale = Math.max(0.002, _cupBoneScaleTmp.y);
+          const cupScale = 1 / boneWorldScale;
+          const cup = createWarmDrinkCupMesh({ mountMode: 'handGrip', scale: cupScale });
+          cup.visible = inst.proceduralRig ? inst.proceduralRig.isDrinkPropVisible() : cur.previewSlot === 'drink';
+          cupMountNode.add(cup);
+          refs.drinkCupGroup = cup;
+        }
       }
       if (cur.ghostStartPose && inst.proceduralRig) {
         const { linePositions, jointPositions } =
@@ -1755,14 +1787,34 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       }
 
       if (runtime) {
-        const ctx = cur.contextProps;
-        if (ctx && ctx.inventoryItemId !== undefined) {
+        const stageVisualStyle: VisualStyleId =
+          currentLevel?.visualStyle ?? project?.levels?.[0]?.visualStyle ?? 'painterlyPBR';
+        const charHeight = Math.max(0.75, runtime.boundsSize.y || 1.65);
+        const charScale = THREE.MathUtils.clamp(charHeight / 1.65, 0.55, 2.2);
+
+        if (ctx?.heldObjectId !== undefined) {
+          applyStudioHeldObject({
+            runtime,
+            heldObjectId: ctx.heldObjectId,
+            project,
+            customAssets,
+            visualStyle: stageVisualStyle,
+            onAsyncAssetReady: () => {
+              if (cancelled || stageRef.current?.studioRuntime !== runtime) return;
+              applyStudioHeldObject({
+                runtime,
+                heldObjectId: stateRef.current.contextProps?.heldObjectId,
+                project,
+                customAssets,
+                visualStyle: stageVisualStyle,
+              });
+            },
+          });
+        } else if (ctx && ctx.inventoryItemId !== undefined) {
           const item =
             ctx.inventoryItemId === null
               ? null
               : getProjectInventoryItems(project).find((i) => i.id === ctx.inventoryItemId) ?? null;
-          const stageVisualStyle: VisualStyleId =
-            currentLevel?.visualStyle ?? project?.levels?.[0]?.visualStyle ?? 'painterlyPBR';
           if (item?.customAssetId && !getCachedAssetSync(item.customAssetId)) {
             void loadCustomAssetToCache(item.customAssetId, 'prop').then(() => {
               if (cancelled || stageRef.current?.studioRuntime !== runtime) return;
@@ -1781,6 +1833,18 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
               visualStyle: stageVisualStyle,
             });
           }
+        }
+
+        disposeObject3D(refs.interactedContainer);
+        refs.interactedContainer.clear();
+        const interactedProp = buildStudioInteractedObjectGroup({
+          interactedObjectId: ctx?.interactedObjectId,
+          charScale,
+          previewSlot: cur.previewSlot,
+          visualStyle: stageVisualStyle,
+        });
+        if (interactedProp) {
+          refs.interactedContainer.add(interactedProp);
         }
         cur.onRuntimeReady?.({
           boneNames: loadedBones,
@@ -1912,20 +1976,41 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     rigSettings,
   ]);
 
-  // Live toggle context props (Inventory Objects attached to body parts + Enemy Telegraph ring)
+  // Live toggle context props (Held Objects, Interacted Stage Props, & Enemy Telegraph ring)
   useEffect(() => {
-    const rt = stageRef.current?.studioRuntime;
-    if (!rt) return;
+    const refs = stageRef.current;
+    const rt = refs?.studioRuntime;
+    if (!refs || !rt) return;
     let cancelled = false;
+    const stageVisualStyle: VisualStyleId =
+      currentLevel?.visualStyle ?? project?.levels?.[0]?.visualStyle ?? 'painterlyPBR';
+    const charHeight = Math.max(0.75, rt.boundsSize.y || 1.65);
+    const charScale = THREE.MathUtils.clamp(charHeight / 1.65, 0.55, 2.2);
 
-    if (contextProps?.inventoryItemId !== undefined) {
+    if (contextProps?.heldObjectId !== undefined) {
+      applyStudioHeldObject({
+        runtime: rt,
+        heldObjectId: contextProps.heldObjectId,
+        project,
+        customAssets,
+        visualStyle: stageVisualStyle,
+        onAsyncAssetReady: () => {
+          if (cancelled || stageRef.current?.studioRuntime !== rt) return;
+          applyStudioHeldObject({
+            runtime: rt,
+            heldObjectId: stateRef.current.contextProps?.heldObjectId,
+            project,
+            customAssets,
+            visualStyle: stageVisualStyle,
+          });
+        },
+      });
+    } else if (contextProps?.inventoryItemId !== undefined) {
       const item =
         contextProps.inventoryItemId === null
           ? null
           : getProjectInventoryItems(project).find((i) => i.id === contextProps.inventoryItemId) ??
             null;
-      const stageVisualStyle: VisualStyleId =
-        currentLevel?.visualStyle ?? project?.levels?.[0]?.visualStyle ?? 'painterlyPBR';
       if (item?.customAssetId && !getCachedAssetSync(item.customAssetId)) {
         void loadCustomAssetToCache(item.customAssetId, 'prop').then(() => {
           if (cancelled || stageRef.current?.studioRuntime !== rt) return;
@@ -1948,6 +2033,30 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       applyContextPropsToHeroRig(rt.heroRig, contextProps);
     }
 
+    // Update Interacted Stage Prop & scale turntable to frame it cleanly
+    disposeObject3D(refs.interactedContainer);
+    refs.interactedContainer.clear();
+    const interactedProp = buildStudioInteractedObjectGroup({
+      interactedObjectId: contextProps?.interactedObjectId,
+      charScale,
+      previewSlot,
+      visualStyle: stageVisualStyle,
+    });
+    if (interactedProp) {
+      refs.interactedContainer.add(interactedProp);
+    }
+
+    const hasInteractedProp = Boolean(
+      contextProps?.interactedObjectId && contextProps.interactedObjectId !== 'none'
+    );
+    const stageRadius = Math.max(1.0, Math.min(4.8, rt.radius));
+    const baseFloorScale = stageRadius > 1.4 ? stageRadius / 1.45 : 1.0;
+    const floorScale = hasInteractedProp ? Math.max(baseFloorScale, 1.55) : baseFloorScale;
+    refs.floorMesh.scale.set(floorScale, 1, floorScale);
+    refs.groundRingMesh.scale.set(floorScale, floorScale, 1);
+    refs.gridHelper.scale.set(floorScale, 1, floorScale);
+    refs.arrowMesh.position.set(0, 0.012, 1.32 * floorScale);
+
     if (rt.telegraphGroup) {
       rt.telegraphGroup.visible = Boolean(contextProps?.showTelegraph);
     }
@@ -1956,6 +2065,9 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     };
   }, [
     actorTargetKey,
+    previewSlot,
+    contextProps?.heldObjectId,
+    contextProps?.interactedObjectId,
     contextProps?.inventoryItemId,
     contextProps?.weapon,
     contextProps?.shield,

@@ -14,7 +14,6 @@ import {
   CircleDot,
   Compass,
   Copy,
-  Eye,
   Film,
   FlipHorizontal2,
   Ghost,
@@ -24,7 +23,6 @@ import {
   Link2,
   Lock,
   Minus,
-  Package,
   Pause,
   Play,
   Plus,
@@ -128,6 +126,11 @@ import {
   OBJECT_BODY_PART_LABELS,
   resolveItemAttachBodyPart,
 } from '../../three/heroEquipmentAttachments';
+import {
+  getRecommendedPropsForSlot,
+  STUDIO_HELD_OBJECT_OPTIONS,
+  STUDIO_INTERACTED_OBJECT_OPTIONS,
+} from '../../three/motionStudioProps';
 import {
   clampBoneAnglesToBiomechanics,
   getJointBiomechanicalBounds,
@@ -543,23 +546,23 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Context Props & Compare Original (A/B) state
-  const [contextProps, setContextProps] = useState<StudioContextPropsState>({
+  const [contextProps, setContextProps] = useState<StudioContextPropsState>(() => ({
     weapon: 'none',
     shield: false,
     showTelegraph: false,
-    inventoryItemId: 'iron_sword',
-  });
+    inventoryItemId: null,
+    ...getRecommendedPropsForSlot('block'),
+  }));
   const inventoryItems = useMemo(
     () => getProjectInventoryItems(store.currentProject),
     [store.currentProject]
   );
-  const selectedInventoryItem = useMemo(
-    () =>
-      contextProps.inventoryItemId
-        ? inventoryItems.find((i) => i.id === contextProps.inventoryItemId) ?? null
-        : null,
-    [contextProps.inventoryItemId, inventoryItems]
-  );
+  const selectedInventoryItem = useMemo(() => {
+    const id = contextProps.heldObjectId?.startsWith('inv:')
+      ? contextProps.heldObjectId.slice(4)
+      : contextProps.inventoryItemId;
+    return id ? inventoryItems.find((i) => i.id === id) ?? null : null;
+  }, [contextProps.heldObjectId, contextProps.inventoryItemId, inventoryItems]);
   const selectedItemBodyPart = useMemo(
     () => resolveItemAttachBodyPart(selectedInventoryItem, store.customAssets),
     [selectedInventoryItem, store.customAssets]
@@ -572,11 +575,10 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   const [cameraPreset, setCameraPreset] = useState<StageCameraPreset>('threeQuarter');
   const [cameraResetNonce, setCameraResetNonce] = useState(0);
   const [showSkeleton, setShowSkeleton] = useState(false);
-  const [xrayMesh, setXrayMesh] = useState(false);
   const [showGizmo, setShowGizmo] = useState(true);
   const [showJointDots, setShowJointDots] = useState(true);
   const [showLoopGhost, setShowLoopGhost] = useState(false);
-  const [onionEnabled, setOnionEnabled] = useState(true);
+  const [onionEnabled, setOnionEnabled] = useState(false);
   const [onionShowPrev, setOnionShowPrev] = useState(true);
   const [onionShowNext, setOnionShowNext] = useState(true);
   const [onionOpacity, setOnionOpacity] = useState(0.34);
@@ -729,6 +731,8 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       setWorkingBones(startSample.bones);
       setWorkingHipsY(startSample.hipsOffsetY);
     }
+    const rec = getRecommendedPropsForSlot(initialSlot);
+    setContextProps((p) => ({ ...p, ...rec, inventoryItemId: null }));
   }, [activeActorKey]);
 
   const boneNames = useMemo(() => {
@@ -984,9 +988,11 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       setChainSteps(cloned);
       setChainCursor({ activeIndex: 0, stepElapsed: 0 });
       setChainPlaying(true);
-      if (cloned.some((s) => s.slot === 'drink')) {
-        setContextProps((p) => (p.inventoryItemId === 'iron_sword' ? { ...p, inventoryItemId: null } : p));
-      }
+      const chainSlot = cloned[0]?.slot ?? 'walk';
+      const rec = getRecommendedPropsForSlot(
+        cloned.some((s) => s.slot === 'drink') ? 'drink' : chainSlot
+      );
+      setContextProps((p) => ({ ...p, ...rec, inventoryItemId: null }));
       flashToast(`Loaded chain "${preset.name}"`);
     },
     [flashToast]
@@ -1050,7 +1056,11 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         return next;
       });
       if (slot === 'drink') {
-        setContextProps((p) => (p.inventoryItemId === 'iron_sword' ? { ...p, inventoryItemId: null } : p));
+        setContextProps((p) => ({
+          ...p,
+          ...getRecommendedPropsForSlot('drink'),
+          inventoryItemId: null,
+        }));
       }
       flashToast(`Added "${newStep.label}" to chain`);
     },
@@ -1602,6 +1612,8 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     setWorkingBones(startSample.bones);
     setWorkingHipsY(startSample.hipsOffsetY);
     setIsDirtyPose(false);
+    const rec = getRecommendedPropsForSlot(cloned.slot);
+    setContextProps((p) => ({ ...p, ...rec, inventoryItemId: null }));
   };
 
   const handleLoadMixamoPreset = (preset: CustomMotionPreset, summary: string) => {
@@ -1616,6 +1628,8 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     setWorkingHipsY(startSample.hipsOffsetY);
     setIsDirtyPose(true);
     setIsPlaying(preset.keyframes.length >= 2);
+    const rec = getRecommendedPropsForSlot(preset.slot);
+    setContextProps((p) => ({ ...p, ...rec, inventoryItemId: null }));
     flashToast(summary);
   };
 
@@ -1656,6 +1670,8 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       setWorkingHipsY(startSample.hipsOffsetY);
       setIsDirtyPose(true);
       setIsPlaying(true);
+      const rec = getRecommendedPropsForSlot(preset.slot);
+      setContextProps((p) => ({ ...p, ...rec, inventoryItemId: null }));
       flashToast(summary);
       return `${summary} · playing on timeline`;
     },
@@ -1697,6 +1713,8 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     setWorkingHipsY(startSample.hipsOffsetY);
     setIsDirtyPose(false);
     setIsPlaying(autoPlay && template.keyframes.length >= 2);
+    const rec = getRecommendedPropsForSlot(slot);
+    setContextProps((p) => ({ ...p, ...rec, inventoryItemId: null }));
     const metaLabel = MOTION_SLOT_META_BY_SLOT[slot]?.label ?? slot;
     flashToast(`Loaded built-in "${metaLabel}" (${template.keyframes.length} keys)`);
   };
@@ -2148,9 +2166,11 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                 setStudioMode('chain');
                 setChainPlaying(true);
                 if (chainSteps.some((s) => s.slot === 'drink')) {
-                  setContextProps((p) =>
-                    p.inventoryItemId === 'iron_sword' ? { ...p, inventoryItemId: null } : p
-                  );
+                  setContextProps((p) => ({
+                    ...p,
+                    ...getRecommendedPropsForSlot('drink'),
+                    inventoryItemId: null,
+                  }));
                 }
               }}
               className={`px-2.5 py-1 rounded-lg text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
@@ -2200,37 +2220,6 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               placeholder="Variation name"
               className="w-40 sm:w-48 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-[#1F2430] border border-slate-200/80 dark:border-white/[0.08] text-xs font-bold"
             />
-          )}
-
-          {hasRig && (studioMode === 'gait' || studioMode === 'pose') && (
-            <select
-              value={draft.slot}
-              onChange={(e) => {
-                const nextSlot = e.target.value as CustomClipSlot;
-                if (studioMode === 'pose') {
-                  handleRevealPremadeSlot(nextSlot, false);
-                } else {
-                  setDraft((prev) => ({ ...prev, slot: nextSlot }));
-                }
-              }}
-              aria-label="Load premade motion slot"
-              className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-[#1F2430] border border-slate-200/80 dark:border-white/[0.08] text-xs font-semibold max-w-[220px]"
-            >
-              <optgroup label={`${selectedActor?.category?.toUpperCase() ?? 'ACTOR'} Moves`}>
-                {revealedSlots.map((opt) => (
-                  <option key={opt.slot} value={opt.slot}>
-                    {opt.label}
-                  </option>
-                ))}
-              </optgroup>
-              <optgroup label="All Motion Slots">
-                {SLOT_OPTIONS.filter((o) => !revealedSlots.some((r) => r.slot === o.slot)).map((opt) => (
-                  <option key={opt.slot} value={opt.slot}>
-                    {opt.label}
-                  </option>
-                ))}
-              </optgroup>
-            </select>
           )}
 
           {toast && studioMode !== 'actions' && (
@@ -2872,7 +2861,155 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         )}
 
         {/* CENTER HUGE 3D STAGE */}
-        <main className="flex-1 min-w-0 h-[360px] sm:h-[420px] lg:h-auto lg:min-h-0 relative bg-[#111521]">
+        <main className="flex-1 min-w-0 h-[400px] sm:h-[460px] lg:h-auto lg:min-h-0 flex flex-col bg-[#111521]">
+          {/* BOLD SIDE-BY-SIDE STAGING BAR: ANIMATION | HELD OBJECT | INTERACTED OBJECT */}
+          <div className="shrink-0 px-3 py-2 bg-[#171A23] border-b border-white/[0.1] flex flex-wrap items-end gap-2.5 z-10">
+            <label className="flex flex-col gap-0.5 min-w-[175px] flex-1 max-w-[260px]">
+              <span className="text-[10px] font-black tracking-[0.12em] uppercase text-[#C4B5FD]">
+                ANIMATION
+              </span>
+              <select
+                value={
+                  studioMode === 'chain' && activeChainStep ? activeChainStep.slot : draft.slot
+                }
+                onChange={(e) => {
+                  const nextSlot = e.target.value as CustomClipSlot;
+                  if (studioMode === 'gait') {
+                    setDraft((prev) => ({ ...prev, slot: nextSlot }));
+                    setContextProps((p) => ({
+                      ...p,
+                      ...getRecommendedPropsForSlot(nextSlot),
+                      inventoryItemId: null,
+                    }));
+                  } else {
+                    handleRevealPremadeSlot(nextSlot, false);
+                  }
+                }}
+                aria-label="Animation"
+                className="w-full px-2.5 py-1.5 rounded-lg bg-[#222736] hover:bg-[#282E40] text-white text-xs font-extrabold border border-white/15 focus:outline-none focus:border-[#7C5CFF] cursor-pointer"
+              >
+                <optgroup label={`${selectedActor?.category?.toUpperCase() ?? 'ACTOR'} Moves`}>
+                  {revealedSlots.map((opt) => (
+                    <option key={opt.slot} value={opt.slot}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup label="All Motion Slots">
+                  {SLOT_OPTIONS.filter((o) => !revealedSlots.some((r) => r.slot === o.slot)).map(
+                    (opt) => (
+                      <option key={opt.slot} value={opt.slot}>
+                        {opt.label}
+                      </option>
+                    )
+                  )}
+                </optgroup>
+              </select>
+            </label>
+
+            <label className="flex flex-col gap-0.5 min-w-[175px] flex-1 max-w-[260px]">
+              <span className="text-[10px] font-black tracking-[0.12em] uppercase text-[#34D399]">
+                HELD OBJECT
+              </span>
+              <select
+                value={contextProps.heldObjectId ?? 'none'}
+                onChange={(e) =>
+                  setContextProps((p) => ({
+                    ...p,
+                    heldObjectId: e.target.value,
+                    inventoryItemId: null,
+                  }))
+                }
+                aria-label="Held Object"
+                className="w-full px-2.5 py-1.5 rounded-lg bg-[#222736] hover:bg-[#282E40] text-white text-xs font-extrabold border border-white/15 focus:outline-none focus:border-[#20B46A] cursor-pointer"
+              >
+                <optgroup label="Studio Props & Equipment">
+                  {STUDIO_HELD_OBJECT_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </optgroup>
+                {inventoryItems.length > 0 && (
+                  <optgroup label="Project Inventory">
+                    {inventoryItems.map((item) => {
+                      const part = resolveItemAttachBodyPart(item, store.customAssets);
+                      const partLabel = part ? OBJECT_BODY_PART_LABELS[part] : 'Unassigned';
+                      return (
+                        <option key={item.id} value={`inv:${item.id}`}>
+                          {item.name} ({partLabel})
+                        </option>
+                      );
+                    })}
+                  </optgroup>
+                )}
+              </select>
+            </label>
+
+            <label className="flex flex-col gap-0.5 min-w-[175px] flex-1 max-w-[260px]">
+              <span className="text-[10px] font-black tracking-[0.12em] uppercase text-[#FBBF24]">
+                INTERACTED OBJECT
+              </span>
+              <select
+                value={contextProps.interactedObjectId ?? 'none'}
+                onChange={(e) =>
+                  setContextProps((p) => ({
+                    ...p,
+                    interactedObjectId: e.target.value,
+                  }))
+                }
+                aria-label="Interacted Object"
+                className="w-full px-2.5 py-1.5 rounded-lg bg-[#222736] hover:bg-[#282E40] text-white text-xs font-extrabold border border-white/15 focus:outline-none focus:border-[#F59E0B] cursor-pointer"
+              >
+                {STUDIO_INTERACTED_OBJECT_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            {selectedInventoryItem && (
+              <button
+                type="button"
+                onClick={() => store.openObjectMakerForInventoryItem(selectedInventoryItem.id)}
+                title={
+                  selectedItemBodyPart
+                    ? `Edit "${selectedInventoryItem.name}" (${OBJECT_BODY_PART_LABELS[selectedItemBodyPart]}) in Object Editor`
+                    : 'Assign body part in Object Editor'
+                }
+                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold inline-flex items-center gap-1 whitespace-nowrap ${
+                  selectedItemBodyPart
+                    ? 'bg-[#20B46A]/20 text-[#34D399] hover:bg-[#20B46A]/30'
+                    : 'bg-[#F59E0B] hover:bg-[#D97706] text-slate-950'
+                }`}
+              >
+                <Wrench size={11} />
+                <span>
+                  {selectedItemBodyPart ? OBJECT_BODY_PART_LABELS[selectedItemBodyPart] : 'Assign Part'}
+                </span>
+              </button>
+            )}
+
+            {runtimeInfo?.hasTelegraph && (
+              <button
+                type="button"
+                onClick={() =>
+                  setContextProps((p) => ({ ...p, showTelegraph: !p.showTelegraph }))
+                }
+                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold inline-flex items-center gap-1 whitespace-nowrap ${
+                  contextProps.showTelegraph
+                    ? 'bg-[#FF5E3A] text-white'
+                    : 'bg-[#222736] text-[#C8D0E4] hover:text-white border border-white/10'
+                }`}
+              >
+                <Target size={11} />
+                <span>Attack Zone</span>
+              </button>
+            )}
+          </div>
+
+          <div className="relative flex-1 min-h-0">
           {!store.isPlaying && (
           <RigPreviewStage
             asset={stageAsset ?? selectedAsset}
@@ -2892,7 +3029,6 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                 : false
             }
             showSkeleton={showSkeleton}
-            xrayMesh={xrayMesh}
             cameraPreset={cameraPreset}
             cameraResetNonce={cameraResetNonce}
             testOverride={effectiveTestOverride}
@@ -3030,17 +3166,6 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               <span>Bones</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => setXrayMesh((v) => !v)}
-              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap ${
-                xrayMesh ? 'bg-[#7C5CFF] text-white' : 'text-[#A5AEC4] hover:text-white'
-              }`}
-            >
-              <Eye size={12} />
-              <span>X-Ray</span>
-            </button>
-
             {studioMode === 'pose' && draft.loop && (
               <button
                 type="button"
@@ -3054,87 +3179,6 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               </button>
             )}
           </div>
-
-          {/* Context Props Bar (Inventory Object Attachment + Enemy Attack Telegraph Range) */}
-          {(runtimeInfo?.hasHeroProps || runtimeInfo?.hasTelegraph) && (
-            <div className="absolute top-14 left-3 flex flex-wrap items-center gap-1.5 p-1.5 rounded-xl bg-[#171A23]/95 border border-white/[0.12] z-10 max-w-[calc(100%-24px)]">
-              {runtimeInfo?.hasHeroProps && (
-                <>
-                  <div className="inline-flex items-center gap-1.5 pl-1 pr-1">
-                    <Package size={12} className="text-[#7C5CFF] shrink-0" />
-                    <select
-                      value={contextProps.inventoryItemId ?? ''}
-                      onChange={(e) =>
-                        setContextProps((p) => ({
-                          ...p,
-                          inventoryItemId: e.target.value ? e.target.value : null,
-                        }))
-                      }
-                      aria-label="Load inventory object onto character"
-                      className="bg-[#1F2430] text-white text-[11px] font-bold rounded-lg px-2 py-1 border border-white/10 focus:outline-none focus:border-[#7C5CFF] max-w-[210px] cursor-pointer"
-                    >
-                      <option value="">Empty (No Object)</option>
-                      {inventoryItems.map((item) => {
-                        const part = resolveItemAttachBodyPart(item, store.customAssets);
-                        const partLabel = part ? OBJECT_BODY_PART_LABELS[part] : 'Unassigned';
-                        return (
-                          <option key={item.id} value={item.id}>
-                            {item.name} ({partLabel})
-                          </option>
-                        );
-                      })}
-                    </select>
-                  </div>
-
-                  {selectedInventoryItem && selectedItemBodyPart && (
-                    <div className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#20B46A]/18 text-[#34D399] text-[10px] font-bold whitespace-nowrap">
-                      <span>{OBJECT_BODY_PART_LABELS[selectedItemBodyPart]}</span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          store.openObjectMakerForInventoryItem(selectedInventoryItem.id)
-                        }
-                        title={`Edit "${selectedInventoryItem.name}" body part in Object Editor`}
-                        className="p-0.5 rounded hover:bg-white/10 text-[#6EE7B7]"
-                      >
-                        <Wrench size={10} />
-                      </button>
-                    </div>
-                  )}
-
-                  {selectedInventoryItem && !selectedItemBodyPart && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        store.openObjectMakerForInventoryItem(selectedInventoryItem.id)
-                      }
-                      title="This inventory object has no body part assigned yet. Click to assign it in the Object Editor."
-                      className="px-2 py-1 rounded-lg bg-[#F59E0B] hover:bg-[#D97706] text-slate-950 text-[10px] font-extrabold inline-flex items-center gap-1 whitespace-nowrap shadow-sm transition-colors"
-                    >
-                      <Wrench size={10} />
-                      <span>Assign in Object Editor</span>
-                    </button>
-                  )}
-                </>
-              )}
-              {runtimeInfo?.hasTelegraph && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setContextProps((p) => ({ ...p, showTelegraph: !p.showTelegraph }))
-                  }
-                  className={`px-2 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap ${
-                    contextProps.showTelegraph
-                      ? 'bg-[#FF5E3A] text-white'
-                      : 'text-[#C8D0E4] hover:text-white hover:bg-white/10'
-                  }`}
-                >
-                  <Target size={11} />
-                  <span>Attack Zone</span>
-                </button>
-              )}
-            </div>
-          )}
 
           {/* Selected Part Panel + Biomechanical Lock Toggle + Touch Gizmo Axis/Ring Dock */}
           {studioMode === 'pose' && boneNames.length > 0 && !isPlaying && (
@@ -3238,6 +3282,7 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               )}
             </div>
           )}
+          </div>
         </main>
 
         {/* RIGHT INSPECTOR: BASE GAIT STUDIO OR KEYFRAME JOINT CONTROLLER */}

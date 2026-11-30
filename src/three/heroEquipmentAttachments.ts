@@ -1305,7 +1305,7 @@ export function resolveItemAttachBodyPart(
   return null;
 }
 
-function disposeAttachedGroup(group: THREE.Object3D | null | undefined) {
+export function disposeAttachedGroup(group: THREE.Object3D | null | undefined) {
   if (!group) return;
   group.parent?.remove(group);
   group.traverse((obj) => {
@@ -1360,7 +1360,7 @@ function findNamedBoneInRoot(
   return null;
 }
 
-function resolveAttachmentBone(
+export function resolveAttachmentBone(
   runtime: {
     instance: CustomModelInstance;
     heroRig?: HeroRig;

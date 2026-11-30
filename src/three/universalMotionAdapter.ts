@@ -71,6 +71,8 @@ export interface StudioContextPropsState {
   shield: boolean;
   showTelegraph: boolean;
   inventoryItemId?: string | null;
+  heldObjectId?: string;
+  interactedObjectId?: string;
 }
 
 export interface StudioActorRuntime {
@@ -88,6 +90,8 @@ export interface StudioActorRuntime {
   telegraphGroup?: THREE.Group;
   customEquipmentHandles?: HeroEquipmentHandles | null;
   studioAttachedGroup?: THREE.Group | null;
+  studioHeldGroup?: THREE.Group | null;
+  studioHeldSecondaryGroup?: THREE.Group | null;
   customAnimations: CustomMotionPreset[];
   defaultSlotPresets: Partial<Record<CustomClipSlot, string>>;
   assetMeta?: CustomAssetMeta;
