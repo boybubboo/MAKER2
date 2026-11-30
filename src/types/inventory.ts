@@ -8,7 +8,17 @@ export type InventoryItemCategory =
   | 'resource'
   | 'material';
 
-export type ToolActionKind = 'sword' | 'axe' | 'fishingPole' | 'torch';
+export type ToolActionKind =
+  | 'sword'
+  | 'axe'
+  | 'fishingPole'
+  | 'torch'
+  | 'bow'
+  | 'shovel'
+  | 'rake'
+  | 'hoe'
+  | 'broom'
+  | 'wateringCan';
 export type WearSlot = 'head' | 'body' | 'accessory' | 'offhand';
 
 export type ObjectAttachBodyPart =
@@ -33,6 +43,12 @@ export type PickupMeshKind =
   | 'sword'
   | 'axe'
   | 'fishingPole'
+  | 'bow'
+  | 'shovel'
+  | 'rake'
+  | 'hoe'
+  | 'broom'
+  | 'wateringCan'
   | 'woodLog'
   | 'fish'
   | 'berries'
@@ -71,6 +87,17 @@ export interface ItemMetadata {
   properties?: Record<string, string | number | boolean>;
 }
 
+export interface PropGripTransform {
+  /** Target body part socket (default: 'rightHand') */
+  attachBodyPart?: ObjectAttachBodyPart;
+  /** Position offset [x, y, z] in normalized studio meters relative to the attachment bone */
+  position: [number, number, number];
+  /** Local Euler rotation [rx, ry, rz] in degrees (XYZ order) */
+  rotationDeg: [number, number, number];
+  /** Uniform scale multiplier (1 = normalized default size) */
+  scale: number;
+}
+
 export interface InventoryItemDef {
   id: string;
   name: string;
@@ -84,6 +111,7 @@ export interface InventoryItemDef {
   meshKind: PickupMeshKind;
   customAssetId?: string;
   attachBodyPart?: ObjectAttachBodyPart;
+  gripTransform?: PropGripTransform;
   toolKind?: ToolActionKind;
   handedness?: 'oneHand' | 'twoHand';
   wearSlot?: WearSlot;

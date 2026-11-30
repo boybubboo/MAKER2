@@ -29,6 +29,12 @@ export interface HeroRig {
   legR: THREE.Group;
   sword?: THREE.Group;
   axe?: THREE.Group;
+  bow?: THREE.Group;
+  shovel?: THREE.Group;
+  rake?: THREE.Group;
+  hoe?: THREE.Group;
+  broom?: THREE.Group;
+  wateringCan?: THREE.Group;
   fishingPole?: THREE.Group;
   fishingRodTip?: THREE.Object3D;
   torch?: THREE.Group;
@@ -88,6 +94,13 @@ export function resolvePropPreset(name?: string, explicit?: PropPresetId): PropP
   if (lower.includes('boost') || lower.includes('turbo pad')) return 'boostPad';
   if (lower.includes('barrier') || lower.includes('barricade')) return 'roadBarrier';
   if (lower.includes('arch') || lower.includes('gate')) return 'checkpointArch';
+  if (lower.includes('chopping log') || lower.includes('chop log') || lower.includes('split log') || lower.includes('firewood log')) return 'choppingLog';
+  if (lower.includes('lever') || lower.includes('switch')) return 'pullLever';
+  if (lower.includes('pull rope') || lower.includes('bell rope') || lower.includes('rope pull')) return 'pullRope';
+  if (/\b(bed|cot|bunk)\b/.test(lower)) return 'bed';
+  if (lower.includes('mound') || lower.includes('dig spot') || lower.includes('buried') || lower.includes('earth pile')) return 'earthMound';
+  if (lower.includes('garden') || lower.includes('flowerbed') || lower.includes('crop patch') || lower.includes('planter')) return 'gardenPatch';
+  if (lower.includes('leaf pile') || lower.includes('autumn leaves') || lower.includes('leaves pile')) return 'leafPile';
   if (lower.includes('signpost')) return 'signpost';
   return undefined;
 }
@@ -836,6 +849,127 @@ export function buildHeroModel(
   heldGeneric.visible = false;
   forearmR.add(heldGeneric);
 
+  // Shovel on right forearm
+  const shovel = new THREE.Group();
+  shovel.position.set(0, -0.19, 0.08);
+  shovel.visible = false;
+  const shShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.03, 0.96, 6), axeWoodMat);
+  shShaft.rotation.x = Math.PI / 2;
+  shShaft.position.z = 0.36;
+  shShaft.castShadow = true;
+  const shBlade = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.032, 0.28), axeSteelMat);
+  shBlade.position.z = 0.9;
+  shBlade.castShadow = true;
+  shovel.add(shShaft, shBlade);
+  forearmR.add(shovel);
+
+  // Garden Rake on right forearm
+  const rake = new THREE.Group();
+  rake.position.set(0, -0.19, 0.08);
+  rake.visible = false;
+  const rkShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.028, 1.12, 6), axeWoodMat);
+  rkShaft.rotation.x = Math.PI / 2;
+  rkShaft.position.z = 0.44;
+  rkShaft.castShadow = true;
+  const rkBar = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.04, 0.04), axeSteelMat);
+  rkBar.position.z = 1.0;
+  rake.add(rkShaft, rkBar);
+  for (let ti = -2; ti <= 2; ti++) {
+    const tine = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.007, 0.12, 4), axeSteelMat);
+    tine.position.set(ti * 0.08, -0.055, 1.0);
+    rake.add(tine);
+  }
+  forearmR.add(rake);
+
+  // Garden Hoe on right forearm
+  const hoe = new THREE.Group();
+  hoe.position.set(0, -0.19, 0.08);
+  hoe.visible = false;
+  const hoeShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.028, 1.05, 6), axeWoodMat);
+  hoeShaft.rotation.x = Math.PI / 2;
+  hoeShaft.position.z = 0.42;
+  hoeShaft.castShadow = true;
+  const hoeBlade = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.2, 0.032), axeSteelMat);
+  hoeBlade.position.set(0, -0.1, 0.94);
+  hoeBlade.rotation.x = 0.22;
+  hoeBlade.castShadow = true;
+  hoe.add(hoeShaft, hoeBlade);
+  forearmR.add(hoe);
+
+  // Birch Broom on right forearm
+  const broom = new THREE.Group();
+  broom.position.set(0, -0.19, 0.08);
+  broom.visible = false;
+  const brStick = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.026, 1.08, 6), axeWoodMat);
+  brStick.rotation.x = Math.PI / 2;
+  brStick.position.z = 0.42;
+  brStick.castShadow = true;
+  const strawMat = new THREE.MeshStandardMaterial({ color: '#EAB308', roughness: 0.9, flatShading: true });
+  const brBrush = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.34, 7), strawMat);
+  brBrush.rotation.x = -Math.PI / 2;
+  brBrush.scale.set(1.2, 1, 0.65);
+  brBrush.position.z = 1.02;
+  brBrush.castShadow = true;
+  broom.add(brStick, brBrush);
+  forearmR.add(broom);
+
+  // Copper Watering Can on right forearm
+  const wateringCan = new THREE.Group();
+  wateringCan.position.set(0, -0.22, 0.14);
+  wateringCan.visible = false;
+  const copperMat = new THREE.MeshStandardMaterial({ color: '#D97706', roughness: 0.35, metalness: 0.65, flatShading: true });
+  const wcBody = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.16, 0.25, 10), copperMat);
+  wcBody.position.set(0, -0.12, 0.04);
+  wcBody.castShadow = true;
+  const wcSpout = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.044, 0.28, 6), copperMat);
+  wcSpout.position.set(0, -0.04, 0.24);
+  wcSpout.rotation.x = Math.PI / 3;
+  const wcRose = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.024, 0.05, 8), goldMat);
+  wcRose.position.set(0, 0.04, 0.36);
+  wcRose.rotation.x = Math.PI / 3;
+  const wcHandle = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.018, 6, 10, Math.PI), copperMat);
+  wcHandle.rotation.y = Math.PI / 2;
+  wcHandle.position.set(0, 0.0, 0.04);
+  wateringCan.add(wcBody, wcSpout, wcRose, wcHandle);
+  forearmR.add(wateringCan);
+
+  // Hunting Bow on LEFT forearm (right hand draws string in bowPull pose!)
+  const bow = new THREE.Group();
+  bow.position.set(0.04, -0.19, 0.12);
+  bow.visible = false;
+  const bowCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, -0.46, -0.04),
+    new THREE.Vector3(0, -0.22, 0.12),
+    new THREE.Vector3(0, 0, 0.18),
+    new THREE.Vector3(0, 0.22, 0.12),
+    new THREE.Vector3(0, 0.46, -0.04),
+  ]);
+  const bowStave = new THREE.Mesh(new THREE.TubeGeometry(bowCurve, 12, 0.026, 6, false), axeWoodMat);
+  bowStave.castShadow = true;
+  const bowStringGeo = new THREE.BufferGeometry().setFromPoints([
+    new THREE.Vector3(0, 0.46, -0.04),
+    new THREE.Vector3(0, 0, -0.04),
+    new THREE.Vector3(0, -0.46, -0.04),
+  ]);
+  const bowStringLine = new THREE.Line(
+    bowStringGeo,
+    new THREE.LineBasicMaterial({ color: '#F8FAFC' })
+  );
+  const bowArrowGroup = new THREE.Group();
+  bowArrowGroup.visible = false;
+  const nockShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.68, 5), axeWoodMat);
+  nockShaft.rotation.x = Math.PI / 2;
+  nockShaft.position.set(0.025, 0, 0.24);
+  const nockTip = new THREE.Mesh(new THREE.ConeGeometry(0.032, 0.09, 4), axeSteelMat);
+  nockTip.rotation.x = Math.PI / 2;
+  nockTip.position.set(0.025, 0, 0.6);
+  bowArrowGroup.add(nockShaft, nockTip);
+  bow.userData.bowStringLine = bowStringLine;
+  bow.userData.bowArrowGroup = bowArrowGroup;
+  bow.userData.bowScale = 1;
+  bow.add(bowStave, bowStringLine, bowArrowGroup);
+  forearmL.add(bow);
+
   // Sculpted Off-Hand Shield on left forearm (tinted by equipped offhand shield item)
   const shield = new THREE.Group();
   shield.position.set(0.11, -0.06, 0.06);
@@ -1012,6 +1146,12 @@ export function buildHeroModel(
     legR,
     sword,
     axe,
+    bow,
+    shovel,
+    rake,
+    hoe,
+    broom,
+    wateringCan,
     fishingPole,
     fishingRodTip,
     torch,

@@ -1582,6 +1582,7 @@ function buildTreeFruitGroup(
 
   const rand = createTreePrng(hashTreeSeed(`${treeKey}_fruit`, config.seed));
   const fruitGroup = new THREE.Group();
+  fruitGroup.name = 'canopy-fruit-group';
   const fruitSize = Math.max(0.06, config.fruitSize ?? 0.17);
   const fruitColor = config.fruitColor ?? '#D93B3B';
   const fruitGlow = Math.max(0, config.fruitGlow ?? 0);
@@ -1740,6 +1741,10 @@ function buildTreeFruitGroup(
     stemInst.instanceMatrix.needsUpdate = true;
     stemInst.computeBoundingSphere();
   }
+
+  fruitGroup.userData.fruitInstMeshes = instMeshes;
+  fruitGroup.userData.fruitStemInst = stemInst;
+  fruitGroup.userData.fruitCount = count;
 
   return fruitGroup;
 }

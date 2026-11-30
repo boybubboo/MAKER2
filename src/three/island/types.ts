@@ -54,6 +54,10 @@ export interface ChoppableTreeHandle {
   hasFruit?: boolean;
   fruitCount?: number;
   fruitLabel?: string;
+  fruitMeshes?: THREE.InstancedMesh[];
+  fruitStemMesh?: THREE.InstancedMesh | null;
+  fruitTotalInstances?: number;
+  fruitPickedCount?: number;
 }
 
 export interface HarvestableScatterHandle {

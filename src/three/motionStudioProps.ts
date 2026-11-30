@@ -9,10 +9,13 @@ import { getProjectInventoryItems } from '../data/registries';
 import { applyBotwStyleToObject } from './botwStyleUtils';
 import { getCachedAssetSync, loadCustomAssetToCache } from './gltfAssetManager';
 import {
+  applyPropGripTransformToPivot,
   applyStudioInventoryAttachment,
+  buildNormalizedCustomAssetPropMesh,
   disposeAttachedGroup,
   resolveAttachmentBone,
 } from './heroEquipmentAttachments';
+import type { ObjectAttachBodyPart, PropGripTransform } from '../types/maker';
 import { buildProceduralNpcRig, type HeroRig } from './procedural/creaturesAndHero';
 import {
   buildLeapingFishMesh,
@@ -507,37 +510,49 @@ function buildBowAndArrowProp(): THREE.Group {
   tipBot.rotation.x = Math.PI;
   tipBot.position.set(0, -0.58, -0.19);
 
-  // Drawn bowstring pulled back toward (-Z / body side)
-  const stringCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0, -0.56, -0.18),
-    new THREE.Vector3(0, 0, -0.38),
-    new THREE.Vector3(0, 0.56, -0.18),
-  ]);
-  const stringMesh = new THREE.Mesh(
-    new THREE.TubeGeometry(stringCurve, 12, 0.006, 6, false),
-    new THREE.MeshStandardMaterial({ color: '#F1EFEA', roughness: 0.75 })
+  // Dynamic Bowstring (drawn backward along -Z according to drawBlend 0..1)
+  const stringGeo = new THREE.BufferGeometry();
+  stringGeo.setAttribute(
+    'position',
+    new THREE.BufferAttribute(
+      new Float32Array([
+        0, -0.56, -0.18,
+        0, 0, -0.18,
+        0, 0.56, -0.18,
+      ]),
+      3
+    )
+  );
+  const stringLine = new THREE.Line(
+    stringGeo,
+    new THREE.LineBasicMaterial({ color: '#F1EFEA', linewidth: 2 })
   );
 
-  // Nocked arrow extending along +Z
+  // Nocked arrow extending along +Z (slides backward with string as draw increases)
+  const arrowGroup = new THREE.Group();
   const arrowShaft = new THREE.Mesh(
     new THREE.CylinderGeometry(0.011, 0.011, 0.84, 6),
     makeWoodMat('#C4955F', 0.7)
   );
   arrowShaft.rotation.x = Math.PI / 2;
-  arrowShaft.position.set(0, 0.02, 0.04);
+  arrowShaft.position.set(0, 0.02, 0.24);
 
   const arrowHead = new THREE.Mesh(
     new THREE.ConeGeometry(0.032, 0.09, 4),
     makeSteelMat('#D4DCE6', 0.25, 0.88)
   );
   arrowHead.rotation.x = Math.PI / 2;
-  arrowHead.position.set(0, 0.02, 0.49);
+  arrowHead.position.set(0, 0.02, 0.69);
 
   const fletchMat = new THREE.MeshStandardMaterial({ color: '#EF4444', roughness: 0.6 });
   const fletch = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.012, 0.11), fletchMat);
-  fletch.position.set(0, 0.02, -0.33);
+  fletch.position.set(0, 0.02, -0.13);
+  arrowGroup.add(arrowShaft, arrowHead, fletch);
 
-  g.add(stave, grip, tipTop, tipBot, stringMesh, arrowShaft, arrowHead, fletch);
+  g.userData.bowStringLine = stringLine;
+  g.userData.bowArrowGroup = arrowGroup;
+
+  g.add(stave, grip, tipTop, tipBot, stringLine, arrowGroup);
   enableShadows(g, true, false);
   return g;
 }
@@ -1023,9 +1038,20 @@ export function applyStudioHeldObject(opts: {
   project: GameProject | null;
   customAssets: CustomAssetMeta[];
   visualStyle: VisualStyleId;
+  gripOverride?: PropGripTransform | null;
+  forceEditablePivot?: boolean;
   onAsyncAssetReady?: () => void;
 }): void {
-  const { runtime, heldObjectId, project, customAssets, visualStyle, onAsyncAssetReady } = opts;
+  const {
+    runtime,
+    heldObjectId,
+    project,
+    customAssets,
+    visualStyle,
+    gripOverride,
+    forceEditablePivot = false,
+    onAsyncAssetReady,
+  } = opts;
 
   if (runtime.studioHeldGroup) {
     disposeAttachedGroup(runtime.studioHeldGroup);
@@ -1035,6 +1061,7 @@ export function applyStudioHeldObject(opts: {
     disposeAttachedGroup(runtime.studioHeldSecondaryGroup);
     runtime.studioHeldSecondaryGroup = null;
   }
+  runtime.activePropPivot = null;
 
   // Always reset inventory/native equipment cleanly before applying studio selection
   applyStudioInventoryAttachment({
@@ -1062,12 +1089,53 @@ export function applyStudioHeldObject(opts: {
       item,
       customAssets,
       visualStyle,
+      gripOverride,
+      forceEditablePivot,
     });
     return;
   }
 
   const charHeight = Math.max(0.75, runtime.boundsSize.y || 1.65);
   const charScale = THREE.MathUtils.clamp(charHeight / 1.65, 0.55, 2.2);
+
+  // Support equipping ANY custom GLB / Object Maker asset directly via `asset:<id>`
+  if (heldObjectId.startsWith('asset:')) {
+    const assetId = heldObjectId.slice(6);
+    const meta = customAssets.find((a) => a.id === assetId);
+    if (!getCachedAssetSync(assetId)) {
+      void loadCustomAssetToCache(assetId, meta?.category ?? 'prop').then(() => {
+        onAsyncAssetReady?.();
+      });
+      return;
+    }
+    const effectiveGrip = gripOverride ?? meta?.gripTransform ?? null;
+    const part: ObjectAttachBodyPart =
+      effectiveGrip?.attachBodyPart ?? meta?.attachBodyPart ?? 'rightHand';
+    const targetBone = resolveAttachmentBone(runtime, part);
+    const propMesh = buildNormalizedCustomAssetPropMesh(
+      assetId,
+      part,
+      charScale,
+      visualStyle,
+      targetBone.name ?? ''
+    );
+    if (!propMesh) return;
+
+    const boneHost = new THREE.Group();
+    boneHost.name = 'StudioCustomAssetBoneHost';
+    const gripPivot = new THREE.Group();
+    gripPivot.name = 'StudioPropGripPivot';
+    gripPivot.userData.isPropGripPivot = true;
+    gripPivot.userData.charScale = charScale;
+    gripPivot.add(propMesh);
+    applyPropGripTransformToPivot(gripPivot, effectiveGrip, charScale);
+    boneHost.add(gripPivot);
+    attachGroupToBone(targetBone, boneHost);
+    runtime.studioHeldGroup = boneHost;
+    runtime.activePropPivot = gripPivot;
+    runtime.activePropCharScale = charScale;
+    return;
+  }
 
   if (heldObjectId === 'iceSkates') {
     const isHero = runtime.descriptor.target.kind === 'builtInHero';
@@ -1098,13 +1166,26 @@ export function applyStudioHeldObject(opts: {
   }
 
   const studioId = heldObjectId as Exclude<StudioHeldObjectId, 'none' | 'iceSkates'>;
-  const part =
+  const defaultPart: ObjectAttachBodyPart =
     studioId === 'bowAndArrow' || studioId === 'shield' ? 'leftHand' : 'rightHand';
+  const part: ObjectAttachBodyPart = gripOverride?.attachBodyPart ?? defaultPart;
   const targetBone = resolveAttachmentBone(runtime, part);
   const propGroup = buildStudioHeldPropMesh(studioId, charScale);
   applyBotwStyleToObject(propGroup, visualStyle, { skipWorldSnow: true });
-  attachGroupToBone(targetBone, propGroup);
-  runtime.studioHeldGroup = propGroup;
+
+  const boneHost = new THREE.Group();
+  boneHost.name = `StudioHeldHost:${studioId}`;
+  const gripPivot = new THREE.Group();
+  gripPivot.name = 'StudioPropGripPivot';
+  gripPivot.userData.isPropGripPivot = true;
+  gripPivot.userData.charScale = charScale;
+  gripPivot.add(propGroup);
+  applyPropGripTransformToPivot(gripPivot, gripOverride, charScale);
+  boneHost.add(gripPivot);
+  attachGroupToBone(targetBone, boneHost);
+  runtime.studioHeldGroup = boneHost;
+  runtime.activePropPivot = gripPivot;
+  runtime.activePropCharScale = charScale;
 }
 
 // ==================== INTERACTED OBJECT BUILDERS ====================
@@ -1867,7 +1948,9 @@ export function buildStudioInteractedObjectGroup(opts: {
 export function updateStudioPropsTick(
   interactedContainer: THREE.Group,
   runtime: StudioActorRuntime | null,
-  elapsedSec: number
+  elapsedSec: number,
+  previewSlot?: CustomClipSlot,
+  previewTimeNorm?: number
 ): void {
   const child = interactedContainer.children[0];
   if (child) {
@@ -1905,6 +1988,35 @@ export function updateStudioPropsTick(
     if (pivot) {
       pivot.rotation.z = Math.sin(elapsedSec * 2.4) * 0.08;
       pivot.rotation.x = Math.cos(elapsedSec * 1.9) * 0.06;
+    }
+
+    let bowString: THREE.Line | undefined;
+    let bowArrow: THREE.Group | undefined;
+    held.traverse((o) => {
+      if (o.userData?.bowStringLine) bowString = o.userData.bowStringLine as THREE.Line;
+      if (o.userData?.bowArrowGroup) bowArrow = o.userData.bowArrowGroup as THREE.Group;
+    });
+    if (bowString) {
+      let draw = 0.2;
+      let fired = false;
+      if (previewSlot === 'bowPull') {
+        const tN = typeof previewTimeNorm === 'number' ? previewTimeNorm : ((elapsedSec * 0.8) % 1);
+        if (tN < 0.7) {
+          draw = THREE.MathUtils.clamp(tN / 0.65, 0, 1);
+        } else {
+          draw = Math.max(0, 1 - (tN - 0.7) / 0.14);
+          fired = tN >= 0.72 && tN <= 0.96;
+        }
+      }
+      const posAttr = bowString.geometry.getAttribute('position') as THREE.BufferAttribute;
+      if (posAttr) {
+        posAttr.setZ(1, THREE.MathUtils.lerp(-0.18, -0.44, draw));
+        posAttr.needsUpdate = true;
+      }
+      if (bowArrow) {
+        bowArrow.visible = !fired;
+        bowArrow.position.z = THREE.MathUtils.lerp(0, -0.26, draw);
+      }
     }
   }
 }

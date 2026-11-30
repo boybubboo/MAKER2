@@ -416,6 +416,7 @@ import {
 } from '../../three/heroCombatEffects';
 import {
   attachEquipmentToCustomModel,
+  setHeroBowDrawVisual,
   syncHeroEquipmentVisuals,
   type HeroEquipmentHandles,
 } from '../../three/heroEquipmentAttachments';
@@ -564,8 +565,25 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
     active: boolean;
   } | null>(null);
   const [worldActionPrompt, setWorldActionPrompt] = useState<{
-    kind: 'rock' | 'boulder' | 'carryingRock' | 'carryingBoulder' | 'wallTorch' | 'treeFruit';
+    kind:
+      | 'rock'
+      | 'boulder'
+      | 'carryingRock'
+      | 'carryingBoulder'
+      | 'wallTorch'
+      | 'treeFruit'
+      | 'choppingLog'
+      | 'pullLever'
+      | 'pullRope'
+      | 'bed'
+      | 'sleeping'
+      | 'earthMound'
+      | 'gardenPatch'
+      | 'leafPile'
+      | 'hugNpc'
+      | 'bowDraw';
     label: string;
+    detail?: string;
     hint?: string;
   } | null>(null);
   const [glidePrompt, setGlidePrompt] = useState<'ready' | 'readySecond' | 'gliding' | null>(null);
@@ -1573,7 +1591,10 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
     jumpPointerDown: false,
     jumpPressQueuedCount: 0,
     attackQueued: false,
+    attackHeld: false,
     arrowQueued: false,
+    arrowHeld: false,
+    hugQueued: false,
     interactQueued: false,
     interactPointerDown: false,
     magicQueued: false,
@@ -1895,20 +1916,28 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       } else if (
         e.code === 'KeyF' ||
         e.code === 'KeyJ' ||
-        ((e.code === 'ControlLeft' || e.code === 'ControlRight') && !e.repeat)
+        e.code === 'ControlLeft' ||
+        e.code === 'ControlRight'
       ) {
         if (e.code === 'ControlLeft' || e.code === 'ControlRight') {
           e.preventDefault();
         }
         if (e.code === 'KeyF' && currentLevel?.gameplayMode === 'rpg') {
-          setRpgStats((prev) => ({ ...prev, activeCombatStyle: 'magic' }));
-          inputRef.current.magicQueued = true;
-        } else {
-          if (currentLevel?.gameplayMode === 'rpg') {
-            setRpgStats((prev) => ({ ...prev, activeCombatStyle: 'sword' }));
+          if (!e.repeat) {
+            setRpgStats((prev) => ({ ...prev, activeCombatStyle: 'magic' }));
+            inputRef.current.magicQueued = true;
           }
-          inputRef.current.attackQueued = true;
+        } else {
+          inputRef.current.attackHeld = true;
+          if (!e.repeat) {
+            if (currentLevel?.gameplayMode === 'rpg') {
+              setRpgStats((prev) => ({ ...prev, activeCombatStyle: 'sword' }));
+            }
+            inputRef.current.attackQueued = true;
+          }
         }
+      } else if (e.code === 'KeyG' && !e.repeat) {
+        inputRef.current.hugQueued = true;
       } else if (
         (e.code === 'KeyE' && !e.repeat) ||
         ((e.code === 'AltLeft' || e.code === 'AltRight') && !e.repeat)
@@ -1940,9 +1969,12 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         if (currentLevel?.gameplayMode === 'driving') {
           inputRef.current.carResetQueued = true;
         } else if (currentLevel?.gameplayMode === 'rpg') {
-          setRpgStats((prev) => ({ ...prev, activeCombatStyle: 'arrow' }));
-          inputRef.current.arrowQueued = true;
-        } else {
+          inputRef.current.arrowHeld = true;
+          if (!e.repeat) {
+            setRpgStats((prev) => ({ ...prev, activeCombatStyle: 'arrow' }));
+            inputRef.current.arrowQueued = true;
+          }
+        } else if (!e.repeat) {
           inputRef.current.magicQueued = true;
         }
       } else if (e.code === 'KeyC' && !e.repeat && currentLevel?.gameplayMode === 'driving') {
@@ -1968,8 +2000,11 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         }
       } else if (e.code === 'Digit2') {
         if (currentLevel?.gameplayMode === 'rpg') {
-          setRpgStats((prev) => ({ ...prev, activeCombatStyle: 'arrow' }));
-          inputRef.current.arrowQueued = true;
+          inputRef.current.arrowHeld = true;
+          if (!e.repeat) {
+            setRpgStats((prev) => ({ ...prev, activeCombatStyle: 'arrow' }));
+            inputRef.current.arrowQueued = true;
+          }
         } else {
           inputRef.current.emoteType = 'dance';
           inputRef.current.emoteTimer = 2.0;
@@ -2015,10 +2050,23 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
 
     const onKeyUp = (e: KeyboardEvent) => {
       inputRef.current.keys.delete(e.code);
+      if (
+        e.code === 'KeyF' ||
+        e.code === 'KeyJ' ||
+        e.code === 'ControlLeft' ||
+        e.code === 'ControlRight'
+      ) {
+        inputRef.current.attackHeld = false;
+      }
+      if (e.code === 'KeyR' || e.code === 'Digit2') {
+        inputRef.current.arrowHeld = false;
+      }
     };
 
     const onWindowBlur = () => {
       inputRef.current.keys.clear();
+      inputRef.current.attackHeld = false;
+      inputRef.current.arrowHeld = false;
       inputRef.current.interactPointerDown = false;
       inputRef.current.jumpPointerDown = false;
       inputRef.current.jumpPressQueuedCount = 0;
@@ -2475,6 +2523,12 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         if (vi.kind === 'custom' && vi.customAssetId) {
           const meta = activeAssets.find((a) => a.id === vi.customAssetId);
           preloadTasks.push(loadCustomAssetToCache(vi.customAssetId, meta?.category ?? 'scenery'));
+        }
+      }
+      for (const invItem of activeProject?.inventoryItems ?? []) {
+        if (invItem.customAssetId) {
+          const meta = activeAssets.find((a) => a.id === invItem.customAssetId);
+          preloadTasks.push(loadCustomAssetToCache(invItem.customAssetId, meta?.category ?? 'prop'));
         }
       }
       for (const texId of collectReferencedTextureIds(
@@ -3338,6 +3392,122 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       }
 
       activeRuntimeEntities = runtimeEntities;
+
+      // Collect tactile interactive props (chopping logs, levers, ropes, beds, earth mounds, garden patches, leaf piles)
+      type InteractivePropKind =
+        | 'choppingLog'
+        | 'pullLever'
+        | 'pullRope'
+        | 'bed'
+        | 'earthMound'
+        | 'gardenPatch'
+        | 'leafPile';
+      interface InteractivePropRuntime {
+        rt: RuntimeEntity;
+        kind: InteractivePropKind;
+        // choppingLog
+        split?: boolean;
+        splitAnimating?: boolean;
+        wholeLogGroup?: THREE.Group;
+        splitLeftGroup?: THREE.Group;
+        splitRightGroup?: THREE.Group;
+        leftVx?: number;
+        leftVy?: number;
+        leftVz?: number;
+        rightVx?: number;
+        rightVy?: number;
+        rightVz?: number;
+        // pullLever / pullRope
+        pulled?: boolean;
+        leverArmPivot?: THREE.Group;
+        indicatorMat?: THREE.MeshStandardMaterial;
+        ropePivot?: THREE.Group;
+        ropePullOffset?: number;
+        ropePullVel?: number;
+        ropeSwingPhase?: number;
+        // bed
+        sleepSurfaceY?: number;
+        // earthMound
+        dug?: boolean;
+        moundGroup?: THREE.Group;
+        dugPitGroup?: THREE.Group;
+        // gardenPatch
+        bloomed?: boolean;
+        soilMesh?: THREE.Mesh;
+        sproutsGroup?: THREE.Group;
+        bloomsGroup?: THREE.Group;
+        // leafPile
+        scattered?: boolean;
+        scatterAnimating?: boolean;
+        leafClusters?: Array<{
+          group: THREE.Group;
+          vx: number;
+          vy: number;
+          vz: number;
+          spinX: number;
+          spinZ: number;
+          settled: boolean;
+        }>;
+      }
+      const interactiveProps: InteractivePropRuntime[] = [];
+      for (const rt of runtimeEntities) {
+        let foundKind: InteractivePropKind | null = null;
+        let partsOwner: THREE.Object3D = rt.mesh;
+        const directKind = rt.mesh.userData?.propKind as InteractivePropKind | undefined;
+        if (directKind) {
+          foundKind = directKind;
+        } else {
+          rt.mesh.traverse((ch) => {
+            if (!foundKind && ch.userData?.propKind) {
+              foundKind = ch.userData.propKind as InteractivePropKind;
+              partsOwner = ch;
+            }
+          });
+        }
+        if (!foundKind) continue;
+        const ud = partsOwner.userData;
+        const entry: InteractivePropRuntime = { rt, kind: foundKind };
+        if (foundKind === 'choppingLog' && ud.choppingLogParts) {
+          entry.wholeLogGroup = ud.choppingLogParts.wholeLogGroup;
+          entry.splitLeftGroup = ud.choppingLogParts.splitLeftGroup;
+          entry.splitRightGroup = ud.choppingLogParts.splitRightGroup;
+          entry.split = false;
+        } else if (foundKind === 'pullLever' && ud.leverParts) {
+          entry.leverArmPivot = ud.leverParts.leverArmPivot;
+          entry.indicatorMat = ud.leverParts.indicatorMat;
+          entry.pulled = false;
+        } else if (foundKind === 'pullRope' && ud.ropeParts) {
+          entry.ropePivot = ud.ropeParts.ropePivot;
+          entry.ropePullOffset = 0;
+          entry.ropePullVel = 0;
+          entry.ropeSwingPhase = 0;
+          entry.pulled = false;
+        } else if (foundKind === 'bed') {
+          entry.sleepSurfaceY = typeof ud.sleepSurfaceY === 'number' ? ud.sleepSurfaceY : 0.7;
+        } else if (foundKind === 'earthMound' && ud.moundParts) {
+          entry.moundGroup = ud.moundParts.moundGroup;
+          entry.dugPitGroup = ud.moundParts.dugPitGroup;
+          entry.dug = false;
+        } else if (foundKind === 'gardenPatch' && ud.gardenParts) {
+          entry.soilMesh = ud.gardenParts.soilMesh;
+          entry.sproutsGroup = ud.gardenParts.sproutsGroup;
+          entry.bloomsGroup = ud.gardenParts.bloomsGroup;
+          entry.bloomed = false;
+        } else if (foundKind === 'leafPile' && Array.isArray(ud.leafClusters)) {
+          entry.scattered = false;
+          entry.leafClusters = (ud.leafClusters as THREE.Group[]).map((group) => ({
+            group,
+            vx: 0,
+            vy: 0,
+            vz: 0,
+            spinX: 0,
+            spinZ: 0,
+            settled: true,
+          }));
+        }
+        interactiveProps.push(entry);
+      }
+      const _fruitZeroMat = new THREE.Matrix4().makeScale(0, 0, 0);
 
       const platformerEntries = runtimeEntities
         .filter((r) => Boolean(r.sourceEntity?.platformerAddon))
@@ -4406,7 +4576,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         return out;
       };
 
-      const bolts: { mesh: THREE.Mesh; vx: number; vz: number; life: number; isArrow?: boolean }[] = [];
+      const bolts: { mesh: THREE.Mesh; vx: number; vz: number; life: number; isArrow?: boolean; damageMult?: number }[] = [];
       const evaporatingDamages: EvaporatingDamageNumber[] = [];
       const rpgVisualFx: RpgVisualFxItem[] = [];
       const companionAttackCooldowns = new Map<string, number>();
@@ -4480,9 +4650,27 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       const ATTACK_DURATION = 0.44;
       const CHOP_DURATION = 0.48;
       const attackHitEnemies = new Set<string>();
-      let activeAttackKind: 'sword' | 'axe' = 'sword';
+      type HeroAttackKind =
+        | 'sword'
+        | 'axe'
+        | 'shovel'
+        | 'rake'
+        | 'hoe'
+        | 'broom'
+        | 'wateringCan'
+        | 'punch'
+        | 'kick';
+      let activeAttackKind: HeroAttackKind = 'sword';
       let activeAttackDuration = ATTACK_DURATION;
       let chopDidStrike = false;
+      let unarmedComboNext: 'punch' | 'kick' = 'punch';
+      let pullAnimTimer = 0;
+      let hugAnimTimer = 0;
+      let bowDrawCharge = 0;
+      let isBowDrawing = false;
+      let bowDrawWasHeld = false;
+      let bowArrowKeyWasHeld = false;
+      let bowFireCooldown = 0;
       const _flashColor = new THREE.Color();
 
       const runInit = roguelikeRunRef.current;
@@ -5141,6 +5329,25 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         resolvedCamModeRef.current = behindMode;
         setLiveCamMode(behindMode);
       };
+      let isSleeping = false;
+      let sleepBedX = 0;
+      let sleepBedY = 0;
+      let sleepBedZ = 0;
+      let sleepBedYaw = 0;
+      let sleepBedLabel = 'Bed';
+      let sleepHealAccum = 0;
+      const wakeUpFromSleep = () => {
+        if (!isSleeping) return;
+        isSleeping = false;
+        sleepHealAccum = 0;
+        const sideX = sleepBedX + Math.cos(sleepBedYaw) * 1.05;
+        const sideZ = sleepBedZ - Math.sin(sleepBedYaw) * 1.05;
+        heroX = sideX;
+        heroZ = sideZ;
+        heroY = Math.max(sampleLevelHeight(activeLevel, heroX, heroZ), sleepBedY - 0.55);
+        heroVelY = 0;
+        showToast('Refreshed and ready to explore!');
+      };
       let preRockCamMode: CameraMode | null = null;
       let preRockCamYaw: number | null = null;
       const enterRockAimPov = () => {
@@ -5274,6 +5481,9 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           updateSkyClouds(scene, gameElapsed, activeLevel.wind);
           hitInvuln = Math.max(0, hitInvuln - dt);
           attackAnimTimer = Math.max(0, attackAnimTimer - simDt);
+          pullAnimTimer = Math.max(0, pullAnimTimer - simDt);
+          hugAnimTimer = Math.max(0, hugAnimTimer - simDt);
+          bowFireCooldown = Math.max(0, bowFireCooldown - simDt);
           heroRecoilTimer = Math.max(0, heroRecoilTimer - dt);
           shakeTimer = Math.max(0, shakeTimer - dt);
           swimReenterCooldown = Math.max(0, swimReenterCooldown - dt);
@@ -6242,6 +6452,11 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           const isFirstPersonControl = camModeNow === 'firstPerson';
           const effectiveMoveMag = isFirstPersonControl ? Math.abs(moveZ) : mag;
 
+          if (isSleeping) {
+            if (inp.jumpQueued || inp.attackQueued || effectiveMoveMag > 0.22) {
+              wakeUpFromSleep();
+            }
+          }
           if (isSitting) {
             if (inp.jumpQueued || inp.attackQueued || effectiveMoveMag > 0.22) {
               standUpFromSit();
@@ -6261,9 +6476,11 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             !isGliding &&
             !isSwimming &&
             !isSitting &&
+            !isSleeping &&
             !isClimbing &&
             heroKnockdownPhase === 'none' &&
             attackAnimTimer <= 0 &&
+            !isBowDrawing &&
             hasUsableShield;
           if (
             canRaiseShieldNow &&
@@ -6321,7 +6538,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             dist: number;
             tree?: (typeof islandHandles.choppableTrees)[number];
           } | null = null;
-          if (!isSitting && !isSwimming && canWalk && !worldInteract?.carriedRock) {
+          if (!isSitting && !isSleeping && !isSwimming && canWalk && !worldInteract?.carriedRock) {
             for (const rt of runtimeEntities) {
               if (!rt.alive) continue;
               if (!getEntityAttrs(rt).includes('climbVertical')) continue;
@@ -6493,7 +6710,29 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
 
           const waterSurfaceY = IslandTerrain.waterLevel;
           let waterDepth = env === 'openWorld' ? waterSurfaceY - floorY : 0;
-          if (isSitting) {
+          if (isSleeping) {
+            heroX = sleepBedX;
+            heroY = sleepBedY;
+            heroZ = sleepBedZ;
+            heroYaw = sleepBedYaw;
+            heroVelY = 0;
+            airborneTimer = 0;
+            jumpsUsed = 0;
+            isSwimming = false;
+            isClimbingStairs = false;
+            floorY = sampleGroundOrFrozenIceY(heroX, heroZ);
+            energy = Math.min(100, energy + dt * 24);
+            stamina = Math.min(maxStamina, stamina + dt * 42 * staminaRegenMult);
+            if (health < maxHealth) {
+              sleepHealAccum += dt;
+              if (sleepHealAccum >= 1.6) {
+                sleepHealAccum = 0;
+                health = Math.min(maxHealth, health + 1);
+                AudioEngine.playSound('chime');
+                spawnCombatSparks(heroX, heroY + 0.5, heroZ, '#A5B4FC', 6, 3.2);
+              }
+            }
+          } else if (isSitting) {
             heroX = sitTargetX;
             heroY = sitTargetY;
             heroZ = sitTargetZ;
@@ -7391,7 +7630,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             clearanceBelow > 0.35 &&
             (secondJumpHoldTime >= 0.08 || (heroVelY < -2.2 && secondJumpHoldTime >= 0.02));
 
-          if (!isSitting && !isClimbing && !isSwimming && canWalk && hasParachuteBlanket && jumpHeld) {
+          if (!isSitting && !isSleeping && !isClimbing && !isSwimming && canWalk && hasParachuteBlanket && jumpHeld) {
             if (!isGliding && readyToOpenOnHold) {
               isGliding = true;
               if (heroVelY < 0) {
@@ -7428,12 +7667,13 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           }
           } // end !isSitting && !isClimbing
 
-          if (isSitting || isClimbing || isSwimming || isDriving) {
+          if (isSitting || isSleeping || isClimbing || isSwimming || isDriving) {
             isGliding = false;
           }
 
           const moving =
             !isSitting &&
+            !isSleeping &&
             !isClimbing &&
             !isGliding &&
             (camModeNow === 'firstPerson' || camModeNow === 'front'
@@ -7456,7 +7696,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             walkPhase += dt * (isRunning ? 8.8 : 5.4) * locoVelocityRatio;
           }
 
-          if (!isSitting && !isClimbing) {
+          if (!isSitting && !isSleeping && !isClimbing) {
           if (isSwimming) {
             const waveBob = Math.sin(bobPhase) * 0.032;
             const targetFloatY = Math.max(
@@ -7564,7 +7804,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             }
           }
 
-          if (isSitting || isClimbing || isSwimming || isDriving) {
+          if (isSitting || isSleeping || isClimbing || isSwimming || isDriving) {
             isGliding = false;
             airJumpPresses = 0;
             secondJumpHoldTime = 0;
@@ -7685,6 +7925,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           const ikGroundedNow =
             !isSwimming &&
             !isSitting &&
+            !isSleeping &&
             !isClimbing &&
             !isGliding &&
             heroKnockdownPhase === 'none' &&
@@ -7725,7 +7966,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           swimTiltX = THREE.MathUtils.damp(swimTiltX, targetTiltX, isSwimming ? 7.5 : 16, dt);
 
           // Update stylized hero sword/axe slash arc ribbon during the active inward swing window
-          if (attackAnimTimer > 0) {
+          if (attackAnimTimer > 0 && (activeAttackKind === 'sword' || activeAttackKind === 'axe')) {
             const p = 1 - attackAnimTimer / activeAttackDuration;
             if (p >= 0.26 && p <= 0.72) {
               const sp = (p - 0.26) / 0.46;
@@ -7752,17 +7993,44 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               bodyDef: bodyDefNow,
               accDef: accDefNow,
               isSwimming,
-              isAttacking: attackAnimTimer > 0,
+              isAttacking: attackAnimTimer > 0 || isBowDrawing,
               isFishingActive: fishingState.phase !== 'idle',
               isGliding,
               isBlocking: isShieldBlockingNow,
+              customAssets: activeAssets,
+              visualStyle: activeLevel.visualStyle ?? 'painterlyPBR',
             });
+            setHeroBowDrawVisual(
+              activeHeroEquipment,
+              bowDrawCharge,
+              isBowDrawing || bowDrawCharge > 0.02 || heldDefNow?.toolKind === 'bow'
+            );
           }
+
+          const resolveAttackClipSlot = (kind: HeroAttackKind): CustomClipSlot => {
+            if (kind === 'axe') {
+              const hasChopPreset = resolveMotionPresetForRuntime({
+                slot: 'chopWood',
+                actorCategory: 'hero',
+                project: activeProject,
+              });
+              return hasChopPreset ? 'chopWood' : 'swing';
+            }
+            if (kind === 'shovel') return 'dig';
+            if (kind === 'rake') return 'rake';
+            if (kind === 'hoe') return 'hoe';
+            if (kind === 'broom') return 'sweep';
+            if (kind === 'wateringCan') return 'waterGarden';
+            if (kind === 'punch') return 'punch';
+            if (kind === 'kick') return 'kick';
+            return 'attack';
+          };
 
           if (heroCustom) {
             const isTrulyAirborne =
               !isSwimming &&
               !isSitting &&
+              !isSleeping &&
               !isClimbing &&
               (jumpsUsed > 0 || (airborneTimer > 0.1 && heroY > floorY + 0.45));
             const heroLogicResolved = heroLogicAnimTimer > 0 && heroLogicAnimName
@@ -7780,13 +8048,20 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 })
               : null;
             const heroRightBusy =
-              Boolean(heldDefNow) ||
+              Boolean(heldDefNow && heldDefNow.toolKind !== 'bow') ||
               attackAnimTimer > 0 ||
+              isBowDrawing ||
+              pullAnimTimer > 0 ||
+              hugAnimTimer > 0 ||
               fishingState.phase !== 'idle' ||
               Boolean(worldInteract?.carriedRock) ||
               Boolean(heroLogicResolved && RIGHT_HAND_HELD_SLOTS.has(heroLogicResolved.slot));
             const heroLeftBusy =
               Boolean(activeOffhandDefNow) ||
+              heldDefNow?.toolKind === 'bow' ||
+              isBowDrawing ||
+              pullAnimTimer > 0 ||
+              hugAnimTimer > 0 ||
               isShieldBlockingNow ||
               worldInteract?.carriedRock?.kind === 'boulder' ||
               Boolean(worldInteract?.isPushingStone) ||
@@ -7846,10 +8121,14 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   : 'knockdown'
                 : 'sit';
               heroCustom.setAction(kdSlot, 0.1);
-            } else if (isSitting) heroCustom.setAction('sit', 0.12);
+            } else if (isSleeping) heroCustom.setAction('sleep', 0.14);
+            else if (isSitting) heroCustom.setAction('sit', 0.12);
             else if (isClimbing) heroCustom.setAction('climbVertical', 0.12);
+            else if (pullAnimTimer > 0) heroCustom.setAction('pull', 0.08);
+            else if (hugAnimTimer > 0) heroCustom.setAction('hug', 0.1);
+            else if (isBowDrawing) heroCustom.setAction('bowPull', 0.08);
             else if (attackAnimTimer > 0)
-              heroCustom.setAction(activeAttackKind === 'axe' ? 'swing' : 'attack', 0.08);
+              heroCustom.setAction(resolveAttackClipSlot(activeAttackKind), 0.08);
             else if (isShieldBlockingNow) heroCustom.setAction('block', 0.08);
             else if (heroRecoilTimer > 0) {
               const hurtPreset = resolveMotionPresetForRuntime({
@@ -7894,6 +8173,8 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   ? -0.58
                   : -0.25;
               heroCustom.group.children[0].rotation.x = kdTilt;
+            } else if (isSleeping && !heroCustom.clips.sleep && heroCustom.group.children[0]) {
+              heroCustom.group.children[0].rotation.x = -Math.PI * 0.46;
             } else if (!heroCustom.clips.swim && heroCustom.group.children[0]) {
               heroCustom.group.children[0].rotation.x = swimTiltX * 0.72;
             } else if (heroCustom.group.children[0]) {
@@ -8009,6 +8290,18 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 targetArmLZ = THREE.MathUtils.lerp(0.4, 0, ease);
                 targetArmRZ = THREE.MathUtils.lerp(-0.4, 0, ease);
               }
+            } else if (isSleeping) {
+              targetBodyY = -0.58;
+              targetBodyPitch = -Math.PI * 0.48;
+              targetLegLX = 0.06;
+              targetLegRX = -0.04;
+              targetArmLX = 0.08;
+              targetArmRX = 0.08;
+              targetArmLZ = 0.18;
+              targetArmRZ = -0.18;
+              targetForearmLX = -0.15;
+              targetForearmRX = -0.15;
+              targetHeadX = 0.12;
             } else if (isSitting) {
               targetBodyY = -0.43;
               targetLegLX = -1.26;
@@ -8134,15 +8427,55 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   targetBodyYaw = -0.38 * whip;
                   targetHeadX = -0.18 * whip;
                 }
+              } else if (pullAnimTimer > 0) {
+                // Two-handed lever/rope pull: reach forward -> lean back and yank -> recover
+                const p = 1 - pullAnimTimer / 0.75;
+                const yank = p < 0.35 ? p / 0.35 : p < 0.75 ? 1 - ((p - 0.35) / 0.4) * 0.15 : (1 - p) / 0.25;
+                const leanBack = p < 0.35 ? 0 : Math.sin(Math.min(1, (p - 0.35) / 0.5) * Math.PI);
+                targetArmLX = -1.42 * yank + leanBack * 0.48;
+                targetArmRX = -1.42 * yank + leanBack * 0.48;
+                targetForearmLX = -0.25 - leanBack * 0.85;
+                targetForearmRX = -0.25 - leanBack * 0.85;
+                targetArmLZ = 0.12;
+                targetArmRZ = -0.12;
+                targetBodyPitch = -0.22 * leanBack;
+              } else if (hugAnimTimer > 0) {
+                // Warm two-handed embrace with gentle squeeze sway
+                const p = 1 - hugAnimTimer / 1.2;
+                const envW = p < 0.18 ? p / 0.18 : p > 0.8 ? (1 - p) / 0.2 : 1;
+                const sway = Math.sin(gameElapsed * 6.5) * 0.08 * envW;
+                targetArmLX = -1.18 * envW;
+                targetArmRX = -1.18 * envW;
+                targetArmLY = 0.42 * envW;
+                targetArmRY = -0.42 * envW;
+                targetArmLZ = -0.26 * envW;
+                targetArmRZ = 0.26 * envW;
+                targetForearmLX = -0.78 * envW;
+                targetForearmRX = -0.78 * envW;
+                targetBodyRoll = sway;
+                targetHeadX = 0.12 * envW;
+              } else if (isBowDrawing) {
+                // Aiming & drawing bowstring: left arm extended holding bow, right arm pulling string toward cheek
+                const draw = THREE.MathUtils.clamp(bowDrawCharge, 0, 1);
+                targetBodyYaw = -0.52;
+                targetHeadX = -0.05;
+                targetArmLX = -1.52;
+                targetArmLY = 0.45;
+                targetArmLZ = 0.08;
+                targetForearmLX = -0.08;
+                targetArmRX = -1.28 - draw * 0.24;
+                targetArmRY = -0.32 - draw * 0.18;
+                targetArmRZ = -0.35 - draw * 0.25;
+                targetForearmRX = -0.78 - draw * 0.72;
               } else if (attackAnimTimer > 0 && activeAttackKind === 'axe') {
                 // Forehand woodchopping swing: wind back outward to the right with elbow bent back -> swing inward -> recover
                 const p = 1 - attackAnimTimer / activeAttackDuration;
                 if (p < 0.30) {
                   const t = Math.sin((p / 0.30) * Math.PI * 0.5);
-                  targetArmRX = 0.30 * t;
+                  targetArmRX = THREE.MathUtils.lerp(-0.42, 0.30, t);
                   targetArmRY = -0.78 * t;
                   targetArmRZ = -1.28 * t;
-                  targetForearmRX = THREE.MathUtils.lerp(-0.18, 0.98, t);
+                  targetForearmRX = THREE.MathUtils.lerp(-0.34, 0.98, t);
                   targetForearmRZ = -0.44 * t;
                   targetArmLX = -0.48 * t;
                   targetArmLZ = 0.36 * t;
@@ -8166,16 +8499,77 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 } else {
                   const t = (p - 0.68) / 0.32;
                   const ease = t * t * (3 - 2 * t);
-                  targetArmRX = THREE.MathUtils.lerp(-0.98, stride * 0.68, ease);
+                  targetArmRX = THREE.MathUtils.lerp(-0.98, -0.42 + stride * 0.24, ease);
                   targetArmRY = THREE.MathUtils.lerp(1.18, 0, ease);
-                  targetArmRZ = THREE.MathUtils.lerp(-0.60, 0, ease);
-                  targetForearmRX = THREE.MathUtils.lerp(-0.62, -0.18, ease);
+                  targetArmRZ = THREE.MathUtils.lerp(-0.60, -0.06, ease);
+                  targetForearmRX = THREE.MathUtils.lerp(-0.62, -0.34, ease);
                   targetForearmRZ = THREE.MathUtils.lerp(0.34, 0, ease);
                   targetArmLX = THREE.MathUtils.lerp(0.32, -stride * 0.68, ease);
                   targetArmLZ = THREE.MathUtils.lerp(0.18, 0, ease);
                   targetBodyYaw = THREE.MathUtils.lerp(0.58, 0, ease);
                   targetBodyRoll = THREE.MathUtils.lerp(-0.14, 0, ease);
                 }
+              } else if (attackAnimTimer > 0 && activeAttackKind === 'shovel') {
+                // Shovel dig: plunge down -> scoop earth up and toss aside
+                const p = 1 - attackAnimTimer / activeAttackDuration;
+                const plunge = p < 0.42 ? Math.sin((p / 0.42) * Math.PI * 0.5) : 1 - (p - 0.42) / 0.58;
+                const toss = p >= 0.42 ? Math.sin(((p - 0.42) / 0.58) * Math.PI) : 0;
+                targetBodyPitch = 0.28 * plunge - 0.1 * toss;
+                targetBodyYaw = 0.25 * plunge - 0.42 * toss;
+                targetArmRX = -0.65 - 0.45 * plunge - 0.55 * toss;
+                targetArmLX = -0.58 - 0.38 * plunge - 0.42 * toss;
+                targetForearmRX = -0.32 - 0.4 * toss;
+                targetForearmLX = -0.35 - 0.35 * toss;
+              } else if (attackAnimTimer > 0 && (activeAttackKind === 'rake' || activeAttackKind === 'hoe')) {
+                // Rake / Hoe: reach out -> draw back along soil
+                const p = 1 - attackAnimTimer / activeAttackDuration;
+                const wave = Math.sin(p * Math.PI);
+                targetBodyPitch = 0.22 * wave;
+                targetArmRX = -1.25 * wave + (p > 0.5 ? 0.35 : -0.2);
+                targetArmLX = -1.05 * wave;
+                targetForearmRX = -0.45 * (1 - wave * 0.5);
+                targetForearmLX = -0.45 * (1 - wave * 0.5);
+              } else if (attackAnimTimer > 0 && activeAttackKind === 'broom') {
+                // Broom sweep: rhythmic side-to-side sweeping arc
+                const p = 1 - attackAnimTimer / activeAttackDuration;
+                const sweep = Math.sin(p * Math.PI * 2);
+                targetBodyPitch = 0.14;
+                targetBodyYaw = sweep * 0.45;
+                targetArmRX = -0.78;
+                targetArmRY = sweep * 0.55;
+                targetArmLX = -0.72;
+                targetArmLY = sweep * 0.45;
+                targetForearmRX = -0.42;
+                targetForearmLX = -0.42;
+              } else if (attackAnimTimer > 0 && activeAttackKind === 'wateringCan') {
+                // Watering can: lean forward & tip spout down to pour
+                const p = 1 - attackAnimTimer / activeAttackDuration;
+                const pour = Math.sin(p * Math.PI);
+                targetBodyPitch = 0.18 * pour;
+                targetArmRX = -1.05 * pour - 0.35 * (1 - pour);
+                targetForearmRX = -0.25 + 0.38 * pour;
+                targetArmLX = -0.28 * pour;
+              } else if (attackAnimTimer > 0 && activeAttackKind === 'punch') {
+                // Crisp unarmed straight punch with left guard
+                const p = 1 - attackAnimTimer / activeAttackDuration;
+                const ext = p < 0.35 ? p / 0.35 : p < 0.62 ? 1 : (1 - p) / 0.38;
+                targetBodyYaw = 0.52 * ext;
+                targetArmRX = -1.52 * ext;
+                targetForearmRX = THREE.MathUtils.lerp(-0.95, -0.06, ext);
+                targetArmLX = -0.82 * ext;
+                targetForearmLX = -1.05 * ext;
+              } else if (attackAnimTimer > 0 && activeAttackKind === 'kick') {
+                // Unarmed front/roundhouse kick
+                const p = 1 - attackAnimTimer / activeAttackDuration;
+                const ext = p < 0.32 ? p / 0.32 : p < 0.65 ? 1 : (1 - p) / 0.35;
+                targetBodyPitch = -0.22 * ext;
+                targetBodyYaw = -0.32 * ext;
+                targetLegRX = -1.48 * ext;
+                targetLegLX = 0.12 * ext;
+                targetArmLX = -0.88 * ext;
+                targetArmRX = -0.88 * ext;
+                targetForearmLX = -0.95 * ext;
+                targetForearmRX = -0.95 * ext;
               } else if (attackAnimTimer > 0) {
                 // Forehand sword slash: wind back outward to the right with elbow bent back -> swing inward -> recover
                 const p = 1 - attackAnimTimer / activeAttackDuration;
@@ -8281,6 +8675,33 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 heroRig.group.position.y += Math.abs(Math.sin(gameElapsed * 8)) * 0.25;
                 targetArmLZ = 1.2 - Math.sin(gameElapsed * 8) * 0.5;
                 targetArmRZ = -1.2 + Math.sin(gameElapsed * 8) * 0.5;
+              } else if (heldTool === 'bow') {
+                // Relaxed bow carry at left side ready to raise and draw smoothly
+                targetArmLX = -0.46 - stride * 0.22;
+                targetForearmLX = -0.42;
+                targetArmLZ = 0.08;
+                targetArmRX = stride * 0.55;
+                targetForearmRX = -0.22;
+              } else if (heldTool === 'axe') {
+                // Natural woodsman axe carry ready to blend seamlessly into chop
+                targetArmRX = -0.42 + stride * 0.24;
+                targetForearmRX = -0.34;
+                targetArmRZ = -0.06;
+              } else if (
+                heldTool === 'shovel' ||
+                heldTool === 'rake' ||
+                heldTool === 'hoe' ||
+                heldTool === 'broom'
+              ) {
+                // Long-handle chore tool relaxed carry
+                targetArmRX = -0.52 + stride * 0.22;
+                targetForearmRX = -0.36;
+                targetArmRZ = -0.08;
+              } else if (heldTool === 'wateringCan') {
+                // Watering can held comfortably by handle
+                targetArmRX = -0.26 + stride * 0.2;
+                targetForearmRX = -0.24;
+                targetArmRZ = -0.12;
               } else if (heldTool === 'fishingPole') {
                 targetArmRX = -0.58 + stride * 0.25;
               } else if (heldTool === 'torch') {
@@ -8308,7 +8729,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               14
             );
             const desiredBodyPitch =
-              (heroKnockdownPhase !== 'none'
+              (heroKnockdownPhase !== 'none' || isSleeping || targetBodyPitch !== 0
                 ? targetBodyPitch
                 : isSitting
                 ? -0.05
@@ -8325,7 +8746,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               10
             );
             heroRig.head.rotation.x = dampJoint(heroRig.head.rotation.x, targetHeadX, 10);
-            const armLambda = attackAnimTimer > 0 ? 30 : isShieldBlockingNow ? 22 : 13;
+            const armLambda = attackAnimTimer > 0 ? 30 : isBowDrawing || isShieldBlockingNow ? 22 : 13;
             heroRig.armL.rotation.x = dampJoint(heroRig.armL.rotation.x, targetArmLX, armLambda);
             heroRig.armL.rotation.y = dampJoint(heroRig.armL.rotation.y, targetArmLY, armLambda);
             heroRig.armL.rotation.z = dampJoint(heroRig.armL.rotation.z, targetArmLZ, armLambda);
@@ -8364,6 +8785,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             const isHeroAirborne =
               !isSwimming &&
               !isSitting &&
+              !isSleeping &&
               !isClimbing &&
               (jumpsUsed > 0 || (airborneTimer > 0.1 && heroY > floorY + 0.45));
             const heroLogicTarget =
@@ -8380,14 +8802,20 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               ? 'getUp'
               : heroKnockdownPhase !== 'none'
               ? 'knockdown'
+              : isSleeping
+              ? 'sleep'
               : isSitting
               ? 'sit'
               : isClimbing
               ? 'climbVertical'
+              : pullAnimTimer > 0
+              ? 'pull'
+              : hugAnimTimer > 0
+              ? 'hug'
+              : isBowDrawing
+              ? 'bowPull'
               : attackAnimTimer > 0
-              ? activeAttackKind === 'axe'
-                ? 'swing'
-                : 'attack'
+              ? resolveAttackClipSlot(activeAttackKind)
               : isShieldBlockingNow
               ? 'block'
               : heroRecoilTimer > 0
@@ -8427,7 +8855,25 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               heroCustomMotionBlend = THREE.MathUtils.damp(heroCustomMotionBlend, 1, 18, dt);
               const dur = Math.max(0.1, activeHeroPreset.duration);
               let tNorm = 0;
-              if (attackAnimTimer > 0 && (desiredHeroSlot === 'attack' || desiredHeroSlot === 'swing')) {
+              if (isBowDrawing && desiredHeroSlot === 'bowPull') {
+                tNorm = THREE.MathUtils.clamp(bowDrawCharge * 0.85, 0, 1);
+              } else if (pullAnimTimer > 0 && desiredHeroSlot === 'pull') {
+                tNorm = THREE.MathUtils.clamp(1 - pullAnimTimer / 0.75, 0, 1);
+              } else if (hugAnimTimer > 0 && desiredHeroSlot === 'hug') {
+                tNorm = THREE.MathUtils.clamp(1 - hugAnimTimer / 1.2, 0, 1);
+              } else if (
+                attackAnimTimer > 0 &&
+                (desiredHeroSlot === 'attack' ||
+                  desiredHeroSlot === 'swing' ||
+                  desiredHeroSlot === 'chopWood' ||
+                  desiredHeroSlot === 'dig' ||
+                  desiredHeroSlot === 'rake' ||
+                  desiredHeroSlot === 'hoe' ||
+                  desiredHeroSlot === 'sweep' ||
+                  desiredHeroSlot === 'waterGarden' ||
+                  desiredHeroSlot === 'punch' ||
+                  desiredHeroSlot === 'kick')
+              ) {
                 tNorm = THREE.MathUtils.clamp(1 - attackAnimTimer / Math.max(0.05, activeAttackDuration), 0, 1);
               } else if (heroLogicTarget && heroLogicAnimTimer > 0) {
                 tNorm = THREE.MathUtils.clamp(
@@ -8452,6 +8898,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 desiredHeroSlot !== 'swim' &&
                 desiredHeroSlot !== 'jump' &&
                 desiredHeroSlot !== 'sit' &&
+                desiredHeroSlot !== 'sleep' &&
                 desiredHeroSlot !== 'knockdown' &&
                 desiredHeroSlot !== 'getUp' &&
                 desiredHeroSlot !== 'climbVertical';
@@ -8459,6 +8906,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 moving &&
                 !isHeroAirborne &&
                 !isSitting &&
+                !isSleeping &&
                 isNonLocomotionSlot &&
                 !presetHasLegTracks(activeHeroPreset);
               applyMotionPresetToHeroRigRuntime(
@@ -8625,6 +9073,261 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             }
           };
 
+          // Helper to loose a feathered arrow projectile (shared by held Hunting Bow and RPG quick-arrow)
+          const spawnHeroArrow = (power01: number) => {
+            const p = THREE.MathUtils.clamp(power01, 0.2, 1);
+            let aimYaw = heroYaw;
+            let bestTarget: RuntimeEntity | null = null;
+            let bestDist = 14.5 + p * 6;
+            for (const rt of runtimeEntities) {
+              if (!rt.alive || rt.kind !== 'baddie' || rt.aiState === 'dying') continue;
+              const d = Math.hypot(rt.x - heroX, rt.z - heroZ);
+              if (d < bestDist) {
+                bestDist = d;
+                bestTarget = rt;
+              }
+            }
+            if (bestTarget) {
+              const targetYaw = Math.atan2(bestTarget.x - heroX, bestTarget.z - heroZ);
+              let diff = targetYaw - heroYaw;
+              while (diff > Math.PI) diff -= Math.PI * 2;
+              while (diff < -Math.PI) diff += Math.PI * 2;
+              if (Math.abs(diff) < 0.9 || activeLevel.gameplayMode === 'rpg') {
+                aimYaw = targetYaw;
+                heroYaw = aimYaw;
+              }
+            }
+            AudioEngine.playSound('whoosh');
+            const arrowMesh = buildRpgArrowProjectileMesh(aimYaw);
+            arrowMesh.position.set(
+              heroX + Math.sin(aimYaw) * 0.68,
+              heroY + 1.12,
+              heroZ + Math.cos(aimYaw) * 0.68
+            );
+            scene.add(arrowMesh);
+            const arrowSpeed = 20 + p * 14;
+            bolts.push({
+              mesh: arrowMesh,
+              vx: Math.sin(aimYaw) * arrowSpeed,
+              vz: Math.cos(aimYaw) * arrowSpeed,
+              life: 1.2 + p * 0.65,
+              isArrow: true,
+              damageMult: 0.9 + p * 0.75,
+            });
+            spawnCombatSparks(
+              arrowMesh.position.x,
+              arrowMesh.position.y,
+              arrowMesh.position.z,
+              p >= 0.8 ? '#FACC15' : '#34D399',
+              p >= 0.8 ? 10 : 6,
+              4.6
+            );
+            if (heldDefNow?.toolKind === 'bow') {
+              wearHeldDurability(1);
+            }
+          };
+
+          // Helper to trigger physical reactions on interactive world props
+          const triggerInteractivePropReaction = (prop: InteractivePropRuntime): boolean => {
+            const pRt = prop.rt;
+            const propY = sampleLevelHeight(activeLevel, pRt.x, pRt.z) + (pRt.elevationY ?? 0);
+            if (prop.kind === 'choppingLog' && !prop.split) {
+              prop.split = true;
+              prop.splitAnimating = true;
+              if (prop.wholeLogGroup) prop.wholeLogGroup.visible = false;
+              if (prop.splitLeftGroup) {
+                prop.splitLeftGroup.visible = true;
+                prop.splitLeftGroup.position.set(-0.04, 0.84, 0);
+                prop.splitLeftGroup.rotation.set(0, 0, 0);
+              }
+              if (prop.splitRightGroup) {
+                prop.splitRightGroup.visible = true;
+                prop.splitRightGroup.position.set(0.04, 0.84, 0);
+                prop.splitRightGroup.rotation.set(0, 0, 0);
+              }
+              prop.leftVx = -2.2 - Math.random() * 0.6;
+              prop.leftVy = 3.2 + Math.random() * 0.6;
+              prop.leftVz = (Math.random() - 0.5) * 0.9;
+              prop.rightVx = 2.2 + Math.random() * 0.6;
+              prop.rightVy = 3.2 + Math.random() * 0.6;
+              prop.rightVz = (Math.random() - 0.5) * 0.9;
+              AudioEngine.playSound('chop');
+              hitStopTimer = 0.036;
+              shakeTimer = Math.max(shakeTimer, 0.12);
+              worldInteract?.spawnDebrisBurst(pRt.x, propY + 0.85, pRt.z, 'wood', 11, 5.2);
+              spawnCombatSparks(pRt.x, propY + 0.85, pRt.z, '#E8CFA8', 9, 5.0);
+              spawnDroppedItem(
+                pRt.pickupItemId || 'wood_log',
+                2,
+                pRt.x,
+                propY + 0.9,
+                pRt.z,
+                (Math.random() - 0.5) * 2.2,
+                3.8,
+                (Math.random() - 0.5) * 2.2
+              );
+              showToast(`Split ${pRt.name} cleanly into Firewood!`);
+              return true;
+            }
+            if (prop.kind === 'earthMound' && !prop.dug) {
+              prop.dug = true;
+              if (prop.moundGroup) prop.moundGroup.visible = false;
+              if (prop.dugPitGroup) prop.dugPitGroup.visible = true;
+              AudioEngine.playSound('chop');
+              worldInteract?.spawnDebrisBurst(pRt.x, propY + 0.35, pRt.z, 'dust', 12, 5.0);
+              spawnCombatSparks(pRt.x, propY + 0.35, pRt.z, '#B45309', 9, 4.8);
+              const roll = Math.random();
+              if (pRt.pickupItemId) {
+                spawnDroppedItem(pRt.pickupItemId, Math.max(1, pRt.pickupQty || 1), pRt.x, propY + 0.45, pRt.z, 0, 4.2, 0);
+                showToast(`Dug up buried treasure from ${pRt.name}!`);
+              } else if (roll < 0.55) {
+                const bonus = 5 + Math.floor(Math.random() * 7);
+                coins += bonus;
+                AudioEngine.playSound(activeLevel.audio.coin);
+                spawnCombatSparks(pRt.x, propY + 0.55, pRt.z, '#FACC15', 10, 5.2);
+                showToast(`Unearthed +${bonus} Gold from ${pRt.name}!`);
+              } else {
+                const buriedId = roll < 0.82 ? 'smooth_stone' : 'forest_herbs';
+                spawnDroppedItem(buriedId, 1, pRt.x, propY + 0.45, pRt.z, (Math.random() - 0.5) * 1.8, 4.0, (Math.random() - 0.5) * 1.8);
+                showToast(`Dug up a hidden item from ${pRt.name}!`);
+              }
+              return true;
+            }
+            if (prop.kind === 'gardenPatch' && !prop.bloomed) {
+              prop.bloomed = true;
+              if (prop.sproutsGroup) prop.sproutsGroup.visible = false;
+              if (prop.bloomsGroup) prop.bloomsGroup.visible = true;
+              if (prop.soilMesh) {
+                const sm = prop.soilMesh.material as THREE.MeshStandardMaterial;
+                if (sm?.color) sm.color.set('#3E2614');
+              }
+              AudioEngine.playSound('sparkle');
+              AudioEngine.playSound('chime');
+              spawnCombatSparks(pRt.x, propY + 0.55, pRt.z, '#38BDF8', 10, 4.2);
+              spawnCombatSparks(pRt.x, propY + 0.65, pRt.z, '#F472B6', 10, 4.8);
+              spawnDroppedItem('wild_berries', 2, pRt.x - 0.25, propY + 0.6, pRt.z, -1.2, 3.8, 0.8);
+              spawnDroppedItem('forest_herbs', 1, pRt.x + 0.25, propY + 0.6, pRt.z, 1.2, 3.8, -0.8);
+              showToast(`Tended ${pRt.name} — lush flowers & fresh harvest bloomed!`);
+              return true;
+            }
+            if (prop.kind === 'leafPile' && !prop.scattered) {
+              prop.scattered = true;
+              prop.scatterAnimating = true;
+              const awayX = pRt.x - heroX;
+              const awayZ = pRt.z - heroZ;
+              const awayLen = Math.max(0.05, Math.hypot(awayX, awayZ));
+              const dirX = awayX / awayLen;
+              const dirZ = awayZ / awayLen;
+              if (prop.leafClusters) {
+                for (let li = 0; li < prop.leafClusters.length; li++) {
+                  const lc = prop.leafClusters[li];
+                  const ang = (li / prop.leafClusters.length) * Math.PI * 2 + (Math.random() - 0.5) * 0.5;
+                  const spd = 2.4 + Math.random() * 2.2;
+                  lc.vx = Math.cos(ang) * spd * 0.65 + dirX * spd * 0.7;
+                  lc.vy = 2.2 + Math.random() * 2.4;
+                  lc.vz = Math.sin(ang) * spd * 0.65 + dirZ * spd * 0.7;
+                  lc.spinX = (Math.random() - 0.5) * 9;
+                  lc.spinZ = (Math.random() - 0.5) * 9;
+                  lc.settled = false;
+                }
+              }
+              AudioEngine.playSound('whoosh');
+              worldInteract?.spawnDebrisBurst(pRt.x, propY + 0.3, pRt.z, 'leaf', 14, 5.2);
+              if (Math.random() < 0.6) {
+                const bonus = 2 + Math.floor(Math.random() * 4);
+                coins += bonus;
+                AudioEngine.playSound(activeLevel.audio.coin);
+                showToast(`Swept ${pRt.name} clean! Found +${bonus} Gold hidden underneath!`);
+              } else {
+                spawnDroppedItem('forest_herbs', 1, pRt.x, propY + 0.35, pRt.z, dirX * 1.4, 3.4, dirZ * 1.4);
+                showToast(`Swept ${pRt.name} clean!`);
+              }
+              return true;
+            }
+            return false;
+          };
+
+          // Hold-to-draw Bow & Release-to-fire (equipped Hunting Bow OR RPG quick-arrow hold)
+          const holdingBowEquipped =
+            !isDriving &&
+            !isSitting &&
+            !isSleeping &&
+            !isClimbing &&
+            !isGliding &&
+            !worldInteract?.carriedRock &&
+            heroKnockdownPhase === 'none' &&
+            heldDefNow?.toolKind === 'bow';
+
+          if (holdingBowEquipped && inp.attackHeld && bowFireCooldown <= 0) {
+            isBowDrawing = true;
+            bowDrawWasHeld = true;
+            inp.attackQueued = false;
+            shieldGuardTimer = 0;
+            bowDrawCharge = Math.min(1, bowDrawCharge + simDt / 0.55);
+          } else if (bowDrawWasHeld && !inp.attackHeld) {
+            bowDrawWasHeld = false;
+            const releasePower = Math.max(0.28, bowDrawCharge);
+            isBowDrawing = false;
+            bowDrawCharge = 0;
+            bowFireCooldown = 0.24;
+            if (holdingBowEquipped) {
+              spawnHeroArrow(releasePower);
+            }
+          } else if (!holdingBowEquipped && bowDrawWasHeld) {
+            bowDrawWasHeld = false;
+            isBowDrawing = false;
+            bowDrawCharge = 0;
+          }
+
+          // Quick-hug friendly NPC or recruited Buddy on KeyG
+          if (inp.hugQueued) {
+            inp.hugQueued = false;
+            if (!isDriving && !isSitting && !isSleeping && !isClimbing && !isGliding && hugAnimTimer <= 0) {
+              let bestFriend: RuntimeEntity | null = null;
+              let bestDist = 2.75;
+              for (const rt of runtimeEntities) {
+                if (!rt.alive || rt.kind !== 'npc') continue;
+                const d = Math.hypot(rt.x - heroX, rt.z - heroZ);
+                if (d < bestDist && Math.abs(rt.mesh.position.y - heroY) < 2.2) {
+                  bestDist = d;
+                  bestFriend = rt;
+                }
+              }
+              if (bestFriend) {
+                heroYaw = Math.atan2(bestFriend.x - heroX, bestFriend.z - heroZ);
+                bestFriend.mesh.rotation.y = Math.atan2(heroX - bestFriend.x, heroZ - bestFriend.z);
+                hugAnimTimer = 1.2;
+                bestFriend.logicAnimName = 'hug';
+                bestFriend.logicAnimTimer = 1.2;
+                bestFriend.logicAnimDuration = 1.2;
+                stamina = Math.min(maxStamina, stamina + 14);
+                energy = Math.min(100, energy + 8);
+                AudioEngine.playSound('chime');
+                const midX = (heroX + bestFriend.x) * 0.5;
+                const midZ = (heroZ + bestFriend.z) * 0.5;
+                spawnCombatSparks(midX, heroY + 1.25, midZ, '#F472B6', 12, 4.2);
+                spawnCombatSparks(midX, heroY + 1.35, midZ, '#FACC15', 6, 3.6);
+                pushCharacterSpeech(
+                  {
+                    key: `hug_${bestFriend.id}`,
+                    entityId: bestFriend.id,
+                    speaker: bestFriend.name,
+                    roleLabel: bestFriend.isBuddy ? 'Buddy' : 'Friend',
+                    kind: 'npc',
+                    lines: ['Aww, thanks for the warm hug!'],
+                    lineIndex: 0,
+                    style: bestFriend.chatStyle,
+                    isProximity: false,
+                    expiresAt: performance.now() + 2600,
+                  },
+                  false,
+                  false
+                );
+                showToast(`Hugged ${bestFriend.name}!`);
+              }
+            }
+          }
+
           if (inp.attackQueued) {
             inp.attackQueued = false;
             shieldGuardTimer = 0;
@@ -8636,6 +9339,12 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 attackAnimTimer = 0.24;
                 activeAttackDuration = 0.24;
               }
+            } else if (heldDefNow?.toolKind === 'bow') {
+              // Quick-tap fallback when not holding Attack long enough
+              if (bowFireCooldown <= 0 && !isBowDrawing) {
+                bowFireCooldown = 0.28;
+                spawnHeroArrow(0.35);
+              }
             } else if (heldDefNow?.toolKind === 'fishingPole') {
               triggerFishingAction();
             } else if (attackAnimTimer <= 0.06) {
@@ -8645,25 +9354,59 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   showToast('Out of stamina! Wait to recover.');
                 }
               } else {
-                const isAxe = heldDefNow?.toolKind === 'axe';
-                stamina = Math.max(0, stamina - (isAxe ? 16 : 20));
+                const tKind = heldDefNow?.toolKind ?? null;
+                let nextKind: HeroAttackKind = 'sword';
+                if (tKind === 'axe') nextKind = 'axe';
+                else if (tKind === 'shovel') nextKind = 'shovel';
+                else if (tKind === 'rake') nextKind = 'rake';
+                else if (tKind === 'hoe') nextKind = 'hoe';
+                else if (tKind === 'broom') nextKind = 'broom';
+                else if (tKind === 'wateringCan') nextKind = 'wateringCan';
+                else if (!heldDefNow) {
+                  nextKind = unarmedComboNext;
+                  unarmedComboNext = unarmedComboNext === 'punch' ? 'kick' : 'punch';
+                }
+                const isAxe = nextKind === 'axe';
+                const isChore =
+                  nextKind === 'shovel' ||
+                  nextKind === 'rake' ||
+                  nextKind === 'hoe' ||
+                  nextKind === 'broom' ||
+                  nextKind === 'wateringCan';
+                stamina = Math.max(0, stamina - (isChore ? 8 : isAxe ? 16 : 18));
                 energy = Math.max(0, energy - 0.45);
                 if (stamina <= 0) {
                   staminaExhausted = true;
                 }
-                activeAttackKind = isAxe ? 'axe' : 'sword';
-                activeAttackDuration = isAxe ? CHOP_DURATION : ATTACK_DURATION;
+                activeAttackKind = nextKind;
+                activeAttackDuration = isChore
+                  ? 0.56
+                  : isAxe
+                  ? CHOP_DURATION
+                  : nextKind === 'punch' || nextKind === 'kick'
+                  ? 0.38
+                  : ATTACK_DURATION;
                 attackAnimTimer = activeAttackDuration;
                 attackHitEnemies.clear();
                 attackHitFlora.clear();
                 chopDidStrike = false;
-                AudioEngine.playSound('whoosh');
+                AudioEngine.playSound(nextKind === 'wateringCan' ? 'splash' : 'whoosh');
+                if (nextKind === 'wateringCan') {
+                  spawnCombatSparks(
+                    heroX + Math.sin(heroYaw) * 0.9,
+                    heroY + 0.85,
+                    heroZ + Math.cos(heroYaw) * 0.9,
+                    '#38BDF8',
+                    9,
+                    3.6
+                  );
+                }
                 // Small forward combat step so melee swings feel committed
-                if (!isSwimming) {
+                if (!isSwimming && !isChore) {
                   heroKnockVX += Math.sin(heroYaw) * (isAxe ? 1.4 : 2.2);
                   heroKnockVZ += Math.cos(heroYaw) * (isAxe ? 1.4 : 2.2);
                 }
-                if (rapierPhysics?.isReady()) {
+                if (rapierPhysics?.isReady() && !isChore) {
                   rapierPhysics.applyRadialImpulse(
                     heroX + Math.sin(heroYaw) * 1.35,
                     heroY + 0.85,
@@ -8682,6 +9425,30 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             const p = 1 - attackAnimTimer / activeAttackDuration;
             const fwdX = Math.sin(heroYaw);
             const fwdZ = Math.cos(heroYaw);
+
+            // Interactive world prop tool reactions (split firewood log, dig earth mound, water/tend garden, sweep leaves)
+            if (!chopDidStrike && p >= 0.28 && p <= 0.65) {
+              for (const ip of interactiveProps) {
+                if (!ip.rt.alive) continue;
+                const matchesTool =
+                  (activeAttackKind === 'axe' && ip.kind === 'choppingLog' && !ip.split) ||
+                  (activeAttackKind === 'shovel' && ip.kind === 'earthMound' && !ip.dug) ||
+                  ((activeAttackKind === 'wateringCan' || activeAttackKind === 'hoe' || activeAttackKind === 'rake') &&
+                    ip.kind === 'gardenPatch' &&
+                    !ip.bloomed) ||
+                  ((activeAttackKind === 'broom' || activeAttackKind === 'rake') &&
+                    ip.kind === 'leafPile' &&
+                    !ip.scattered);
+                if (!matchesTool) continue;
+                const d = Math.hypot(ip.rt.x - heroX, ip.rt.z - heroZ);
+                if (d <= 2.95) {
+                  chopDidStrike = true;
+                  wearHeldDurability(1);
+                  triggerInteractivePropReaction(ip);
+                  break;
+                }
+              }
+            }
 
             // Woodchopping strike against forest trees & scenery trees when holding an Axe!
             if (activeAttackKind === 'axe' && !chopDidStrike && p >= 0.28 && p <= 0.65) {
@@ -9853,47 +10620,25 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             }
           }
 
-          // Bow & Arrow shot (RPG mode Key 2 / Key R)
-          if (inp.arrowQueued) {
+          // Bow & Arrow shot (RPG mode Key 2 / Key R — supports hold-to-draw & quick tap!)
+          if (activeLevel.gameplayMode === 'rpg' && inp.arrowHeld && bowFireCooldown <= 0 && !holdingBowEquipped) {
+            isBowDrawing = true;
+            bowArrowKeyWasHeld = true;
             inp.arrowQueued = false;
-            let aimYaw = heroYaw;
-            let bestTarget: RuntimeEntity | null = null;
-            let bestDist = 14.5;
-            for (const rt of runtimeEntities) {
-              if (!rt.alive || rt.kind !== 'baddie' || rt.aiState === 'dying') continue;
-              const d = Math.hypot(rt.x - heroX, rt.z - heroZ);
-              if (d < bestDist) {
-                bestDist = d;
-                bestTarget = rt;
-              }
+            bowDrawCharge = Math.min(1, bowDrawCharge + simDt / 0.5);
+          } else if (bowArrowKeyWasHeld && !inp.arrowHeld) {
+            bowArrowKeyWasHeld = false;
+            const releasePower = Math.max(0.32, bowDrawCharge);
+            isBowDrawing = false;
+            bowDrawCharge = 0;
+            bowFireCooldown = 0.24;
+            spawnHeroArrow(releasePower);
+          } else if (inp.arrowQueued) {
+            inp.arrowQueued = false;
+            if (bowFireCooldown <= 0) {
+              bowFireCooldown = 0.24;
+              spawnHeroArrow(0.5);
             }
-            if (bestTarget) {
-              aimYaw = Math.atan2(bestTarget.x - heroX, bestTarget.z - heroZ);
-              heroYaw = aimYaw;
-            }
-            AudioEngine.playSound('jump');
-            const arrowMesh = buildRpgArrowProjectileMesh(aimYaw);
-            arrowMesh.position.set(
-              heroX + Math.sin(aimYaw) * 0.65,
-              heroY + 1.05,
-              heroZ + Math.cos(aimYaw) * 0.65
-            );
-            scene.add(arrowMesh);
-            bolts.push({
-              mesh: arrowMesh,
-              vx: Math.sin(aimYaw) * 23,
-              vz: Math.cos(aimYaw) * 23,
-              life: 1.35,
-              isArrow: true,
-            });
-            spawnCombatSparks(
-              arrowMesh.position.x,
-              arrowMesh.position.y,
-              arrowMesh.position.z,
-              '#34D399',
-              6,
-              4.2
-            );
           }
 
           // Magic bolt & RPG Arcane Lightning Zap
@@ -10083,7 +10828,9 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   heroProfile,
                   boltTargetDesc
                 );
-                const appliedDmg = b.isArrow ? Math.max(4, boltOut.damage) : boltOut.damage;
+                const appliedDmg = b.isArrow
+                  ? Math.max(4, Math.round(boltOut.damage * (b.damageMult ?? 1)))
+                  : boltOut.damage;
                 rt.health -= appliedDmg;
                 AudioEngine.playSound(activeLevel.audio.hit);
                 const bLen = Math.max(0.1, Math.hypot(b.vx, b.vz));
@@ -10310,7 +11057,38 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           );
           if (didInteract && !interactConsumed && canPickTreeFruitNow && climbingTree) {
             interactConsumed = true;
-            climbingTree.fruitCount = Math.max(0, (climbingTree.fruitCount ?? 1) - 1);
+            const prevCount = climbingTree.fruitCount ?? 1;
+            climbingTree.fruitCount = Math.max(0, prevCount - 1);
+            // Physically remove individual 3D apples/fruits from the canopy InstancedMesh as they are picked!
+            if (climbingTree.fruitMeshes && climbingTree.fruitMeshes.length > 0) {
+              const totalInst = climbingTree.fruitTotalInstances ?? 0;
+              const prevPicked = climbingTree.fruitPickedCount ?? 0;
+              const remainingBefore = Math.max(1, prevCount);
+              const hideSpan = Math.max(1, Math.ceil((totalInst - prevPicked) / remainingBefore));
+              const endHide = Math.min(totalInst, prevPicked + hideSpan);
+              let cursor = 0;
+              for (let mi = 0; mi < climbingTree.fruitMeshes.length; mi++) {
+                const im = climbingTree.fruitMeshes[mi];
+                let dirty = false;
+                for (let idx = 0; idx < im.count; idx++) {
+                  if (cursor >= prevPicked && cursor < endHide) {
+                    im.setMatrixAt(idx, _fruitZeroMat);
+                    dirty = true;
+                  }
+                  cursor++;
+                }
+                if (dirty) im.instanceMatrix.needsUpdate = true;
+              }
+              if (climbingTree.fruitStemMesh) {
+                let stemDirty = false;
+                for (let idx = prevPicked; idx < Math.min(endHide, climbingTree.fruitStemMesh.count); idx++) {
+                  climbingTree.fruitStemMesh.setMatrixAt(idx, _fruitZeroMat);
+                  stemDirty = true;
+                }
+                if (stemDirty) climbingTree.fruitStemMesh.instanceMatrix.needsUpdate = true;
+              }
+              climbingTree.fruitPickedCount = endHide;
+            }
             addItemToBag('orchard_apple', 1, false);
             AudioEngine.playSound('chime');
             worldInteract?.spawnDebrisBurst(heroX, heroY + 1.0, heroZ, 'leaf', 8, 3.8);
@@ -10402,7 +11180,25 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             if (rt.logicAnimTimer > 0) {
               rt.logicAnimTimer = Math.max(0, rt.logicAnimTimer - dt);
               if (rt.logicAnimTimer <= 0) {
-                rt.logicAnimName = null;
+                const activeSeq = rt.logicSequence;
+                if (activeSeq && activeSeq.steps.length > 0) {
+                  const nextIdx = (rt.logicSequenceStepIdx ?? 0) + 1;
+                  if (nextIdx < activeSeq.steps.length || activeSeq.loopSequence) {
+                    const wrappedIdx = nextIdx % activeSeq.steps.length;
+                    const nextStep = activeSeq.steps[wrappedIdx];
+                    const nextDur = Math.max(0.5, nextStep.durationSec);
+                    rt.logicSequenceStepIdx = wrappedIdx;
+                    rt.logicAnimName = nextStep.presetId ?? nextStep.slot;
+                    rt.logicAnimDuration = nextDur;
+                    rt.logicAnimTimer = nextDur;
+                  } else {
+                    rt.logicSequence = null;
+                    rt.logicSequenceStepIdx = 0;
+                    rt.logicAnimName = null;
+                  }
+                } else {
+                  rt.logicAnimName = null;
+                }
               }
             }
             rt.mechController?.update(dt);
@@ -12174,6 +12970,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                     rt.customInst.setRuntimeLogicPreset({
                       preset: logicTarget.preset,
                       elapsed: Math.max(0, rt.logicAnimDuration - rt.logicAnimTimer),
+                      fadeSec: logicTarget.preset.blendInSec ?? 0.28,
                     });
                   } else {
                     rt.customInst.setRuntimeLogicPreset(null);
@@ -13941,6 +14738,16 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 entity: targetRt.sourceEntity,
                 monsterBp: targetRt.resolvedMonster,
               });
+              if (resolvedAnim.sequence && resolvedAnim.sequence.steps.length > 0 && targetRt.kind !== 'player') {
+                const firstStep = resolvedAnim.sequence.steps[0];
+                const stepDur = Math.max(0.5, firstStep.durationSec);
+                targetRt.logicSequence = resolvedAnim.sequence;
+                targetRt.logicSequenceStepIdx = 0;
+                targetRt.logicAnimName = firstStep.presetId ?? firstStep.slot;
+                targetRt.logicAnimDuration = stepDur;
+                targetRt.logicAnimTimer = stepDur;
+                return;
+              }
               const dur =
                 resolvedAnim.slot === 'drink'
                   ? Math.max(12.0, resolvedAnim.preset?.duration ?? 12.0)
@@ -13950,6 +14757,8 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 heroLogicAnimDuration = dur;
                 heroLogicAnimTimer = dur;
               } else {
+                targetRt.logicSequence = null;
+                targetRt.logicSequenceStepIdx = 0;
                 targetRt.logicAnimName = animQuery;
                 targetRt.logicAnimDuration = dur;
                 targetRt.logicAnimTimer = dur;
@@ -14230,9 +15039,226 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             }
           }
 
+          // Animate active tactile interactive props (splitting log halves, lever pivot, rope spring, scattering leaf clusters)
+          for (let ipi = 0; ipi < interactiveProps.length; ipi++) {
+            const ip = interactiveProps[ipi];
+            if (ip.kind === 'choppingLog' && ip.splitAnimating && ip.splitLeftGroup && ip.splitRightGroup) {
+              let stillMoving = false;
+              const lGrp = ip.splitLeftGroup;
+              const rGrp = ip.splitRightGroup;
+              if (lGrp.position.y > 0.22 || (ip.leftVy ?? 0) > 0) {
+                ip.leftVy = (ip.leftVy ?? 0) - 14.5 * simDt;
+                lGrp.position.x += (ip.leftVx ?? 0) * simDt;
+                lGrp.position.y = Math.max(0.2, lGrp.position.y + (ip.leftVy ?? 0) * simDt);
+                lGrp.position.z += (ip.leftVz ?? 0) * simDt;
+                lGrp.rotation.z += 5.2 * simDt;
+                if (lGrp.position.y <= 0.2) {
+                  ip.leftVx = (ip.leftVx ?? 0) * 0.3;
+                  ip.leftVy = 0;
+                  lGrp.rotation.z = Math.PI * 0.5;
+                } else {
+                  stillMoving = true;
+                }
+              }
+              if (rGrp.position.y > 0.22 || (ip.rightVy ?? 0) > 0) {
+                ip.rightVy = (ip.rightVy ?? 0) - 14.5 * simDt;
+                rGrp.position.x += (ip.rightVx ?? 0) * simDt;
+                rGrp.position.y = Math.max(0.2, rGrp.position.y + (ip.rightVy ?? 0) * simDt);
+                rGrp.position.z += (ip.rightVz ?? 0) * simDt;
+                rGrp.rotation.z -= 5.2 * simDt;
+                if (rGrp.position.y <= 0.2) {
+                  ip.rightVx = (ip.rightVx ?? 0) * 0.3;
+                  ip.rightVy = 0;
+                  rGrp.rotation.z = -Math.PI * 0.5;
+                } else {
+                  stillMoving = true;
+                }
+              }
+              if (!stillMoving) ip.splitAnimating = false;
+            } else if (ip.kind === 'pullLever' && ip.leverArmPivot) {
+              const targetAngle = ip.pulled ? 0.58 : -0.58;
+              ip.leverArmPivot.rotation.x = THREE.MathUtils.damp(
+                ip.leverArmPivot.rotation.x,
+                targetAngle,
+                12,
+                dt
+              );
+            } else if (ip.kind === 'pullRope' && ip.ropePivot) {
+              const offset = ip.ropePullOffset ?? 0;
+              let vel = ip.ropePullVel ?? 0;
+              if (Math.abs(offset) > 0.002 || Math.abs(vel) > 0.002) {
+                vel += -offset * 48 * simDt;
+                vel *= Math.exp(-6.5 * simDt);
+                ip.ropePullOffset = offset + vel * simDt;
+                ip.ropePullVel = vel;
+                ip.ropePivot.position.y = 2.66 + ip.ropePullOffset;
+                ip.ropePivot.rotation.z = Math.sin(gameElapsed * 9) * Math.min(0.25, Math.abs(ip.ropePullOffset) * 1.1);
+              } else {
+                ip.ropePivot.position.y = 2.66;
+                ip.ropePivot.rotation.z = THREE.MathUtils.damp(ip.ropePivot.rotation.z, 0, 8, dt);
+              }
+            } else if (ip.kind === 'leafPile' && ip.scatterAnimating && ip.leafClusters) {
+              let anyMoving = false;
+              for (let li = 0; li < ip.leafClusters.length; li++) {
+                const lc = ip.leafClusters[li];
+                if (lc.settled) continue;
+                lc.vy -= 11.5 * simDt;
+                lc.vx *= Math.exp(-1.8 * simDt);
+                lc.vz *= Math.exp(-1.8 * simDt);
+                lc.group.position.x += lc.vx * simDt;
+                lc.group.position.y += lc.vy * simDt;
+                lc.group.position.z += lc.vz * simDt;
+                lc.group.rotation.x += lc.spinX * simDt;
+                lc.group.rotation.z += lc.spinZ * simDt;
+                if (lc.group.position.y <= 0.08) {
+                  lc.group.position.y = 0.08;
+                  lc.settled = true;
+                } else {
+                  anyMoving = true;
+                }
+              }
+              if (!anyMoving) ip.scatterAnimating = false;
+            }
+          }
+
+          // Wake from Bed on E press
+          if (isSleeping && didInteract && !interactConsumed) {
+            interactConsumed = true;
+            wakeUpFromSleep();
+          }
+
+          // Detect nearest tactile interactive prop
+          let nearestInteractiveProp: InteractivePropRuntime | null = null;
+          let nearestInteractiveDist = 2.75;
+          if (!isDriving && !isSitting && !isSleeping && !isClimbing && !worldInteract?.carriedRock) {
+            for (let ipi = 0; ipi < interactiveProps.length; ipi++) {
+              const ip = interactiveProps[ipi];
+              if (!ip.rt.alive) continue;
+              if (ip.kind === 'choppingLog' && ip.split) continue;
+              if (ip.kind === 'earthMound' && ip.dug) continue;
+              if (ip.kind === 'gardenPatch' && ip.bloomed) continue;
+              if (ip.kind === 'leafPile' && ip.scattered) continue;
+              const d = Math.hypot(ip.rt.x - heroX, ip.rt.z - heroZ);
+              const py = sampleLevelHeight(activeLevel, ip.rt.x, ip.rt.z) + (ip.rt.elevationY ?? 0);
+              if (d < nearestInteractiveDist && Math.abs(heroY - py) < 2.2) {
+                nearestInteractiveDist = d;
+                nearestInteractiveProp = ip;
+              }
+            }
+          }
+
+          if (didInteract && !interactConsumed && nearestInteractiveProp) {
+            interactConsumed = true;
+            const ip = nearestInteractiveProp;
+            const pRt = ip.rt;
+            const propY = sampleLevelHeight(activeLevel, pRt.x, pRt.z) + (pRt.elevationY ?? 0);
+            heroYaw = Math.atan2(pRt.x - heroX, pRt.z - heroZ);
+            if (ip.kind === 'bed') {
+              isSleeping = true;
+              isSitting = false;
+              isClimbing = false;
+              sleepBedX = pRt.x;
+              sleepBedY = propY + (ip.sleepSurfaceY ?? 0.7) * (pRt.entityScale ?? 1);
+              sleepBedZ = pRt.z;
+              sleepBedYaw = pRt.entityYaw ?? 0;
+              sleepBedLabel = pRt.name || 'Bed';
+              sleepHealAccum = 0;
+              heroX = sleepBedX;
+              heroY = sleepBedY;
+              heroZ = sleepBedZ;
+              heroYaw = sleepBedYaw;
+              heroVelY = 0;
+              AudioEngine.playSound('chime');
+              showToast(`Resting in ${sleepBedLabel} — recovering HP & Stamina!`);
+            } else if (ip.kind === 'pullLever' || ip.kind === 'pullRope') {
+              pullAnimTimer = 0.75;
+              ip.pulled = !ip.pulled;
+              if (ip.kind === 'pullLever' && ip.indicatorMat) {
+                ip.indicatorMat.color.set(ip.pulled ? '#22C55E' : '#F59E0B');
+                ip.indicatorMat.emissive.set(ip.pulled ? '#16A34A' : '#D97706');
+              }
+              if (ip.kind === 'pullRope') {
+                ip.ropePullOffset = -0.32;
+                ip.ropePullVel = -1.6;
+              }
+              AudioEngine.playSound(activeLevel.audio.door);
+              spawnCombatSparks(pRt.x, propY + 1.1, pRt.z, ip.pulled ? '#4ADE80' : '#FACC15', 10, 4.8);
+              const flagName = pRt.puzzleFlag?.trim() || (ip.kind === 'pullLever' ? 'lever_pulled' : 'rope_pulled');
+              if (ip.pulled) {
+                gameFlags.add(flagName);
+                recentSolvedPuzzleIds.add(pRt.id);
+                // Unlock nearest locked door in the world
+                let targetDoor: RuntimeEntity | null = null;
+                let bestDoorDist = 999;
+                for (const dRt of runtimeEntities) {
+                  if (!dRt.alive || dRt.kind !== 'door' || dRt.opened) continue;
+                  const dd = Math.hypot(dRt.x - pRt.x, dRt.z - pRt.z);
+                  if (dd < bestDoorDist) {
+                    bestDoorDist = dd;
+                    targetDoor = dRt;
+                  }
+                }
+                if (targetDoor) {
+                  targetDoor.opened = true;
+                  targetDoor.requiresKey = false;
+                  openedDoorIds.add(targetDoor.id);
+                  AudioEngine.playSound('chime');
+                  showToast(`${pRt.name} pulled — ${targetDoor.name} unlocked!`);
+                } else {
+                  showToast(`${pRt.name} activated!`);
+                }
+              } else {
+                showToast(`${pRt.name} reset.`);
+              }
+            } else if (ip.kind === 'choppingLog') {
+              activeAttackKind = 'axe';
+              activeAttackDuration = CHOP_DURATION;
+              attackAnimTimer = CHOP_DURATION;
+              chopDidStrike = true;
+              triggerInteractivePropReaction(ip);
+            } else if (ip.kind === 'earthMound') {
+              activeAttackKind = 'shovel';
+              activeAttackDuration = 0.56;
+              attackAnimTimer = 0.56;
+              chopDidStrike = true;
+              triggerInteractivePropReaction(ip);
+            } else if (ip.kind === 'gardenPatch') {
+              activeAttackKind =
+                heldDefNow?.toolKind === 'hoe'
+                  ? 'hoe'
+                  : heldDefNow?.toolKind === 'rake'
+                  ? 'rake'
+                  : 'wateringCan';
+              activeAttackDuration = 0.56;
+              attackAnimTimer = 0.56;
+              chopDidStrike = true;
+              triggerInteractivePropReaction(ip);
+            } else if (ip.kind === 'leafPile') {
+              activeAttackKind = heldDefNow?.toolKind === 'rake' ? 'rake' : 'broom';
+              activeAttackDuration = 0.56;
+              attackAnimTimer = 0.56;
+              chopDidStrike = true;
+              triggerInteractivePropReaction(ip);
+            }
+          }
+
+          // Detect closest friendly NPC/Buddy for subtle Hug (G) prompt
+          let nearestHugNpc: RuntimeEntity | null = null;
+          if (!isDriving && !isSitting && !isSleeping && !isClimbing && !worldInteract?.carriedRock && hugAnimTimer <= 0) {
+            let bestHugDist = 2.45;
+            for (const rt of runtimeEntities) {
+              if (!rt.alive || rt.kind !== 'npc') continue;
+              const d = Math.hypot(rt.x - heroX, rt.z - heroZ);
+              if (d < bestHugDist && Math.abs(rt.mesh.position.y - heroY) < 2.2) {
+                bestHugDist = d;
+                nearestHugNpc = rt;
+              }
+            }
+          }
+
           // World interactivity Use-button priorities: Wall Torches anywhere -> Organic Rocks/Boulders -> Prompts
           const nearestWallTorch =
-            !isDriving && !isSitting && !isClimbing && !worldInteract?.carriedRock
+            !isDriving && !isSitting && !isSleeping && !isClimbing && !worldInteract?.carriedRock && !nearestInteractiveProp
               ? worldInteract?.findNearestWallTorch(heroX, heroY, heroZ) ?? null
               : null;
           if (didInteract && !interactConsumed && nearestWallTorch && worldInteract) {
@@ -14245,7 +15271,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           }
 
           const nearestPickupRock =
-            !isDriving && !isSitting && !isClimbing && !worldInteract?.carriedRock && !nearestWallTorch
+            !isDriving && !isSitting && !isSleeping && !isClimbing && !worldInteract?.carriedRock && !nearestInteractiveProp && !nearestWallTorch
               ? worldInteract?.findNearestPickupRock(heroX, heroY, heroZ) ?? null
               : null;
           if (didInteract && !interactConsumed && nearestPickupRock && worldInteract) {
@@ -14262,51 +15288,131 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
 
           // Sync compact World Action prompt banner (throttled via key cache)
           let nextWorldPrompt: {
-            kind: 'rock' | 'boulder' | 'carryingRock' | 'carryingBoulder' | 'wallTorch' | 'treeFruit';
+            kind:
+              | 'rock'
+              | 'boulder'
+              | 'carryingRock'
+              | 'carryingBoulder'
+              | 'wallTorch'
+              | 'treeFruit'
+              | 'choppingLog'
+              | 'pullLever'
+              | 'pullRope'
+              | 'bed'
+              | 'sleeping'
+              | 'earthMound'
+              | 'gardenPatch'
+              | 'leafPile'
+              | 'hugNpc'
+              | 'bowDraw';
             label: string;
+            detail?: string;
             hint?: string;
           } | null = null;
-          if (worldInteract?.carriedRock) {
+          if (isSleeping) {
+            nextWorldPrompt = {
+              kind: 'sleeping',
+              label: sleepBedLabel,
+            };
+          } else if (isBowDrawing) {
+            const pct = Math.round(bowDrawCharge * 100);
+            nextWorldPrompt = {
+              kind: 'bowDraw',
+              label: `Drawing Bow (${pct}%)`,
+              detail: pct >= 95 ? 'Full draw · Release to loose!' : 'Hold to draw · Release to fire arrow',
+            };
+          } else if (worldInteract?.carriedRock) {
             nextWorldPrompt =
               worldInteract.carriedRock.kind === 'boulder'
                 ? {
                     kind: 'carryingBoulder',
                     label: 'Heavy Boulder',
-                    hint: 'Move mouse or turn to aim · Short heavy arc',
+                    detail: 'Move mouse or turn to aim · Short heavy arc',
                   }
                 : {
                     kind: 'carryingRock',
                     label: 'Field Rock',
-                    hint: 'Move mouse or turn to aim · Long fast throw',
+                    detail: 'Move mouse or turn to aim · Long fast throw',
                   };
           } else if (canPickTreeFruitNow && climbingTree) {
             nextWorldPrompt = {
               kind: 'treeFruit',
-              label: climbingTree.fruitLabel || 'Orchard Fruit',
-              hint: `${climbingTree.fruitCount ?? 1} remaining in canopy`,
+              label: `pick ${climbingTree.fruitLabel || 'Orchard Fruit'}`,
+              detail: `${climbingTree.fruitCount ?? 1} remaining in canopy`,
             };
+          } else if (nearestInteractiveProp) {
+            const ip = nearestInteractiveProp;
+            if (ip.kind === 'choppingLog') {
+              nextWorldPrompt = {
+                kind: 'choppingLog',
+                label: `split ${ip.rt.name}`,
+                detail: 'Or swing Axe (F / Ctrl)',
+              };
+            } else if (ip.kind === 'pullLever') {
+              nextWorldPrompt = {
+                kind: 'pullLever',
+                label: `${ip.pulled ? 'reset' : 'pull'} ${ip.rt.name}`,
+                detail: ip.pulled ? 'Mechanism active' : 'Activates nearby mechanism',
+              };
+            } else if (ip.kind === 'pullRope') {
+              nextWorldPrompt = {
+                kind: 'pullRope',
+                label: `pull ${ip.rt.name}`,
+                detail: 'Triggers pulley mechanism',
+              };
+            } else if (ip.kind === 'bed') {
+              nextWorldPrompt = {
+                kind: 'bed',
+                label: `sleep in ${ip.rt.name}`,
+                detail: 'Restores HP & Stamina',
+              };
+            } else if (ip.kind === 'earthMound') {
+              nextWorldPrompt = {
+                kind: 'earthMound',
+                label: `dig ${ip.rt.name}`,
+                detail: 'Or use Shovel (F / Ctrl)',
+              };
+            } else if (ip.kind === 'gardenPatch') {
+              nextWorldPrompt = {
+                kind: 'gardenPatch',
+                label: `tend ${ip.rt.name}`,
+                detail: 'Water, hoe, or rake to bloom & harvest',
+              };
+            } else if (ip.kind === 'leafPile') {
+              nextWorldPrompt = {
+                kind: 'leafPile',
+                label: `sweep ${ip.rt.name}`,
+                detail: 'Or use Broom / Rake (F / Ctrl)',
+              };
+            }
           } else if (nearestWallTorch) {
             nextWorldPrompt = {
               kind: 'wallTorch',
-              label: 'Wall Torch',
-              hint: 'Pull from sconce & equip lit',
+              label: 'grab Wall Torch',
+              detail: 'Pull from sconce & equip lit',
             };
           } else if (nearestPickupRock && !nearestChestPrompt && !nearestDoorPrompt) {
             nextWorldPrompt =
               nearestPickupRock.kind === 'boulder'
                 ? {
                     kind: 'boulder',
-                    label: 'Boulder (2-Handed)',
-                    hint: 'Lift & throw at enemies',
+                    label: 'lift Boulder (2-Handed)',
+                    detail: 'Lift & throw at enemies',
                   }
                 : {
                     kind: 'rock',
-                    label: 'Field Rock (1-Handed)',
-                    hint: 'Pick up & throw far',
+                    label: 'pick up Field Rock (1-Handed)',
+                    detail: 'Pick up & throw far',
                   };
+          } else if (nearestHugNpc && !nearestChestPrompt && !nearestDoorPrompt && !nearestScatter) {
+            nextWorldPrompt = {
+              kind: 'hugNpc',
+              label: nearestHugNpc.name,
+              detail: 'Press E to talk',
+            };
           }
           const worldPromptKey = nextWorldPrompt
-            ? `${nextWorldPrompt.kind}:${nextWorldPrompt.label}:${nextWorldPrompt.hint ?? ''}`
+            ? `${nextWorldPrompt.kind}:${nextWorldPrompt.label}:${nextWorldPrompt.detail ?? ''}`
             : '';
           if (worldPromptKey !== lastWorldActionPromptKey) {
             lastWorldActionPromptKey = worldPromptKey;
@@ -14562,7 +15668,9 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
 
           hasNearbyInteractablePrev = Boolean(
             isSitting ||
+              isSleeping ||
               nearestSitTarget ||
+              nearestInteractiveProp ||
               isNearBenchNow ||
               nearestDoorPrompt ||
               nearestChestPrompt ||
@@ -15317,7 +16425,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             const cosP = Math.cos(pitch);
             const sinP = Math.sin(pitch);
             const rawEyeY =
-              heroY + (isSitting ? 1.18 : isSwimming ? 0.98 : 1.56) + shakeY * 0.3;
+              heroY + (isSleeping ? 0.55 : isSitting ? 1.18 : isSwimming ? 0.98 : 1.56) + shakeY * 0.3;
             const clampedEyeY = heroInCave
               ? Math.min(rawEyeY, MountainCave.floorY + MountainCave.ceilingHeight - 0.55)
               : heroInsideWalkInBuilding
@@ -16201,7 +17309,13 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       inputRef.current.jumpPointerDown = true;
       inputRef.current.jumpPressQueuedCount += 1;
     } else if (action === 'attack') {
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if pointer capture isn't supported
+      }
       inputRef.current.attackQueued = true;
+      inputRef.current.attackHeld = true;
     } else if (action === 'interact') {
       try {
         e.currentTarget.setPointerCapture(e.pointerId);
@@ -16231,6 +17345,15 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         // Ignore if pointer capture isn't supported
       }
       inputRef.current.jumpPointerDown = false;
+    } else if (action === 'attack') {
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore if pointer capture isn't supported
+      }
+      inputRef.current.attackHeld = false;
     } else if (action === 'interact') {
       try {
         if (e.currentTarget.hasPointerCapture(e.pointerId)) {

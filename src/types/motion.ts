@@ -158,7 +158,8 @@ export type MotionAssignmentScope =
   | 'baddieDefault'
   | 'monsterBlueprint'
   | 'entityOverride'
-  | 'customAsset';
+  | 'customAsset'
+  | 'allCharacters';
 
 export type RigBoneRole =
   | 'hips'
@@ -229,10 +230,36 @@ export interface CustomPoseKeyframe {
   easing?: MotionEasing;
 }
 
+export type MotionLibraryCategory =
+  | 'travel'
+  | 'combat'
+  | 'working'
+  | 'pleasure'
+  | 'social'
+  | 'custom';
+
+export interface MotionLibraryCategoryMeta {
+  id: MotionLibraryCategory;
+  label: string;
+  accent: string;
+  description: string;
+}
+
+export const MOTION_LIBRARY_CATEGORIES: MotionLibraryCategoryMeta[] = [
+  { id: 'travel', label: 'Travel', accent: '#3B82F6', description: 'Walk, run, sprint, sneak, climb, swim, jump, skate' },
+  { id: 'combat', label: 'Combat', accent: '#F2545B', description: 'Attacks, punches, kicks, bow draw, dodge, block, hit, defeat' },
+  { id: 'working', label: 'Working', accent: '#F59E0B', description: 'Chop wood, dig, sweep, rake, water, harvest, lift, craft' },
+  { id: 'pleasure', label: 'Pleasure', accent: '#20B46A', description: 'Drink, eat, sit, fish, dance, cheer, bask, sleep, snowballs' },
+  { id: 'social', label: 'Social', accent: '#A855F7', description: 'Wave, talk, listen, greet, hug, laugh, look around, idle' },
+  { id: 'custom', label: 'Custom', accent: '#06B6D4', description: 'Imported Mixamo clips and custom studio creations' },
+];
+
 export interface CustomMotionPreset {
   id: string;
   name: string;
   slot: CustomClipSlot;
+  /** Visual browser category for organizing motions (Travel, Combat, Working, Pleasure, Social, Custom) */
+  category?: MotionLibraryCategory;
   duration: number;
   loop: boolean;
   autoCloseLoop?: boolean;
@@ -243,9 +270,21 @@ export interface CustomMotionPreset {
   actorCategory?: MotionActorCategory;
   rigArchetype?: MotionRigArchetype;
   hipsHeightRef?: number;
+  /** Canonical arm rest angle (deg from straight down -Y) used when retargeting; 0 = arms hanging straight down */
+  canonicalArmRestDeg?: number;
+  /** Smooth fade-in duration (seconds) when blending into this motion from idle/walk */
+  blendInSec?: number;
+  /** Smooth fade-out duration (seconds) when returning to idle/walk */
+  blendOutSec?: number;
+  /** Whether this motion can cleanly layer over walking/running legs (upper-body mask) */
+  upperBodyFriendly?: boolean;
+  /** Optional searchable tags */
+  tags?: string[];
   sourcePresetId?: string;
   sourceType?: 'builtin' | 'custom' | 'ai' | 'mixamo';
   events?: MotionEventMarker[];
+  /** Optional saved prop placement & grip override tuned for this specific motion */
+  propPlacement?: import('./inventory').PropGripTransform & { heldObjectId?: string };
 }
 
 export interface SavedPosePreset {
@@ -266,6 +305,8 @@ export interface LogicChainStep {
   id: string;
   slot: CustomClipSlot;
   label: string;
+  /** Optional specific CustomMotionPreset ID (e.g. Mixamo clip or custom library motion) */
+  presetId?: string;
   durationSec: number;
   /** Crossfade blend duration transitioning OUT of this step into the next step (seconds) */
   transitionBlendSec: number;
@@ -273,5 +314,28 @@ export interface LogicChainStep {
   waveOverlay?: boolean;
   /** Held hand constraint applied during this step ('none' | 'right' | 'left' | 'both') */
   heldHand?: HeldHandKind;
+  /** Play only on upper body so lower-body walk/run stride continues cleanly */
+  upperBodyOnly?: boolean;
+}
+
+/** Reusable multi-step chained motion sequence saved into a project library */
+export interface MotionSequencePreset {
+  id: string;
+  name: string;
+  description: string;
+  category: MotionLibraryCategory;
+  steps: LogicChainStep[];
+  /** If true, sequence loops continuously; if false, plays once then blends back to idle/walk */
+  loopSequence?: boolean;
+  updatedAt: string;
+}
+
+/** Portable JSON motion pack format for exporting/importing curated motion libraries */
+export interface MotionPackExport {
+  version: 1;
+  packName: string;
+  exportedAt: string;
+  presets: CustomMotionPreset[];
+  sequences?: MotionSequencePreset[];
 }
 

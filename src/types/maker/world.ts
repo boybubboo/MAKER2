@@ -1,4 +1,4 @@
-import type { CreatureBodyId, CustomClipSlot, CustomMotionPreset, SavedPosePreset } from '../motion';
+import type { CreatureBodyId, CustomClipSlot, CustomMotionPreset, MotionSequencePreset, SavedPosePreset } from '../motion';
 import type { CraftingRecipe, GameInventoryConfig, InventoryItemDef } from '../inventory';
 import type { VisualStyleId, CameraMode, EnvironmentType, ObjectInteractionAttributeId, ObjectInteractionCalibration, BuiltinMechanismTemplate, ObjectMechanism, ExportedAssetBundle, ExportedVoiceBundle, SceneryTextureSlot, EntityMaterialVariant, SurfaceTextureSettings, ExportedTextureBundle, VertexPaintStroke, StageTab, MotionStudioSection, BiomeId, SkyPresetId, WeatherKind, MoonVisibilityMode, StarTintMode, VistaPresetId, VistaPropItem, LevelStyle, CompleteCondition, TemplateCategory, CritterAttitude, CritterWarmTrigger, MisfitAbilityId, PropPresetId, GameplayMode, RpgLevelConfig, BuildingBlockConfig, DoorConfig, WallColliderBox, RoguelikeTorchAnchor, DungeonPropStyle, DungeonTrapStyle, DungeonStyleConfig, DungeonRoomSpec, RoguelikeConfig, DrivingConfig, EntityKind, FxEmitterConfig, StylizedCanopyConfig } from './assets';
 import type { BaddieAIConfig, MonsterBlueprint, HeroProfileConfig } from './creatureAndHero';
@@ -1332,6 +1332,8 @@ export interface GameProject {
   customMonsters?: MonsterBlueprint[];
   /** Universal Motion Studio project-wide variation library & slot defaults */
   customMotionLibrary?: CustomMotionPreset[];
+  /** Saved reusable multi-step chained motion sequences */
+  motionSequences?: MotionSequencePreset[];
   customPoseLibrary?: SavedPosePreset[];
   heroMotionSlots?: Partial<Record<CustomClipSlot, string>>;
   npcMotionSlots?: Partial<Record<CustomClipSlot, string>>;

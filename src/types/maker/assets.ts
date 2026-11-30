@@ -193,6 +193,7 @@ export interface CustomAssetMeta {
   defaultAutoHeadFocus?: boolean;
   defaultSlotPresets?: Partial<Record<CustomClipSlot, string>>;
   attachBodyPart?: ObjectAttachBodyPart;
+  gripTransform?: import('../inventory').PropGripTransform;
   linkedInventoryItemId?: string;
   groundOffset: number;
   defaultScale: number;
@@ -713,7 +714,14 @@ export type PropPresetId =
   | 'savePlinth'
   | 'flightCube'
   | 'boostPad'
-  | 'roadBarrier';
+  | 'roadBarrier'
+  | 'choppingLog'
+  | 'pullLever'
+  | 'pullRope'
+  | 'bed'
+  | 'earthMound'
+  | 'gardenPatch'
+  | 'leafPile';
 
 export type CarPresetId =
   | 'trailBuggy'

@@ -52,6 +52,7 @@ import type {
   MotionFitReport,
   MotionFitWarning,
   MotionRigArchetype,
+  MotionSequencePreset,
   RigBoneRole,
 } from '../types/maker';
 import { uid } from '../utils/terrain';
@@ -73,6 +74,7 @@ export interface StudioContextPropsState {
   inventoryItemId?: string | null;
   heldObjectId?: string;
   interactedObjectId?: string;
+  propGripOverride?: import('../types/inventory').PropGripTransform | null;
 }
 
 export interface StudioActorRuntime {
@@ -92,6 +94,10 @@ export interface StudioActorRuntime {
   studioAttachedGroup?: THREE.Group | null;
   studioHeldGroup?: THREE.Group | null;
   studioHeldSecondaryGroup?: THREE.Group | null;
+  /** Editable local-space pivot for the currently held prop so TransformControls & sliders manipulate it smoothly */
+  activePropPivot?: THREE.Group | null;
+  /** Character height scale factor paired with activePropPivot */
+  activePropCharScale?: number;
   customAnimations: CustomMotionPreset[];
   defaultSlotPresets: Partial<Record<CustomClipSlot, string>>;
   assetMeta?: CustomAssetMeta;
@@ -1114,11 +1120,13 @@ export function resolveMotionPresetForRuntime(opts: {
     return allPools.find((p) => p.id === id) ?? null;
   };
 
-  // 1. Direct named variation or slot from Logic rule playAnimation
+  // 1. Direct named variation, ID, or slot from Logic rule playAnimation
   if (customAnimName && customAnimName.trim().length > 0) {
     const query = customAnimName.trim().toLowerCase();
-    const byName = allPools.find((p) => p.name.trim().toLowerCase() === query);
-    if (byName && byName.keyframes.length > 0) return byName;
+    const byNameOrId = allPools.find(
+      (p) => p.id.toLowerCase() === query || p.name.trim().toLowerCase() === query
+    );
+    if (byNameOrId && byNameOrId.keyframes.length > 0) return byNameOrId;
     const bySlotMatch = allPools.find((p) => p.slot.toLowerCase() === query);
     if (bySlotMatch && bySlotMatch.keyframes.length > 0) return bySlotMatch;
   }
@@ -1222,11 +1230,23 @@ export function applyMotionPresetToHeroRigRuntime(
     blendEuler(rig.legR, getPoseAnglesByAliases(bones, ['RightUpperLeg', 'rightUpperLeg']));
   }
 
+  const canonicalArmRad =
+    typeof preset.canonicalArmRestDeg === 'number' && Math.abs(preset.canonicalArmRestDeg) > 0.5
+      ? THREE.MathUtils.degToRad(preset.canonicalArmRestDeg)
+      : 0;
   blendEuler(rig.spinePivot, getPoseAnglesByAliases(bones, ['Spine', 'spine', 'Chest', 'chest']));
   blendEuler(rig.head, getPoseAnglesByAliases(bones, ['Head', 'head']));
-  blendEuler(rig.armL, getPoseAnglesByAliases(bones, ['LeftUpperArm', 'leftUpperArm']));
+  const armLAng = getPoseAnglesByAliases(bones, ['LeftUpperArm', 'leftUpperArm']);
+  const armRAng = getPoseAnglesByAliases(bones, ['RightUpperArm', 'rightUpperArm']);
+  blendEuler(rig.armL, armLAng);
+  if (canonicalArmRad !== 0 && armLAng) {
+    rig.armL.rotation.z = THREE.MathUtils.lerp(rig.armL.rotation.z, rig.armL.rotation.z + canonicalArmRad, w);
+  }
   blendEuler(rig.forearmL, getPoseAnglesByAliases(bones, ['LeftLowerArm', 'leftLowerArm']));
-  blendEuler(rig.armR, getPoseAnglesByAliases(bones, ['RightUpperArm', 'rightUpperArm']));
+  blendEuler(rig.armR, armRAng);
+  if (canonicalArmRad !== 0 && armRAng) {
+    rig.armR.rotation.z = THREE.MathUtils.lerp(rig.armR.rotation.z, rig.armR.rotation.z - canonicalArmRad, w);
+  }
   blendEuler(rig.forearmR, getPoseAnglesByAliases(bones, ['RightLowerArm', 'rightLowerArm']));
 
   // Creature hybrid parts if present
@@ -1289,15 +1309,49 @@ export function presetHasLegTracks(preset: CustomMotionPreset): boolean {
   return false;
 }
 
+export function resolveMotionSequenceByQuery(
+  detail: string,
+  project?: GameProject | null
+): MotionSequencePreset | null {
+  const sequences = project?.motionSequences;
+  if (!sequences || sequences.length === 0) return null;
+  const trimmed = detail.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  const stripped = lower.startsWith('chain:') ? lower.slice(6).trim() : lower;
+  return (
+    sequences.find(
+      (s) =>
+        s.id.toLowerCase() === stripped ||
+        s.name.toLowerCase() === stripped ||
+        s.name.toLowerCase() === lower
+    ) ?? null
+  );
+}
+
 export function resolveLogicPlayAnimationTarget(opts: {
   detail: string;
   actorCategory: MotionActorCategory;
   project?: GameProject | null;
   entity?: LevelEntity | null;
   monsterBp?: MonsterBlueprint | null;
-}): { slot: CustomClipSlot; preset: CustomMotionPreset | null } {
+}): { slot: CustomClipSlot; preset: CustomMotionPreset | null; sequence?: MotionSequencePreset | null } {
   const { detail, actorCategory, project, entity, monsterBp } = opts;
   const trimmed = detail.trim();
+  const matchedSeq = resolveMotionSequenceByQuery(trimmed, project);
+  if (matchedSeq && matchedSeq.steps.length > 0) {
+    const firstStep = matchedSeq.steps[0];
+    const firstPreset = firstStep.presetId
+      ? (project?.customMotionLibrary ?? []).find((p) => p.id === firstStep.presetId) ?? null
+      : resolveMotionPresetForRuntime({
+          slot: firstStep.slot,
+          actorCategory,
+          project,
+          entity,
+          monsterBp,
+        });
+    return { slot: firstStep.slot, preset: firstPreset, sequence: matchedSeq };
+  }
   const lower = trimmed.toLowerCase();
   const compact = lower.replace(/[^a-z0-9]/g, '');
   const LOGIC_SLOT_ALIASES: Record<string, CustomClipSlot> = {
@@ -1339,16 +1393,22 @@ export function resolveLogicPlayAnimationTarget(opts: {
       m.label.toLowerCase() === lower ||
       m.label.toLowerCase().replace(/[^a-z0-9]/g, '') === compact
   );
+  // Also allow direct lookup by saved library preset name or ID before falling back to 'interact'
+  const directLibPreset = (project?.customMotionLibrary ?? []).find(
+    (p) => p.id.toLowerCase() === lower || p.name.toLowerCase() === lower
+  );
   const slot: CustomClipSlot =
-    LOGIC_SLOT_ALIASES[compact] ?? matchingSlotMeta?.slot ?? 'interact';
-  const preset = resolveMotionPresetForRuntime({
-    slot,
-    customAnimName: trimmed,
-    actorCategory,
-    project,
-    entity,
-    monsterBp,
-  });
+    directLibPreset?.slot ?? LOGIC_SLOT_ALIASES[compact] ?? matchingSlotMeta?.slot ?? 'interact';
+  const preset =
+    directLibPreset ??
+    resolveMotionPresetForRuntime({
+      slot,
+      customAnimName: trimmed,
+      actorCategory,
+      project,
+      entity,
+      monsterBp,
+    });
   return { slot, preset };
 }
 

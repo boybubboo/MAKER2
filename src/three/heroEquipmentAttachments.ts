@@ -4,6 +4,7 @@ import type {
   CustomAssetMeta,
   InventoryItemDef,
   ObjectAttachBodyPart,
+  PropGripTransform,
   RigBoneRole,
   VisualStyleId,
 } from '../types/maker';
@@ -17,6 +18,12 @@ export interface HeroEquipmentHandles {
   handGripR?: THREE.Object3D;
   sword?: THREE.Group;
   axe?: THREE.Group;
+  bow?: THREE.Group;
+  shovel?: THREE.Group;
+  rake?: THREE.Group;
+  hoe?: THREE.Group;
+  broom?: THREE.Group;
+  wateringCan?: THREE.Group;
   fishingPole?: THREE.Group;
   fishingRodTip?: THREE.Object3D;
   torch?: THREE.Group;
@@ -27,6 +34,11 @@ export interface HeroEquipmentHandles {
   wearBodyCloak?: THREE.Group | THREE.Mesh;
   wearAccessoryAmulet?: THREE.Group;
   builtinHeadAddonNodes?: THREE.Object3D[];
+  /** Runtime cache for custom imported GLB / Object Maker props held in Play Mode */
+  customHeldPropGroup?: THREE.Group | null;
+  customHeldPropPivot?: THREE.Group | null;
+  customHeldPropSig?: string | null;
+  customHeldPropScale?: number;
 }
 
 type BodyRegion =
@@ -606,6 +618,11 @@ function buildWearableAmuletGroup(
 function buildHeldItemsInAnchor(anchor: THREE.Group, heroScale: number): {
   sword: THREE.Group;
   axe: THREE.Group;
+  shovel: THREE.Group;
+  rake: THREE.Group;
+  hoe: THREE.Group;
+  broom: THREE.Group;
+  wateringCan: THREE.Group;
   fishingPole: THREE.Group;
   fishingRodTip: THREE.Object3D;
   torch: THREE.Group;
@@ -714,7 +731,96 @@ function buildHeldItemsInAnchor(anchor: THREE.Group, heroScale: number): {
   heldGeneric.visible = false;
   anchor.add(heldGeneric);
 
-  return { sword, axe, fishingPole, fishingRodTip, torch, heldGeneric };
+  // 6. Shovel
+  const shovel = new THREE.Group();
+  shovel.name = 'HeroEquip_Shovel';
+  shovel.rotation.x = -0.18;
+  shovel.visible = false;
+  const shShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.022 * hs, 0.028 * hs, 0.9 * hs, 6), axeWoodMat);
+  shShaft.rotation.x = Math.PI / 2;
+  shShaft.position.z = 0.34 * hs;
+  shShaft.castShadow = true;
+  const shBlade = new THREE.Mesh(new THREE.BoxGeometry(0.2 * hs, 0.028 * hs, 0.25 * hs), axeSteelMat);
+  shBlade.position.z = 0.85 * hs;
+  shBlade.castShadow = true;
+  shovel.add(shShaft, shBlade);
+  anchor.add(shovel);
+
+  // 7. Garden Rake
+  const rake = new THREE.Group();
+  rake.name = 'HeroEquip_Rake';
+  rake.rotation.x = -0.16;
+  rake.visible = false;
+  const rkShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.022 * hs, 0.026 * hs, 1.05 * hs, 6), axeWoodMat);
+  rkShaft.rotation.x = Math.PI / 2;
+  rkShaft.position.z = 0.4 * hs;
+  rkShaft.castShadow = true;
+  const rkBar = new THREE.Mesh(new THREE.BoxGeometry(0.36 * hs, 0.036 * hs, 0.036 * hs), axeSteelMat);
+  rkBar.position.z = 0.94 * hs;
+  rake.add(rkShaft, rkBar);
+  for (let ti = -2; ti <= 2; ti++) {
+    const tine = new THREE.Mesh(new THREE.CylinderGeometry(0.009 * hs, 0.006 * hs, 0.11 * hs, 4), axeSteelMat);
+    tine.position.set(ti * 0.075 * hs, -0.05 * hs, 0.94 * hs);
+    rake.add(tine);
+  }
+  anchor.add(rake);
+
+  // 8. Garden Hoe
+  const hoe = new THREE.Group();
+  hoe.name = 'HeroEquip_Hoe';
+  hoe.rotation.x = -0.16;
+  hoe.visible = false;
+  const hoeShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.022 * hs, 0.026 * hs, 0.98 * hs, 6), axeWoodMat);
+  hoeShaft.rotation.x = Math.PI / 2;
+  hoeShaft.position.z = 0.38 * hs;
+  hoeShaft.castShadow = true;
+  const hoeBlade = new THREE.Mesh(new THREE.BoxGeometry(0.16 * hs, 0.18 * hs, 0.028 * hs), axeSteelMat);
+  hoeBlade.position.set(0, -0.09 * hs, 0.88 * hs);
+  hoeBlade.rotation.x = 0.22;
+  hoeBlade.castShadow = true;
+  hoe.add(hoeShaft, hoeBlade);
+  anchor.add(hoe);
+
+  // 9. Birch Broom
+  const broom = new THREE.Group();
+  broom.name = 'HeroEquip_Broom';
+  broom.rotation.x = -0.16;
+  broom.visible = false;
+  const brStick = new THREE.Mesh(new THREE.CylinderGeometry(0.02 * hs, 0.024 * hs, 1.0 * hs, 6), axeWoodMat);
+  brStick.rotation.x = Math.PI / 2;
+  brStick.position.z = 0.38 * hs;
+  brStick.castShadow = true;
+  const brStrawMat = new THREE.MeshStandardMaterial({ color: '#EAB308', roughness: 0.9, flatShading: true });
+  const brBrush = new THREE.Mesh(new THREE.ConeGeometry(0.14 * hs, 0.31 * hs, 7), brStrawMat);
+  brBrush.rotation.x = -Math.PI / 2;
+  brBrush.scale.set(1.2, 1, 0.65);
+  brBrush.position.z = 0.94 * hs;
+  brBrush.castShadow = true;
+  broom.add(brStick, brBrush);
+  anchor.add(broom);
+
+  // 10. Copper Watering Can
+  const wateringCan = new THREE.Group();
+  wateringCan.name = 'HeroEquip_WateringCan';
+  wateringCan.position.set(0, -0.04 * hs, 0.08 * hs);
+  wateringCan.visible = false;
+  const copperMat = new THREE.MeshStandardMaterial({ color: '#D97706', roughness: 0.35, metalness: 0.65, flatShading: true });
+  const wcBody = new THREE.Mesh(new THREE.CylinderGeometry(0.12 * hs, 0.15 * hs, 0.23 * hs, 10), copperMat);
+  wcBody.position.set(0, -0.11 * hs, 0.04 * hs);
+  wcBody.castShadow = true;
+  const wcSpout = new THREE.Mesh(new THREE.CylinderGeometry(0.022 * hs, 0.04 * hs, 0.26 * hs, 6), copperMat);
+  wcSpout.position.set(0, -0.03 * hs, 0.22 * hs);
+  wcSpout.rotation.x = Math.PI / 3;
+  const wcRose = new THREE.Mesh(new THREE.CylinderGeometry(0.05 * hs, 0.022 * hs, 0.045 * hs, 8), goldMat);
+  wcRose.position.set(0, 0.04 * hs, 0.33 * hs);
+  wcRose.rotation.x = Math.PI / 3;
+  const wcHandle = new THREE.Mesh(new THREE.TorusGeometry(0.10 * hs, 0.016 * hs, 6, 10, Math.PI), copperMat);
+  wcHandle.rotation.y = Math.PI / 2;
+  wcHandle.position.set(0, 0, 0.04 * hs);
+  wateringCan.add(wcBody, wcSpout, wcRose, wcHandle);
+  anchor.add(wateringCan);
+
+  return { sword, axe, shovel, rake, hoe, broom, wateringCan, fishingPole, fishingRodTip, torch, heldGeneric };
 }
 
 /**
@@ -1090,6 +1196,43 @@ export function attachEquipmentToCustomModel(
   customShield.visible = false;
   leftHandAnchor.add(customShield);
 
+  // Off-hand Hunting Bow attached to Left Hand Anchor (right hand pulls bowstring!)
+  const customBow = new THREE.Group();
+  customBow.name = 'HeroEquip_Bow';
+  customBow.position.set(0.02 * heroScale, 0, 0.06 * heroScale);
+  customBow.visible = false;
+  const bowWoodMat = new THREE.MeshStandardMaterial({ color: '#8F5A32', roughness: 0.8, flatShading: true });
+  const bowSteelMat = new THREE.MeshStandardMaterial({ color: '#D0D7E2', roughness: 0.25, metalness: 0.88 });
+  const cBowCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, -0.45 * heroScale, -0.04 * heroScale),
+    new THREE.Vector3(0, -0.21 * heroScale, 0.11 * heroScale),
+    new THREE.Vector3(0, 0, 0.17 * heroScale),
+    new THREE.Vector3(0, 0.21 * heroScale, 0.11 * heroScale),
+    new THREE.Vector3(0, 0.45 * heroScale, -0.04 * heroScale),
+  ]);
+  const cBowStave = new THREE.Mesh(new THREE.TubeGeometry(cBowCurve, 12, 0.025 * heroScale, 6, false), bowWoodMat);
+  cBowStave.castShadow = true;
+  const cBowStringGeo = new THREE.BufferGeometry().setFromPoints([
+    new THREE.Vector3(0, 0.45 * heroScale, -0.04 * heroScale),
+    new THREE.Vector3(0, 0, -0.04 * heroScale),
+    new THREE.Vector3(0, -0.45 * heroScale, -0.04 * heroScale),
+  ]);
+  const cBowStringLine = new THREE.Line(cBowStringGeo, new THREE.LineBasicMaterial({ color: '#F8FAFC' }));
+  const cBowArrow = new THREE.Group();
+  cBowArrow.visible = false;
+  const cArrowShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.012 * heroScale, 0.012 * heroScale, 0.66 * heroScale, 5), bowWoodMat);
+  cArrowShaft.rotation.x = Math.PI / 2;
+  cArrowShaft.position.set(0.025 * heroScale, 0, 0.23 * heroScale);
+  const cArrowTip = new THREE.Mesh(new THREE.ConeGeometry(0.03 * heroScale, 0.085 * heroScale, 4), bowSteelMat);
+  cArrowTip.rotation.x = Math.PI / 2;
+  cArrowTip.position.set(0.025 * heroScale, 0, 0.58 * heroScale);
+  cBowArrow.add(cArrowShaft, cArrowTip);
+  customBow.userData.bowStringLine = cBowStringLine;
+  customBow.userData.bowArrowGroup = cBowArrow;
+  customBow.userData.bowScale = heroScale;
+  customBow.add(cBowStave, cBowStringLine, cBowArrow);
+  leftHandAnchor.add(customBow);
+
   // Match project visual style on all newly constructed equipment meshes
   applyBotwStyleToObject(headAnchor, visualStyle, { skipWorldSnow: true });
   applyBotwStyleToObject(cloakAnchor, visualStyle, { skipWorldSnow: true });
@@ -1108,6 +1251,12 @@ export function attachEquipmentToCustomModel(
     handGripR: handAnchor,
     sword: held.sword,
     axe: held.axe,
+    bow: customBow,
+    shovel: held.shovel,
+    rake: held.rake,
+    hoe: held.hoe,
+    broom: held.broom,
+    wateringCan: held.wateringCan,
     fishingPole: held.fishingPole,
     fishingRodTip: held.fishingRodTip,
     torch: held.torch,
@@ -1141,6 +1290,152 @@ function applyTintToHandle(node: THREE.Object3D, hex: string) {
   }
 }
 
+export const DEFAULT_PROP_GRIP_TRANSFORM: PropGripTransform = {
+  attachBodyPart: 'rightHand',
+  position: [0, 0, 0],
+  rotationDeg: [0, 0, 0],
+  scale: 1,
+};
+
+export function hasCustomPropGripOffset(grip: PropGripTransform | null | undefined): boolean {
+  if (!grip) return false;
+  const [px, py, pz] = grip.position ?? [0, 0, 0];
+  const [rx, ry, rz] = grip.rotationDeg ?? [0, 0, 0];
+  const sc = typeof grip.scale === 'number' ? grip.scale : 1;
+  return (
+    Math.abs(px) > 0.001 ||
+    Math.abs(py) > 0.001 ||
+    Math.abs(pz) > 0.001 ||
+    Math.abs(rx) > 0.1 ||
+    Math.abs(ry) > 0.1 ||
+    Math.abs(rz) > 0.1 ||
+    Math.abs(sc - 1) > 0.005
+  );
+}
+
+export function resolveItemGripTransform(
+  item: InventoryItemDef | null | undefined,
+  customAssets?: CustomAssetMeta[],
+  motionOverride?: PropGripTransform | null
+): PropGripTransform {
+  const assetMeta =
+    item?.customAssetId && customAssets
+      ? customAssets.find((a) => a.id === item.customAssetId)
+      : undefined;
+  const basePart =
+    motionOverride?.attachBodyPart ??
+    item?.gripTransform?.attachBodyPart ??
+    assetMeta?.gripTransform?.attachBodyPart ??
+    resolveItemAttachBodyPart(item, customAssets) ??
+    'rightHand';
+  const source = motionOverride ?? item?.gripTransform ?? assetMeta?.gripTransform;
+  if (!source) {
+    return {
+      attachBodyPart: basePart,
+      position: [0, 0, 0],
+      rotationDeg: [0, 0, 0],
+      scale: 1,
+    };
+  }
+  return {
+    attachBodyPart: basePart,
+    position: [
+      Number((source.position?.[0] ?? 0).toFixed(3)),
+      Number((source.position?.[1] ?? 0).toFixed(3)),
+      Number((source.position?.[2] ?? 0).toFixed(3)),
+    ],
+    rotationDeg: [
+      Number((source.rotationDeg?.[0] ?? 0).toFixed(1)),
+      Number((source.rotationDeg?.[1] ?? 0).toFixed(1)),
+      Number((source.rotationDeg?.[2] ?? 0).toFixed(1)),
+    ],
+    scale: Number(THREE.MathUtils.clamp(source.scale ?? 1, 0.15, 4.0).toFixed(2)),
+  };
+}
+
+export function applyPropGripTransformToPivot(
+  pivot: THREE.Object3D,
+  grip: PropGripTransform | null | undefined,
+  charScale = 1
+): void {
+  const safeScale = Math.max(0.25, charScale || 1);
+  if (!grip) {
+    pivot.position.set(0, 0, 0);
+    pivot.rotation.set(0, 0, 0, 'XYZ');
+    pivot.scale.setScalar(1);
+    return;
+  }
+  const [px, py, pz] = grip.position ?? [0, 0, 0];
+  const [rx, ry, rz] = grip.rotationDeg ?? [0, 0, 0];
+  const sc = THREE.MathUtils.clamp(grip.scale ?? 1, 0.15, 4.0);
+  pivot.position.set(px * safeScale, py * safeScale, pz * safeScale);
+  pivot.rotation.set(
+    THREE.MathUtils.degToRad(rx),
+    THREE.MathUtils.degToRad(ry),
+    THREE.MathUtils.degToRad(rz),
+    'XYZ'
+  );
+  pivot.scale.setScalar(sc);
+}
+
+export function readPropGripTransformFromPivot(
+  pivot: THREE.Object3D,
+  charScale = 1,
+  attachBodyPart?: ObjectAttachBodyPart
+): PropGripTransform {
+  const safeScale = Math.max(0.25, charScale || 1);
+  const avgScale = (Math.abs(pivot.scale.x) + Math.abs(pivot.scale.y) + Math.abs(pivot.scale.z)) / 3;
+  return {
+    attachBodyPart,
+    position: [
+      Number(THREE.MathUtils.clamp(pivot.position.x / safeScale, -1.5, 1.5).toFixed(3)),
+      Number(THREE.MathUtils.clamp(pivot.position.y / safeScale, -1.5, 1.5).toFixed(3)),
+      Number(THREE.MathUtils.clamp(pivot.position.z / safeScale, -1.5, 1.5).toFixed(3)),
+    ],
+    rotationDeg: [
+      Number(THREE.MathUtils.radToDeg(pivot.rotation.x).toFixed(1)),
+      Number(THREE.MathUtils.radToDeg(pivot.rotation.y).toFixed(1)),
+      Number(THREE.MathUtils.radToDeg(pivot.rotation.z).toFixed(1)),
+    ],
+    scale: Number(THREE.MathUtils.clamp(avgScale, 0.15, 4.0).toFixed(2)),
+  };
+}
+
+function applySavedGripOffsetToNativeHandle(
+  node: THREE.Object3D | undefined,
+  grip: PropGripTransform | null | undefined
+) {
+  if (!node) return;
+  if (!node.userData._baseGripCaptured) {
+    node.userData._baseGripCaptured = true;
+    node.userData._basePos = node.position.clone();
+    node.userData._baseRot = node.rotation.clone();
+    node.userData._baseScale = node.scale.clone();
+  }
+  const bp = node.userData._basePos as THREE.Vector3;
+  const br = node.userData._baseRot as THREE.Euler;
+  const bs = node.userData._baseScale as THREE.Vector3;
+  if (!grip || !hasCustomPropGripOffset(grip)) {
+    node.position.copy(bp);
+    node.rotation.copy(br);
+    node.scale.copy(bs);
+    return;
+  }
+  node.position.set(
+    bp.x + (grip.position?.[0] ?? 0),
+    bp.y + (grip.position?.[1] ?? 0),
+    bp.z + (grip.position?.[2] ?? 0)
+  );
+  node.rotation.set(
+    br.x + THREE.MathUtils.degToRad(grip.rotationDeg?.[0] ?? 0),
+    br.y + THREE.MathUtils.degToRad(grip.rotationDeg?.[1] ?? 0),
+    br.z + THREE.MathUtils.degToRad(grip.rotationDeg?.[2] ?? 0),
+    'XYZ'
+  );
+  const mult = THREE.MathUtils.clamp(grip.scale ?? 1, 0.15, 4.0);
+  node.scale.set(bs.x * mult, bs.y * mult, bs.z * mult);
+}
+
 export function syncHeroEquipmentVisuals(
   handles: HeroEquipmentHandles,
   opts: {
@@ -1154,6 +1449,9 @@ export function syncHeroEquipmentVisuals(
     isFishingActive: boolean;
     isGliding?: boolean;
     isBlocking?: boolean;
+    customAssets?: CustomAssetMeta[];
+    visualStyle?: VisualStyleId;
+    motionPropPlacement?: PropGripTransform | null;
   }
 ): void {
   const {
@@ -1167,29 +1465,115 @@ export function syncHeroEquipmentVisuals(
     isFishingActive,
     isGliding,
     isBlocking,
+    customAssets,
+    visualStyle = 'painterlyPBR',
+    motionPropPlacement,
   } = opts;
   const heldTool = heldDef?.toolKind ?? null;
   const showHandProp = !isGliding && (!isSwimming || isAttacking);
   const twoHandedHeld =
-    heldDef?.handedness === 'twoHand' || heldTool === 'axe' || heldTool === 'fishingPole';
+    heldDef?.handedness === 'twoHand' ||
+    heldTool === 'axe' ||
+    heldTool === 'bow' ||
+    heldTool === 'fishingPole' ||
+    heldTool === 'shovel' ||
+    heldTool === 'rake' ||
+    heldTool === 'hoe' ||
+    heldTool === 'broom';
 
-  if (handles.sword) handles.sword.visible = showHandProp && heldTool === 'sword';
-  if (handles.axe) handles.axe.visible = showHandProp && heldTool === 'axe';
+  // Custom imported GLB / Object Maker held prop support in Play Mode with saved PropGripTransform
+  const hasCustomGlbHeld = Boolean(heldDef?.customAssetId && getCachedAssetSync(heldDef.customAssetId));
+  const activeHeldGrip = heldDef
+    ? resolveItemGripTransform(heldDef, customAssets, motionPropPlacement)
+    : null;
+
+  if (hasCustomGlbHeld && heldDef && showHandProp) {
+    const targetAnchor =
+      activeHeldGrip?.attachBodyPart === 'leftHand'
+        ? handles.handGripL ?? handles.handGripR
+        : handles.handGripR ?? handles.handGripL;
+    const desiredSig = `${heldDef.id}|${heldDef.customAssetId}|${activeHeldGrip?.attachBodyPart ?? 'rightHand'}`;
+    if (targetAnchor) {
+      if (handles.customHeldPropSig !== desiredSig) {
+        if (handles.customHeldPropGroup) {
+          disposeAttachedGroup(handles.customHeldPropGroup);
+          handles.customHeldPropGroup = null;
+          handles.customHeldPropPivot = null;
+        }
+        const attachPart = activeHeldGrip?.attachBodyPart === 'leftHand' ? 'leftHand' : 'rightHand';
+        const built = buildNormalizedAttachmentMesh(heldDef, attachPart, 1, visualStyle, '');
+        const pivot = new THREE.Group();
+        pivot.name = 'PlayModePropGripPivot';
+        pivot.add(built);
+        targetAnchor.add(pivot);
+        handles.customHeldPropGroup = pivot;
+        handles.customHeldPropPivot = pivot;
+        handles.customHeldPropSig = desiredSig;
+      }
+      if (handles.customHeldPropPivot) {
+        handles.customHeldPropPivot.visible = true;
+        applyPropGripTransformToPivot(handles.customHeldPropPivot, activeHeldGrip, 1);
+      }
+    }
+  } else if (handles.customHeldPropPivot) {
+    handles.customHeldPropPivot.visible = false;
+  }
+
+  const showNativeHeld = showHandProp && !hasCustomGlbHeld;
+  if (handles.sword) {
+    handles.sword.visible = showNativeHeld && heldTool === 'sword';
+    if (handles.sword.visible) applySavedGripOffsetToNativeHandle(handles.sword, activeHeldGrip);
+  }
+  if (handles.axe) {
+    handles.axe.visible = showNativeHeld && heldTool === 'axe';
+    if (handles.axe.visible) applySavedGripOffsetToNativeHandle(handles.axe, activeHeldGrip);
+  }
+  if (handles.bow) {
+    handles.bow.visible = showNativeHeld && heldTool === 'bow';
+    if (handles.bow.visible) applySavedGripOffsetToNativeHandle(handles.bow, activeHeldGrip);
+  }
+  if (handles.shovel) {
+    handles.shovel.visible = showNativeHeld && heldTool === 'shovel';
+    if (handles.shovel.visible) applySavedGripOffsetToNativeHandle(handles.shovel, activeHeldGrip);
+  }
+  if (handles.rake) {
+    handles.rake.visible = showNativeHeld && heldTool === 'rake';
+    if (handles.rake.visible) applySavedGripOffsetToNativeHandle(handles.rake, activeHeldGrip);
+  }
+  if (handles.hoe) {
+    handles.hoe.visible = showNativeHeld && heldTool === 'hoe';
+    if (handles.hoe.visible) applySavedGripOffsetToNativeHandle(handles.hoe, activeHeldGrip);
+  }
+  if (handles.broom) {
+    handles.broom.visible = showNativeHeld && heldTool === 'broom';
+    if (handles.broom.visible) applySavedGripOffsetToNativeHandle(handles.broom, activeHeldGrip);
+  }
+  if (handles.wateringCan) {
+    handles.wateringCan.visible = showNativeHeld && heldTool === 'wateringCan';
+    if (handles.wateringCan.visible) {
+      applySavedGripOffsetToNativeHandle(handles.wateringCan, activeHeldGrip);
+    }
+  }
   if (handles.fishingPole) {
     handles.fishingPole.visible =
-      !isGliding && (showHandProp || isFishingActive) && heldTool === 'fishingPole';
+      !isGliding && (showNativeHeld || isFishingActive) && heldTool === 'fishingPole';
+    if (handles.fishingPole.visible) {
+      applySavedGripOffsetToNativeHandle(handles.fishingPole, activeHeldGrip);
+    }
   }
   if (handles.torch) {
-    const torchOn = showHandProp && heldTool === 'torch';
+    const torchOn = showNativeHeld && heldTool === 'torch';
     handles.torch.visible = torchOn;
+    if (torchOn) applySavedGripOffsetToNativeHandle(handles.torch, activeHeldGrip);
     const torchLight = handles.torch.userData.torchLight as THREE.PointLight | undefined;
     if (torchLight) torchLight.intensity = torchOn ? 5.2 : 0;
   }
   if (handles.heldGeneric) {
-    const isGenericHeld = Boolean(heldDef && !heldTool);
-    handles.heldGeneric.visible = showHandProp && isGenericHeld;
+    const isGenericHeld = Boolean(heldDef && !heldTool && !hasCustomGlbHeld);
+    handles.heldGeneric.visible = showNativeHeld && isGenericHeld;
     if (isGenericHeld && heldDef) {
       (handles.heldGeneric.material as THREE.MeshStandardMaterial).color.set(heldDef.colorHex);
+      applySavedGripOffsetToNativeHandle(handles.heldGeneric, activeHeldGrip);
     }
   }
   if (handles.shield) {
@@ -1297,6 +1681,7 @@ export function resolveItemAttachBodyPart(
     const meta = customAssets.find((a) => a.id === item.customAssetId);
     if (meta?.attachBodyPart) return meta.attachBodyPart;
   }
+  if (item.toolKind === 'bow') return 'leftHand';
   if (item.toolKind) return 'rightHand';
   if (item.wearSlot === 'offhand') return 'leftHand';
   if (item.wearSlot === 'head') return 'head';
@@ -1326,6 +1711,12 @@ function clearNativeHeroRigEquipment(heroRig: HeroRig | undefined) {
   if (!heroRig) return;
   if (heroRig.sword) heroRig.sword.visible = false;
   if (heroRig.axe) heroRig.axe.visible = false;
+  if (heroRig.bow) heroRig.bow.visible = false;
+  if (heroRig.shovel) heroRig.shovel.visible = false;
+  if (heroRig.rake) heroRig.rake.visible = false;
+  if (heroRig.hoe) heroRig.hoe.visible = false;
+  if (heroRig.broom) heroRig.broom.visible = false;
+  if (heroRig.wateringCan) heroRig.wateringCan.visible = false;
   if (heroRig.fishingPole) heroRig.fishingPole.visible = false;
   if (heroRig.torch) {
     heroRig.torch.visible = false;
@@ -1338,6 +1729,31 @@ function clearNativeHeroRigEquipment(heroRig: HeroRig | undefined) {
   if (heroRig.wearHeadCrown) heroRig.wearHeadCrown.visible = false;
   if (heroRig.wearBodyCloak) heroRig.wearBodyCloak.visible = false;
   if (heroRig.wearAccessoryAmulet) heroRig.wearAccessoryAmulet.visible = false;
+}
+
+export function setHeroBowDrawVisual(
+  handles: HeroEquipmentHandles | null | undefined,
+  draw01: number,
+  showArrow: boolean
+): void {
+  const bow = handles?.bow;
+  if (!bow) return;
+  const d = THREE.MathUtils.clamp(draw01, 0, 1);
+  const hs = Number(bow.userData.bowScale) || 1;
+  const strLine = bow.userData.bowStringLine as THREE.Line | undefined;
+  if (strLine) {
+    const pos = strLine.geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
+    if (pos && pos.count >= 3) {
+      const pullZ = (-0.04 - d * 0.34) * hs;
+      pos.setXYZ(1, 0, 0, pullZ);
+      pos.needsUpdate = true;
+    }
+  }
+  const arrowGrp = bow.userData.bowArrowGroup as THREE.Group | undefined;
+  if (arrowGrp) {
+    arrowGrp.visible = showArrow;
+    arrowGrp.position.z = -d * 0.32 * hs;
+  }
 }
 
 function findNamedBoneInRoot(
@@ -1609,6 +2025,29 @@ function buildNormalizedAttachmentMesh(
   return wrapper;
 }
 
+export function buildNormalizedCustomAssetPropMesh(
+  assetId: string,
+  part: ObjectAttachBodyPart,
+  charScale: number,
+  visualStyle: VisualStyleId,
+  targetBoneName: string
+): THREE.Group | null {
+  const cached = getCachedAssetSync(assetId);
+  if (!cached) return null;
+  const fakeItem: InventoryItemDef = {
+    id: `asset_${assetId}`,
+    name: 'Custom Prop',
+    category: 'tool',
+    colorHex: '#94A3B8',
+    icon: 'wrench',
+    description: '',
+    meshKind: 'sword',
+    customAssetId: assetId,
+    attachBodyPart: part,
+  };
+  return buildNormalizedAttachmentMesh(fakeItem, part, charScale, visualStyle, targetBoneName);
+}
+
 export function applyStudioInventoryAttachment(opts: {
   runtime: {
     descriptor: { target: { kind: string } };
@@ -1619,17 +2058,29 @@ export function applyStudioInventoryAttachment(opts: {
     quadrupedRig?: QuadrupedMonsterRig;
     customEquipmentHandles?: HeroEquipmentHandles | null;
     studioAttachedGroup?: THREE.Group | null;
+    activePropPivot?: THREE.Group | null;
+    activePropCharScale?: number;
   };
   item: InventoryItemDef | null;
   customAssets: CustomAssetMeta[];
   visualStyle: VisualStyleId;
+  gripOverride?: PropGripTransform | null;
+  forceEditablePivot?: boolean;
 }): void {
-  const { runtime, item, customAssets, visualStyle } = opts;
+  const {
+    runtime,
+    item,
+    customAssets,
+    visualStyle,
+    gripOverride,
+    forceEditablePivot = false,
+  } = opts;
 
   if (runtime.studioAttachedGroup) {
     disposeAttachedGroup(runtime.studioAttachedGroup);
     runtime.studioAttachedGroup = null;
   }
+  runtime.activePropPivot = null;
 
   clearNativeHeroRigEquipment(runtime.heroRig);
   if (runtime.customEquipmentHandles) {
@@ -1647,11 +2098,17 @@ export function applyStudioInventoryAttachment(opts: {
 
   if (!item) return;
 
-  const part = resolveItemAttachBodyPart(item, customAssets);
-  if (!part) return;
+  const effectiveGrip = resolveItemGripTransform(item, customAssets, gripOverride);
+  const part = effectiveGrip.attachBodyPart ?? resolveItemAttachBodyPart(item, customAssets) ?? 'rightHand';
+  const useCustomPivot =
+    forceEditablePivot ||
+    Boolean(item.customAssetId) ||
+    hasCustomPropGripOffset(effectiveGrip) ||
+    Boolean(gripOverride?.attachBodyPart);
 
   const isCustomGlbActor = runtime.descriptor.target.kind === 'customAsset';
   const matchesNativeSlot =
+    !useCustomPivot &&
     !item.customAssetId &&
     ((part === 'rightHand' && Boolean(item.toolKind)) ||
       (part === 'leftHand' && item.wearSlot === 'offhand') ||
@@ -1667,14 +2124,17 @@ export function applyStudioInventoryAttachment(opts: {
       );
     }
     syncHeroEquipmentVisuals(runtime.customEquipmentHandles, {
-      heldDef: part === 'rightHand' ? item : null,
-      offhandDef: part === 'leftHand' ? item : null,
+      heldDef: part === 'rightHand' || item.toolKind === 'bow' ? item : null,
+      offhandDef: part === 'leftHand' && item.toolKind !== 'bow' ? item : null,
       headDef: part === 'head' ? item : null,
       bodyDef: part === 'back' ? item : null,
       accDef: part === 'neck' ? item : null,
       isSwimming: false,
       isAttacking: false,
       isFishingActive: false,
+      customAssets,
+      visualStyle,
+      motionPropPlacement: effectiveGrip,
     });
     return;
   }
@@ -1683,6 +2143,7 @@ export function applyStudioInventoryAttachment(opts: {
   const hasBuiltInHeroHandles = Boolean(
     heroRig &&
       (heroRig.sword ||
+        heroRig.bow ||
         heroRig.shield ||
         heroRig.wearHeadHat ||
         heroRig.wearHeadCrown ||
@@ -1690,9 +2151,18 @@ export function applyStudioInventoryAttachment(opts: {
         heroRig.wearAccessoryAmulet)
   );
   if (hasBuiltInHeroHandles && heroRig && matchesNativeSlot) {
+    if (item.toolKind === 'bow' && heroRig.bow) {
+      heroRig.bow.visible = true;
+      return;
+    }
     if (part === 'rightHand') {
       if (item.toolKind === 'sword' && heroRig.sword) heroRig.sword.visible = true;
       else if (item.toolKind === 'axe' && heroRig.axe) heroRig.axe.visible = true;
+      else if (item.toolKind === 'shovel' && heroRig.shovel) heroRig.shovel.visible = true;
+      else if (item.toolKind === 'rake' && heroRig.rake) heroRig.rake.visible = true;
+      else if (item.toolKind === 'hoe' && heroRig.hoe) heroRig.hoe.visible = true;
+      else if (item.toolKind === 'broom' && heroRig.broom) heroRig.broom.visible = true;
+      else if (item.toolKind === 'wateringCan' && heroRig.wateringCan) heroRig.wateringCan.visible = true;
       else if (item.toolKind === 'fishingPole' && heroRig.fishingPole)
         heroRig.fishingPole.visible = true;
       else if (item.toolKind === 'torch' && heroRig.torch) {
@@ -1733,7 +2203,7 @@ export function applyStudioInventoryAttachment(opts: {
     }
   }
 
-  // Universal direct bone attachment for any custom object, NPC, buddy, baddie, monster, or custom body part
+  // Universal direct bone attachment with an editable propGripPivot in normalized studio meter space
   const targetBone = resolveAttachmentBone(runtime, part);
   const charHeight = Math.max(0.75, runtime.boundsSize.y || 1.65);
   const charScale = THREE.MathUtils.clamp(charHeight / 1.65, 0.55, 2.2);
@@ -1745,6 +2215,15 @@ export function applyStudioInventoryAttachment(opts: {
     (Math.abs(_s.x) + Math.abs(_s.y) + Math.abs(_s.z)) / 3
   );
 
+  const boneHost = new THREE.Group();
+  boneHost.name = 'StudioInventoryBoneHost';
+  boneHost.scale.setScalar(1 / avgBoneScale);
+
+  const gripPivot = new THREE.Group();
+  gripPivot.name = 'StudioPropGripPivot';
+  gripPivot.userData.isPropGripPivot = true;
+  gripPivot.userData.charScale = charScale;
+
   const attached = buildNormalizedAttachmentMesh(
     item,
     part,
@@ -1752,8 +2231,13 @@ export function applyStudioInventoryAttachment(opts: {
     visualStyle,
     targetBone.name ?? ''
   );
-  attached.scale.setScalar(1 / avgBoneScale);
-  targetBone.add(attached);
-  runtime.studioAttachedGroup = attached;
+  gripPivot.add(attached);
+  applyPropGripTransformToPivot(gripPivot, effectiveGrip, charScale);
+
+  boneHost.add(gripPivot);
+  targetBone.add(boneHost);
+  runtime.studioAttachedGroup = boneHost;
+  runtime.activePropPivot = gripPivot;
+  runtime.activePropCharScale = charScale;
 }
 

@@ -527,6 +527,269 @@ export function buildPropPresetMesh(preset: PropPresetId): THREE.Group {
     halo.userData.floatSpin = true;
 
     g.add(auraDisc, baseStep, midTier, runeRing, pillar, crownCap, crystal, halo);
+  } else if (preset === 'choppingLog') {
+    const atlas = getTerrainTextureAtlas();
+    const barkMat = new THREE.MeshStandardMaterial({
+      color: '#FFFFFF',
+      map: atlas.oakBark,
+      bumpMap: atlas.oakBarkBump,
+      bumpScale: 0.14,
+      roughness: 0.9,
+    });
+    const ringMat = new THREE.MeshStandardMaterial({
+      color: '#FFFFFF',
+      map: atlas.woodRings,
+      roughness: 0.8,
+    });
+    // Fluted chopping block pedestal
+    const blockGeo = createFlutedStumpGeometry(0.38, 0.48, 0.56);
+    const block = new THREE.Mesh(blockGeo, [barkMat, ringMat, barkMat]);
+    block.position.y = 0.28;
+    block.castShadow = true;
+    block.receiveShadow = true;
+    g.add(block);
+
+    // Whole firewood log resting upright on top ready to be split
+    const wholeLogGroup = new THREE.Group();
+    wholeLogGroup.position.set(0, 0.84, 0);
+    const logMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.21, 0.58, 10), [barkMat, ringMat, ringMat]);
+    logMesh.castShadow = true;
+    wholeLogGroup.add(logMesh);
+    g.add(wholeLogGroup);
+
+    // Two pre-built D-shaped split halves (hidden until chopped with an axe)
+    const makeHalf = (side: -1 | 1) => {
+      const halfGrp = new THREE.Group();
+      halfGrp.position.set(side * 0.04, 0.84, 0);
+      halfGrp.visible = false;
+      const halfCyl = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.19, 0.21, 0.58, 8, 1, false, side < 0 ? Math.PI : 0, Math.PI),
+        [barkMat, ringMat, ringMat]
+      );
+      halfCyl.castShadow = true;
+      const splitFace = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.39, 0.58),
+        new THREE.MeshStandardMaterial({ color: '#E8CFA8', roughness: 0.85, side: THREE.DoubleSide })
+      );
+      splitFace.rotation.y = side < 0 ? Math.PI / 2 : -Math.PI / 2;
+      halfGrp.add(halfCyl, splitFace);
+      return halfGrp;
+    };
+    const splitLeftGroup = makeHalf(-1);
+    const splitRightGroup = makeHalf(1);
+    g.add(splitLeftGroup, splitRightGroup);
+    g.userData.propKind = 'choppingLog';
+    g.userData.choppingLogParts = { wholeLogGroup, splitLeftGroup, splitRightGroup };
+  } else if (preset === 'pullLever') {
+    const ironMat = new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.4, metalness: 0.78, flatShading: true });
+    const gripMat = new THREE.MeshStandardMaterial({ color: '#DC2626', roughness: 0.45, flatShading: true });
+    const indicatorMat = new THREE.MeshStandardMaterial({
+      color: '#F59E0B',
+      emissive: '#D97706',
+      emissiveIntensity: 0.65,
+      roughness: 0.25,
+    });
+    const base = new THREE.Mesh(new THREE.BoxGeometry(0.74, 0.26, 0.62), darkStoneMat);
+    base.position.y = 0.13;
+    base.castShadow = true;
+    base.receiveShadow = true;
+    const housing = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.26, 0.42), ironMat);
+    housing.position.y = 0.34;
+    housing.castShadow = true;
+    const indicator = new THREE.Mesh(new THREE.OctahedronGeometry(0.11, 0), indicatorMat);
+    indicator.position.set(0, 0.36, 0.26);
+
+    const leverArmPivot = new THREE.Group();
+    leverArmPivot.position.set(0, 0.38, 0);
+    leverArmPivot.rotation.x = -0.58;
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.055, 0.92, 8), oakMat);
+    shaft.position.y = 0.46;
+    shaft.castShadow = true;
+    const knob = new THREE.Mesh(new THREE.SphereGeometry(0.12, 10, 8), gripMat);
+    knob.position.y = 0.94;
+    knob.castShadow = true;
+    leverArmPivot.add(shaft, knob);
+
+    g.add(base, housing, indicator, leverArmPivot);
+    g.userData.propKind = 'pullLever';
+    g.userData.leverParts = { leverArmPivot, indicatorMat };
+  } else if (preset === 'pullRope') {
+    const hempMat = new THREE.MeshStandardMaterial({ color: '#D6B67A', roughness: 0.9, flatShading: true });
+    const brassMat = new THREE.MeshStandardMaterial({ color: '#F59E0B', roughness: 0.3, metalness: 0.78 });
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 2.85, 8), oakMat);
+    post.position.set(-0.55, 1.42, 0);
+    post.castShadow = true;
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.16, 0.16), oakMat);
+    beam.position.set(-0.1, 2.75, 0);
+    beam.castShadow = true;
+    const brace = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.65, 0.12), oakMat);
+    brace.position.set(-0.34, 2.48, 0);
+    brace.rotation.z = -Math.PI / 4;
+    const pulley = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.08, 12), brassMat);
+    pulley.rotation.x = Math.PI / 2;
+    pulley.position.set(0.32, 2.66, 0);
+
+    const ropePivot = new THREE.Group();
+    ropePivot.position.set(0.32, 2.66, 0);
+    const ropeCord = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.042, 1.72, 7), hempMat);
+    ropeCord.position.y = -0.86;
+    ropeCord.castShadow = true;
+    const knot = new THREE.Mesh(new THREE.DodecahedronGeometry(0.08, 0), hempMat);
+    knot.position.y = -1.35;
+    const pullRing = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.025, 6, 12), brassMat);
+    pullRing.position.y = -1.76;
+    ropePivot.add(ropeCord, knot, pullRing);
+
+    g.add(post, beam, brace, pulley, ropePivot);
+    g.userData.propKind = 'pullRope';
+    g.userData.ropeParts = { ropePivot };
+  } else if (preset === 'bed') {
+    const mattressMat = new THREE.MeshStandardMaterial({ color: '#F8F4EC', roughness: 0.88 });
+    const quiltMat = new THREE.MeshStandardMaterial({ color: '#3B82F6', roughness: 0.82, flatShading: true });
+    const pillowMat = new THREE.MeshStandardMaterial({ color: '#FFFDF9', roughness: 0.85 });
+
+    for (const px of [-0.62, 0.62]) {
+      for (const pz of [-1.04, 1.04]) {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.62, 0.14), oakMat);
+        leg.position.set(px, 0.31, pz);
+        leg.castShadow = true;
+        g.add(leg);
+      }
+    }
+    const headboard = new THREE.Mesh(new THREE.BoxGeometry(1.38, 1.05, 0.12), oakMat);
+    headboard.position.set(0, 0.68, -1.04);
+    headboard.castShadow = true;
+    const footboard = new THREE.Mesh(new THREE.BoxGeometry(1.38, 0.62, 0.12), oakMat);
+    footboard.position.set(0, 0.46, 1.04);
+    footboard.castShadow = true;
+    const frame = new THREE.Mesh(new THREE.BoxGeometry(1.34, 0.18, 2.08), pineWoodMat);
+    frame.position.set(0, 0.36, 0);
+    frame.castShadow = true;
+    frame.receiveShadow = true;
+    const mattress = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.24, 1.94), mattressMat);
+    mattress.position.set(0, 0.56, 0);
+    mattress.castShadow = true;
+    mattress.receiveShadow = true;
+    const quilt = new THREE.Mesh(new THREE.BoxGeometry(1.26, 0.12, 1.32), quiltMat);
+    quilt.position.set(0, 0.64, 0.3);
+    quilt.castShadow = true;
+    const pillow = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.16, 0.42), pillowMat);
+    pillow.position.set(0, 0.72, -0.68);
+    pillow.rotation.x = 0.14;
+    pillow.castShadow = true;
+
+    g.add(headboard, footboard, frame, mattress, quilt, pillow);
+    g.userData.propKind = 'bed';
+    g.userData.sleepSurfaceY = 0.7;
+  } else if (preset === 'earthMound') {
+    const soilMat = new THREE.MeshStandardMaterial({ color: '#6B4423', roughness: 0.95, flatShading: true });
+    const darkPitMat = new THREE.MeshStandardMaterial({ color: '#2F1D10', roughness: 0.98 });
+
+    const moundGroup = new THREE.Group();
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(0.68, 10, 7, 0, Math.PI * 2, 0, Math.PI * 0.52), soilMat);
+    dome.scale.set(1.15, 0.58, 1.08);
+    dome.castShadow = true;
+    dome.receiveShadow = true;
+    moundGroup.add(dome);
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2 + 0.4;
+      const pebble = new THREE.Mesh(new THREE.DodecahedronGeometry(0.11, 0), stoneMat);
+      pebble.position.set(Math.cos(a) * 0.48, 0.09, Math.sin(a) * 0.46);
+      moundGroup.add(pebble);
+    }
+
+    const dugPitGroup = new THREE.Group();
+    dugPitGroup.visible = false;
+    const pitRim = new THREE.Mesh(new THREE.TorusGeometry(0.62, 0.14, 7, 14), soilMat);
+    pitRim.rotation.x = Math.PI / 2;
+    pitRim.position.y = 0.06;
+    const pitFloor = new THREE.Mesh(new THREE.CircleGeometry(0.56, 14), darkPitMat);
+    pitFloor.rotation.x = -Math.PI / 2;
+    pitFloor.position.y = 0.03;
+    dugPitGroup.add(pitRim, pitFloor);
+
+    g.add(moundGroup, dugPitGroup);
+    g.userData.propKind = 'earthMound';
+    g.userData.moundParts = { moundGroup, dugPitGroup };
+  } else if (preset === 'gardenPatch') {
+    const drySoilMat = new THREE.MeshStandardMaterial({ color: '#785032', roughness: 0.94 });
+    const sproutMat = new THREE.MeshStandardMaterial({ color: '#65A30D', roughness: 0.75, flatShading: true });
+    const lushLeafMat = new THREE.MeshStandardMaterial({ color: '#22C55E', roughness: 0.65, flatShading: true });
+    const borderL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.24, 1.85), oakMat);
+    borderL.position.set(-0.92, 0.12, 0);
+    const borderR = borderL.clone();
+    borderR.position.x = 0.92;
+    const borderF = new THREE.Mesh(new THREE.BoxGeometry(1.98, 0.24, 0.14), oakMat);
+    borderF.position.set(0, 0.12, 0.92);
+    const borderB = borderF.clone();
+    borderB.position.z = -0.92;
+    const soilMesh = new THREE.Mesh(new THREE.BoxGeometry(1.72, 0.14, 1.72), drySoilMat);
+    soilMesh.position.y = 0.07;
+    soilMesh.receiveShadow = true;
+
+    const sproutsGroup = new THREE.Group();
+    for (const [sx, sz] of [[-0.45, -0.45], [0.45, -0.45], [-0.45, 0.45], [0.45, 0.45], [0, 0]]) {
+      const shoot = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.22, 4), sproutMat);
+      shoot.position.set(sx, 0.22, sz);
+      sproutsGroup.add(shoot);
+    }
+
+    const bloomsGroup = new THREE.Group();
+    bloomsGroup.visible = false;
+    const flowerColors = ['#F43F5E', '#FACC15', '#A855F7', '#FB923C', '#EC4899'];
+    const coords: [number, number][] = [
+      [-0.48, -0.46],
+      [0.46, -0.42],
+      [-0.44, 0.46],
+      [0.48, 0.44],
+      [0, 0],
+    ];
+    coords.forEach(([fx, fz], idx) => {
+      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.036, 0.46, 5), lushLeafMat);
+      stem.position.set(fx, 0.34, fz);
+      const blossom = new THREE.Mesh(
+        new THREE.DodecahedronGeometry(0.16, 0),
+        new THREE.MeshStandardMaterial({ color: flowerColors[idx % flowerColors.length], roughness: 0.45, flatShading: true })
+      );
+      blossom.position.set(fx, 0.6, fz);
+      blossom.castShadow = true;
+      const leaf = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.24, 4), lushLeafMat);
+      leaf.position.set(fx + 0.09, 0.24, fz);
+      leaf.rotation.z = -0.7;
+      bloomsGroup.add(stem, blossom, leaf);
+    });
+
+    g.add(borderL, borderR, borderF, borderB, soilMesh, sproutsGroup, bloomsGroup);
+    g.userData.propKind = 'gardenPatch';
+    g.userData.gardenParts = { soilMesh, sproutsGroup, bloomsGroup };
+  } else if (preset === 'leafPile') {
+    const leafColors = ['#D97706', '#EA580C', '#DC2626', '#FACC15', '#B45309'];
+    const leafClusters: THREE.Group[] = [];
+    for (let i = 0; i < 14; i++) {
+      const a = (i / 14) * Math.PI * 2 + (i % 3) * 0.35;
+      const ringR = i < 4 ? 0.14 : i < 9 ? 0.38 : 0.64;
+      const height = i < 4 ? 0.28 : i < 9 ? 0.18 : 0.09;
+      const leafGrp = new THREE.Group();
+      leafGrp.position.set(Math.cos(a) * ringR, height, Math.sin(a) * ringR);
+      const leafMesh = new THREE.Mesh(
+        new THREE.DodecahedronGeometry(i < 4 ? 0.26 : 0.22, 0),
+        new THREE.MeshStandardMaterial({
+          color: leafColors[i % leafColors.length],
+          roughness: 0.85,
+          flatShading: true,
+        })
+      );
+      leafMesh.scale.set(1.3, 0.48, 1.15);
+      leafMesh.rotation.set((i % 5) * 0.25, a, ((i * 3) % 5) * 0.2);
+      leafMesh.castShadow = true;
+      leafMesh.receiveShadow = true;
+      leafGrp.add(leafMesh);
+      leafGrp.userData.basePos = leafGrp.position.clone();
+      g.add(leafGrp);
+      leafClusters.push(leafGrp);
+    }
+    g.userData.propKind = 'leafPile';
+    g.userData.leafClusters = leafClusters;
   } else {
     // signpost
     const post = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 2.05, 10, 4), oakMat);
@@ -883,6 +1146,110 @@ export function buildPickupItemMesh(meshKind: PickupMeshKind, colorHex: string):
       const strapR = strapL.clone();
       strapR.position.x = 0.17;
       holder.add(roll, stripe, strapL, strapR);
+      break;
+    }
+    case 'bow': {
+      const bowCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, -0.48, -0.08),
+        new THREE.Vector3(0, -0.24, 0.1),
+        new THREE.Vector3(0, 0, 0.16),
+        new THREE.Vector3(0, 0.24, 0.1),
+        new THREE.Vector3(0, 0.48, -0.08),
+      ]);
+      const stave = new THREE.Mesh(new THREE.TubeGeometry(bowCurve, 12, 0.032, 6, false), woodMat);
+      stave.castShadow = true;
+      const stringGeo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(0, -0.48, -0.08),
+        new THREE.Vector3(0, 0.48, -0.08),
+      ]);
+      const bowStr = new THREE.Line(
+        stringGeo,
+        new THREE.LineBasicMaterial({ color: '#F8FAFC' })
+      );
+      const arrowShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.72, 5), woodMat);
+      arrowShaft.rotation.x = Math.PI / 2;
+      arrowShaft.position.set(0.035, 0, 0.1);
+      const arrowTip = new THREE.Mesh(new THREE.ConeGeometry(0.04, 0.11, 4), steelMat);
+      arrowTip.rotation.x = Math.PI / 2;
+      arrowTip.position.set(0.035, 0, 0.48);
+      holder.add(stave, bowStr, arrowShaft, arrowTip);
+      break;
+    }
+    case 'shovel': {
+      const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.035, 0.92, 6), woodMat);
+      handle.position.y = 0.12;
+      handle.castShadow = true;
+      const dGrip = new THREE.Mesh(new THREE.TorusGeometry(0.075, 0.02, 6, 10), woodMat);
+      dGrip.position.y = 0.62;
+      const blade = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.3, 0.035), steelMat);
+      blade.position.y = -0.36;
+      blade.castShadow = true;
+      const tip = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.14, 4), steelMat);
+      tip.rotation.x = Math.PI;
+      tip.rotation.y = Math.PI / 4;
+      tip.scale.set(1.2, 1, 0.25);
+      tip.position.y = -0.54;
+      holder.rotation.z = -0.3;
+      holder.add(handle, dGrip, blade, tip);
+      break;
+    }
+    case 'rake': {
+      const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.032, 1.1, 6), woodMat);
+      handle.position.y = 0.1;
+      handle.castShadow = true;
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.045, 0.045), steelMat);
+      bar.position.y = -0.44;
+      holder.add(handle, bar);
+      for (let i = -2; i <= 2; i++) {
+        const tine = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.008, 0.14, 4), steelMat);
+        tine.position.set(i * 0.085, -0.5, 0.04);
+        tine.rotation.x = -0.45;
+        holder.add(tine);
+      }
+      holder.rotation.z = -0.3;
+      break;
+    }
+    case 'hoe': {
+      const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.034, 1.05, 6), woodMat);
+      handle.position.y = 0.08;
+      handle.castShadow = true;
+      const collar = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.08, 0.08), steelMat);
+      collar.position.y = -0.42;
+      const blade = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.035, 0.24), steelMat);
+      blade.position.set(0, -0.44, 0.13);
+      blade.rotation.x = 0.28;
+      blade.castShadow = true;
+      holder.rotation.z = -0.3;
+      holder.add(handle, collar, blade);
+      break;
+    }
+    case 'broom': {
+      const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.028, 1.05, 6), woodMat);
+      stick.position.y = 0.14;
+      stick.castShadow = true;
+      const strawMat = new THREE.MeshStandardMaterial({ color: '#EAB308', roughness: 0.9, flatShading: true });
+      const head = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.36, 7), strawMat);
+      head.scale.set(1.25, 1, 0.65);
+      head.position.y = -0.4;
+      head.castShadow = true;
+      holder.rotation.z = -0.3;
+      holder.add(stick, head);
+      break;
+    }
+    case 'wateringCan': {
+      const canMat = new THREE.MeshStandardMaterial({ color: colorHex || '#D97706', roughness: 0.35, metalness: 0.65, flatShading: true });
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.21, 0.34, 10), canMat);
+      body.castShadow = true;
+      const spout = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.055, 0.36, 6), canMat);
+      spout.position.set(0, 0.08, 0.28);
+      spout.rotation.x = Math.PI / 3;
+      const rose = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.032, 0.06, 8), goldMat);
+      rose.position.set(0, 0.19, 0.44);
+      rose.rotation.x = Math.PI / 3;
+      const topHandle = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.022, 6, 12, Math.PI), canMat);
+      topHandle.rotation.y = Math.PI / 2;
+      topHandle.position.y = 0.16;
+      holder.add(body, spout, rose, topHandle);
       break;
     }
     default: {

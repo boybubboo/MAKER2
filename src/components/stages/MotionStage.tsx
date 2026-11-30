@@ -9,8 +9,10 @@ import {
   Camera,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   CircleDot,
   Compass,
   Copy,
@@ -18,7 +20,9 @@ import {
   FlipHorizontal2,
   Ghost,
   GitCompare,
+  Info,
   KeyRound,
+  LayoutGrid,
   Layers,
   Link2,
   Lock,
@@ -89,11 +93,16 @@ import type {
   LogicChainStep,
   MotionActorCategory,
   MotionEasing,
+  MotionLibraryCategory,
   MotionRigArchetype,
+  MotionSequencePreset,
+  ObjectAttachBodyPart,
+  PropGripTransform,
   RigAnimationMode,
   SavedPosePreset,
   SlotMotionTuning,
 } from '../../types/maker';
+import { MOTION_LIBRARY_CATEGORIES } from '../../types/maker';
 import { uid } from '../../utils/terrain';
 import {
   analyzeLoopSeam,
@@ -108,23 +117,30 @@ import {
 } from '../shared/MotionEditorPanel';
 import { MotionAssignModal } from '../shared/MotionAssignModal';
 import { MixamoImportModal } from '../shared/MixamoImportModal';
+import { MotionBrowserPanel } from '../shared/MotionBrowserPanel';
+import { PropPlacementPanel } from '../shared/PropPlacementPanel';
 import {
   RigPreviewStage,
   type GizmoAxisFilter,
   type OnionSkinConfig,
+  type PropGizmoMode,
   type StageCameraPreset,
 } from '../shared/RigPreviewStage';
 import { SavedPosesSidebar } from '../shared/SavedPosesSidebar';
 import {
   buildStandardMotionPresetTemplate,
+  getMotionGuideInfo,
   getSlotsForActorCategory,
   MOTION_SLOT_META_BY_SLOT,
   STANDARD_MOTION_SLOTS,
 } from '../../data/motionLibrary';
 import { getProjectInventoryItems } from '../../data/registries';
 import {
+  DEFAULT_PROP_GRIP_TRANSFORM,
+  hasCustomPropGripOffset,
   OBJECT_BODY_PART_LABELS,
   resolveItemAttachBodyPart,
+  resolveItemGripTransform,
 } from '../../three/heroEquipmentAttachments';
 import {
   getRecommendedPropsForSlot,
@@ -567,9 +583,128 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     () => resolveItemAttachBodyPart(selectedInventoryItem, store.customAssets),
     [selectedInventoryItem, store.customAssets]
   );
+  const customPropAssets = useMemo(() => {
+    const linkedIds = new Set(
+      inventoryItems.map((i) => i.customAssetId).filter((v): v is string => Boolean(v))
+    );
+    return store.customAssets.filter(
+      (a) =>
+        (a.category === 'prop' || a.category === 'scenery' || Boolean(a.objectRecipe)) &&
+        !linkedIds.has(a.id)
+    );
+  }, [store.customAssets, inventoryItems]);
+  const selectedCustomPropAsset = useMemo(() => {
+    if (contextProps.heldObjectId?.startsWith('asset:')) {
+      const assetId = contextProps.heldObjectId.slice(6);
+      return store.customAssets.find((a) => a.id === assetId) ?? null;
+    }
+    if (selectedInventoryItem?.customAssetId) {
+      return store.customAssets.find((a) => a.id === selectedInventoryItem.customAssetId) ?? null;
+    }
+    return null;
+  }, [contextProps.heldObjectId, selectedInventoryItem, store.customAssets]);
+
+  // Interactive Prop Placement Mode state
+  const propImportInputRef = useRef<HTMLInputElement | null>(null);
+  const [propEditMode, setPropEditMode] = useState(false);
+  const [propGizmoMode, setPropGizmoMode] = useState<PropGizmoMode>('translate');
+  const [propGripDraft, setPropGripDraft] = useState<PropGripTransform>(() => ({
+    ...DEFAULT_PROP_GRIP_TRANSFORM,
+    position: [0, 0, 0],
+    rotationDeg: [0, 0, 0],
+  }));
+  const [propGripDirty, setPropGripDirty] = useState(false);
+  const [importingProp, setImportingProp] = useState(false);
+
+  const canPlaceActiveProp = Boolean(
+    contextProps.heldObjectId &&
+      contextProps.heldObjectId !== 'none' &&
+      contextProps.heldObjectId !== 'iceSkates'
+  );
+
+  // Sync propGripDraft whenever the equipped held object changes
+  useEffect(() => {
+    const heldId = contextProps.heldObjectId;
+    if (!heldId || heldId === 'none' || heldId === 'iceSkates') {
+      setPropEditMode(false);
+      setPropGripDirty(false);
+      setPropGripDraft({
+        attachBodyPart: 'rightHand',
+        position: [0, 0, 0],
+        rotationDeg: [0, 0, 0],
+        scale: 1,
+      });
+      return;
+    }
+    if (heldId.startsWith('inv:')) {
+      const item = inventoryItems.find((i) => i.id === heldId.slice(4)) ?? null;
+      const resolved = resolveItemGripTransform(item, store.customAssets);
+      setPropGripDraft(resolved);
+      setPropGripDirty(false);
+      return;
+    }
+    if (heldId.startsWith('asset:')) {
+      const meta = store.customAssets.find((a) => a.id === heldId.slice(6));
+      if (meta?.gripTransform) {
+        setPropGripDraft({
+          attachBodyPart: meta.gripTransform.attachBodyPart ?? meta.attachBodyPart ?? 'rightHand',
+          position: [...meta.gripTransform.position],
+          rotationDeg: [...meta.gripTransform.rotationDeg],
+          scale: meta.gripTransform.scale ?? 1,
+        });
+      } else {
+        setPropGripDraft({
+          attachBodyPart: meta?.attachBodyPart ?? 'rightHand',
+          position: [0, 0, 0],
+          rotationDeg: [0, 0, 0],
+          scale: 1,
+        });
+      }
+      setPropGripDirty(false);
+      return;
+    }
+    // Built-in studio prop
+    const defaultPart: ObjectAttachBodyPart =
+      heldId === 'bowAndArrow' || heldId === 'shield' ? 'leftHand' : 'rightHand';
+    setPropGripDraft({
+      attachBodyPart: defaultPart,
+      position: [0, 0, 0],
+      rotationDeg: [0, 0, 0],
+      scale: 1,
+    });
+    setPropGripDirty(false);
+  }, [contextProps.heldObjectId, inventoryItems, store.customAssets]);
+
+  // W / E / R shortcuts while Prop Placement Mode is active
+  useEffect(() => {
+    if (!propEditMode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const k = e.key.toLowerCase();
+      if (k === 'w') {
+        e.preventDefault();
+        setPropGizmoMode('translate');
+      } else if (k === 'e') {
+        e.preventDefault();
+        setPropGizmoMode('rotate');
+      } else if (k === 'r') {
+        e.preventDefault();
+        setPropGizmoMode('scale');
+      } else if (k === 'escape') {
+        setPropEditMode(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [propEditMode]);
+
   const [compareOriginal, setCompareOriginal] = useState(false);
   const [assignModalOpen, setAssignModalOpen] = useState(false);
   const [mixamoModalOpen, setMixamoModalOpen] = useState(false);
+  const [mixamoInitialMode, setMixamoInitialMode] = useState<'single' | 'bulk'>('single');
+  const [motionBrowserOpen, setMotionBrowserOpen] = useState(false);
 
   // Viewport display state
   const [cameraPreset, setCameraPreset] = useState<StageCameraPreset>('threeQuarter');
@@ -610,6 +745,9 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   const [leftSidebarTab, setLeftSidebarTab] = useState<'poses' | 'library'>('library');
   const [activeSavedPoseId, setActiveSavedPoseId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [draggingKeyframeId, setDraggingKeyframeId] = useState<string | null>(null);
+  const [motionGuideOpen, setMotionGuideOpen] = useState<boolean>(true);
+  const keyframeDragRef = useRef<{ id: string; startX: number; moved: boolean } | null>(null);
 
   // Chained Logic Motions Inspector state
   const [activeChainPresetId, setActiveChainPresetId] = useState<string>(BUILT_IN_LOGIC_CHAINS[0].id);
@@ -623,6 +761,9 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   const [chainPlaying, setChainPlaying] = useState<boolean>(true);
   const [chainSpeed, setChainSpeed] = useState<number>(1);
   const [addChainSlot, setAddChainSlot] = useState<CustomClipSlot>('walk');
+  const [addChainPresetId, setAddChainPresetId] = useState<string>('');
+  const [chainSequenceName, setChainSequenceName] = useState<string>(BUILT_IN_LOGIC_CHAINS[0].name);
+  const [chainSequenceCategory, setChainSequenceCategory] = useState<MotionLibraryCategory>('social');
 
   const trackRef = useRef<HTMLDivElement | null>(null);
   const chainTrackRef = useRef<HTMLDivElement | null>(null);
@@ -982,18 +1123,72 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   }, [studioMode, chainSteps, activeActorKey, runtimeInfo, effectiveRig]);
 
   const handleLoadChainPreset = useCallback(
-    (preset: LogicChainPreset) => {
+    (preset: { id: string; name: string; description?: string; category?: MotionLibraryCategory; steps: LogicChainStep[] }) => {
       const cloned = cloneChainSteps(preset.steps);
       setActiveChainPresetId(preset.id);
+      setChainSequenceName(preset.name);
+      if (preset.category) setChainSequenceCategory(preset.category);
       setChainSteps(cloned);
       setChainCursor({ activeIndex: 0, stepElapsed: 0 });
       setChainPlaying(true);
+      setStudioMode('chain');
       const chainSlot = cloned[0]?.slot ?? 'walk';
       const rec = getRecommendedPropsForSlot(
         cloned.some((s) => s.slot === 'drink') ? 'drink' : chainSlot
       );
       setContextProps((p) => ({ ...p, ...rec, inventoryItemId: null }));
       flashToast(`Loaded chain "${preset.name}"`);
+    },
+    [flashToast, setStudioMode]
+  );
+
+  const handleSaveCurrentChainSequence = useCallback(() => {
+    if (chainSteps.length === 0) return;
+    const cleanName = chainSequenceName.trim() || `Motion Sequence ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+    const existing = (store.currentProject?.motionSequences ?? []).find(
+      (s) => s.id === activeChainPresetId || s.name.toLowerCase() === cleanName.toLowerCase()
+    );
+    const seq: MotionSequencePreset = {
+      id: existing?.id ?? uid(),
+      name: cleanName,
+      description: chainSteps.map((s) => s.label).join(' → '),
+      category: chainSequenceCategory,
+      steps: cloneChainSteps(chainSteps),
+      loopSequence: false,
+      updatedAt: new Date().toISOString(),
+    };
+    store.saveMotionSequence(seq);
+    setActiveChainPresetId(seq.id);
+    flashToast(`Saved sequence "${seq.name}" (available in Logic & Library)`);
+  }, [
+    chainSteps,
+    chainSequenceName,
+    chainSequenceCategory,
+    activeChainPresetId,
+    store,
+    flashToast,
+  ]);
+
+  const handleAddPresetToChain = useCallback(
+    (preset: CustomMotionPreset) => {
+      const isBuiltInBrowser = preset.id.startsWith('builtin_browser_');
+      const newStep: LogicChainStep = {
+        id: uid(),
+        slot: preset.slot,
+        presetId: isBuiltInBrowser ? undefined : preset.id,
+        label: preset.name,
+        durationSec: Number(Math.max(0.8, Math.min(8.0, preset.duration || 1.6)).toFixed(1)),
+        transitionBlendSec: Number((preset.blendOutSec ?? 0.34).toFixed(2)),
+        heldHand: preset.slot === 'drink' || preset.slot === 'chopWood' || preset.slot === 'eat' ? 'right' : 'none',
+        waveOverlay: false,
+        upperBodyOnly: Boolean(preset.upperBodyFriendly && preset.slot === 'wave'),
+      };
+      setChainSteps((prev) => {
+        const next = [...prev, newStep];
+        setChainCursor({ activeIndex: next.length - 1, stepElapsed: 0 });
+        return next;
+      });
+      flashToast(`Added "${preset.name}" to Logic Chain`);
     },
     [flashToast]
   );
@@ -1115,6 +1310,10 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         playbackSpeed: chainSpeed,
         drinkEpisodeDuration:
           activeChainStep?.slot === 'drink' ? activeChainStep.durationSec : 12.0,
+        libraryPresets: [
+          { ...draft, id: '__studio_live_draft__' },
+          ...(store.currentProject?.customMotionLibrary ?? []),
+        ],
       };
     }
     if (compareOriginal && builtInOriginalPreset) {
@@ -1139,6 +1338,8 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       kind: 'poseSnapshot',
       bones: workingBones,
       hipsOffsetY: workingHipsY,
+      hipsHeightRef: draft.hipsHeightRef,
+      canonicalArmRestDeg: draft.canonicalArmRestDeg,
     };
   }, [
     boneNames.length,
@@ -1150,6 +1351,7 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     chainSpeed,
     activeChainStep?.slot,
     activeChainStep?.durationSec,
+    store.currentProject?.customMotionLibrary,
     compareOriginal,
     builtInOriginalPreset,
     isPlaying,
@@ -1415,6 +1617,27 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     [draft]
   );
 
+  const handleMoveKeyframeTime = useCallback(
+    (kfId: string, nextTimeRaw: number) => {
+      const clampedTime = Math.max(0, Math.min(1, Math.round(nextTimeRaw * 100) / 100));
+      setIsPlaying(false);
+      setActiveSavedPoseId(null);
+      setDraft((prev) => {
+        const nextKeys = prev.keyframes
+          .map((kf) => (kf.id === kfId ? { ...kf, time: clampedTime } : kf))
+          .sort((a, b) => a.time - b.time);
+        const nextDraft = { ...prev, keyframes: nextKeys, updatedAt: new Date().toISOString() };
+        const sampled = sampleMotionPresetToPose(nextDraft, clampedTime);
+        setWorkingBones(sampled.bones);
+        setWorkingHipsY(sampled.hipsOffsetY);
+        return nextDraft;
+      });
+      setPlayhead(clampedTime);
+      setIsDirtyPose(false);
+    },
+    []
+  );
+
   const handleTogglePlay = useCallback(() => {
     if (isPlaying) {
       if (!compareOriginal) {
@@ -1539,6 +1762,114 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     [flashToast]
   );
 
+  const handleSnapStartToIdle = useCallback(() => {
+    setIsPlaying(false);
+    setPropEditMode(false);
+    const captured = captureLivePoseRef.current?.('idle');
+    let idleBones: Record<string, BonePoseAngles> = {};
+    let idleHipsY = 0;
+    if (captured) {
+      for (const [k, v] of Object.entries(captured.bones)) {
+        idleBones[k] = [v[0], v[1], v[2]];
+      }
+      idleHipsY = captured.hipsOffsetY;
+    } else {
+      const boneMap = stageRig?.boneMap ?? effectiveRig?.boneMap ?? {};
+      const idleTpl = buildStandardMotionPresetTemplate('idle', boneMap, {
+        rigArchetype: activeArchetype,
+        actorCategory: selectedActor?.category,
+        availableBoneNames: boneNames,
+        hipsHeightRef: runtimeInfo?.hipsHeightRef,
+      });
+      const sampled = sampleMotionPresetToPose(idleTpl, 0);
+      idleBones = sampled.bones;
+      idleHipsY = sampled.hipsOffsetY;
+    }
+
+    setDraft((prev) => {
+      const sorted = [...prev.keyframes].sort((a, b) => a.time - b.time);
+      const zeroIdx = sorted.findIndex((kf) => kf.time <= 0.02);
+      const nextKeys: CustomPoseKeyframe[] =
+        zeroIdx >= 0
+          ? sorted.map((kf, idx) =>
+              idx === zeroIdx
+                ? { ...kf, time: 0, bones: idleBones, hipsOffsetY: idleHipsY }
+                : kf
+            )
+          : [
+              {
+                id: uid(),
+                time: 0,
+                bones: idleBones,
+                hipsOffsetY: idleHipsY,
+              },
+              ...sorted,
+            ];
+      return { ...prev, keyframes: nextKeys, updatedAt: new Date().toISOString() };
+    });
+    setPlayhead(0);
+    setWorkingBones(idleBones);
+    setWorkingHipsY(idleHipsY);
+    setIsDirtyPose(false);
+    flashToast('Snapped 0% keyframe to standing Idle pose');
+  }, [
+    activeArchetype,
+    boneNames,
+    effectiveRig?.boneMap,
+    flashToast,
+    runtimeInfo?.hipsHeightRef,
+    selectedActor?.category,
+    stageRig?.boneMap,
+  ]);
+
+  const handlePreviewWithIdleLeadIn = useCallback(() => {
+    setIsPlaying(false);
+    setPropEditMode(false);
+    // Commit current working edits into the draft before previewing Idle -> Draft -> Idle
+    const committed = buildFinalizedDraft(draft.id || uid(), draft.name);
+    setDraft(committed);
+    setIsDirtyPose(false);
+
+    const clipDur = Number(
+      Math.max(1.0, Math.min(8.0, committed.loop ? committed.duration * 2 : committed.duration)).toFixed(1)
+    );
+    const previewChain: LogicChainStep[] = [
+      {
+        id: uid(),
+        slot: 'idle',
+        label: 'Idle (Standing)',
+        durationSec: 1.2,
+        transitionBlendSec: 0.34,
+        heldHand: 'none',
+        waveOverlay: false,
+      },
+      {
+        id: uid(),
+        slot: committed.slot,
+        presetId: '__studio_live_draft__',
+        label: committed.name || 'Current Motion',
+        durationSec: clipDur,
+        transitionBlendSec: 0.36,
+        heldHand: 'none',
+        waveOverlay: false,
+      },
+      {
+        id: uid(),
+        slot: 'idle',
+        label: 'Idle (Return)',
+        durationSec: 1.4,
+        transitionBlendSec: 0.34,
+        heldHand: 'none',
+        waveOverlay: false,
+      },
+    ];
+    setChainSteps(previewChain);
+    setChainCursor({ activeIndex: 0, stepElapsed: 0 });
+    setChainPlaying(true);
+    setStudioMode('chain');
+    flashToast(`Previewing Idle → "${committed.name}" → Idle transition`);
+  }, [draft, flashToast, setStudioMode]);
+
   const buildFinalizedDraft = (presetId: string, name: string): CustomMotionPreset => {
     let keys = draft.keyframes;
     if (isDirtyPose || keys.length === 0) {
@@ -1563,6 +1894,12 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         ].sort((a, b) => a.time - b.time);
       }
     }
+    const includePropPlacement =
+      canPlaceActiveProp &&
+      (propGripDirty ||
+        hasCustomPropGripOffset(propGripDraft) ||
+        Boolean(contextProps.heldObjectId?.startsWith('inv:')) ||
+        Boolean(contextProps.heldObjectId?.startsWith('asset:')));
     return {
       ...draft,
       id: presetId,
@@ -1571,8 +1908,134 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       rigArchetype: activeArchetype,
       hipsHeightRef: runtimeInfo?.hipsHeightRef ?? draft.hipsHeightRef,
       keyframes: keys,
+      propPlacement: includePropPlacement
+        ? {
+            heldObjectId: contextProps.heldObjectId,
+            attachBodyPart: propGripDraft.attachBodyPart,
+            position: [...propGripDraft.position],
+            rotationDeg: [...propGripDraft.rotationDeg],
+            scale: propGripDraft.scale,
+          }
+        : draft.propPlacement,
       updatedAt: new Date().toISOString(),
     };
+  };
+
+  const handleImportPropGlb = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setImportingProp(true);
+    try {
+      const meta = await store.uploadCustomGlb(file, 'prop');
+      await loadCustomAssetToCache(meta.id, 'prop');
+      const itemId = `prop_${uid()}`;
+      const newItem = {
+        id: itemId,
+        name: meta.name,
+        category: 'tool' as const,
+        colorHex: '#94A3B8',
+        icon: 'wrench',
+        description: `Imported 3D prop (${meta.fileName})`,
+        meshKind: 'sword' as const,
+        customAssetId: meta.id,
+        attachBodyPart: 'rightHand' as ObjectAttachBodyPart,
+        gripTransform: {
+          attachBodyPart: 'rightHand' as ObjectAttachBodyPart,
+          position: [0, 0, 0] as [number, number, number],
+          rotationDeg: [0, 0, 0] as [number, number, number],
+          scale: 1,
+        },
+      };
+      store.addInventoryItem(newItem);
+      await store.updateCustomAssetMeta({
+        ...meta,
+        attachBodyPart: 'rightHand',
+        linkedInventoryItemId: itemId,
+        gripTransform: newItem.gripTransform,
+      });
+      setIsPlaying(false);
+      setStudioMode('pose');
+      setContextProps((p) => ({
+        ...p,
+        heldObjectId: `inv:${itemId}`,
+        inventoryItemId: null,
+      }));
+      setPropGripDraft(newItem.gripTransform);
+      setPropGripDirty(false);
+      setPropGizmoMode('translate');
+      setPropEditMode(true);
+      flashToast(`Imported "${meta.name}" — drag the 3D gizmo to place it in hand!`);
+    } catch {
+      flashToast('Could not import .GLB prop file');
+    } finally {
+      setImportingProp(false);
+    }
+  };
+
+  const persistPropGripToItemOrAsset = async (): Promise<boolean> => {
+    const savedGrip: PropGripTransform = {
+      attachBodyPart: propGripDraft.attachBodyPart ?? 'rightHand',
+      position: [...propGripDraft.position],
+      rotationDeg: [...propGripDraft.rotationDeg],
+      scale: propGripDraft.scale,
+    };
+    let persisted = false;
+    if (selectedInventoryItem) {
+      store.updateInventoryItem({
+        ...selectedInventoryItem,
+        attachBodyPart: savedGrip.attachBodyPart,
+        gripTransform: savedGrip,
+      });
+      persisted = true;
+    }
+    if (selectedCustomPropAsset) {
+      await store.updateCustomAssetMeta({
+        ...selectedCustomPropAsset,
+        attachBodyPart: savedGrip.attachBodyPart,
+        gripTransform: savedGrip,
+      });
+      persisted = true;
+    }
+    return persisted;
+  };
+
+  const handleSavePropGripOnly = async () => {
+    const persisted = await persistPropGripToItemOrAsset();
+    setDraft((prev) => ({
+      ...prev,
+      propPlacement: {
+        heldObjectId: contextProps.heldObjectId,
+        attachBodyPart: propGripDraft.attachBodyPart,
+        position: [...propGripDraft.position],
+        rotationDeg: [...propGripDraft.rotationDeg],
+        scale: propGripDraft.scale,
+      },
+    }));
+    setPropGripDirty(false);
+    if (persisted) {
+      flashToast('Saved prop grip to item & Play Mode');
+    } else {
+      flashToast('Applied prop placement to current motion draft');
+    }
+  };
+
+  const handleSaveGripAndMotion = async (openAssignAfter = false) => {
+    await persistPropGripToItemOrAsset();
+    setPropGripDirty(false);
+    if (!selectedActor) return;
+    const targetId = savedPresetId ?? uid();
+    const baseName = draft.name.trim() || `Custom ${draft.slot}`;
+    const finalized = buildFinalizedDraft(targetId, baseName);
+    setDraft(finalized);
+    setSavedPresetId(targetId);
+    setIsDirtyPose(false);
+    await store.saveUniversalMotionPreset(finalized, selectedActor.target, selectedAsset ?? undefined);
+    flashToast(`Saved prop grip & "${finalized.name}"`);
+    if (openAssignAfter) {
+      setPropEditMode(false);
+      setAssignModalOpen(true);
+    }
   };
 
   const handleSaveOverwrite = () => {
@@ -1613,7 +2076,23 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     setWorkingHipsY(startSample.hipsOffsetY);
     setIsDirtyPose(false);
     const rec = getRecommendedPropsForSlot(cloned.slot);
-    setContextProps((p) => ({ ...p, ...rec, inventoryItemId: null }));
+    if (cloned.propPlacement?.heldObjectId) {
+      setContextProps((p) => ({
+        ...p,
+        ...rec,
+        heldObjectId: cloned.propPlacement!.heldObjectId,
+        inventoryItemId: null,
+      }));
+      setPropGripDraft({
+        attachBodyPart: cloned.propPlacement.attachBodyPart ?? 'rightHand',
+        position: [...cloned.propPlacement.position],
+        rotationDeg: [...cloned.propPlacement.rotationDeg],
+        scale: cloned.propPlacement.scale ?? 1,
+      });
+      setPropGripDirty(false);
+    } else {
+      setContextProps((p) => ({ ...p, ...rec, inventoryItemId: null }));
+    }
   };
 
   const handleLoadMixamoPreset = (preset: CustomMotionPreset, summary: string) => {
@@ -2239,6 +2718,22 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             <>
               <button
                 type="button"
+                onClick={() => setMotionBrowserOpen(true)}
+                className="px-2.5 py-1.5 rounded-lg bg-[#7C5CFF] hover:bg-[#6A48F5] text-white font-extrabold text-xs inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+              >
+                <LayoutGrid size={12} />
+                <span>Motion Browser</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveCurrentChainSequence}
+                className="px-3 py-1.5 rounded-lg bg-[#20B46A] hover:bg-[#1A9E5C] text-white font-extrabold text-xs inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+              >
+                <Save size={12} />
+                <span>Save Sequence</span>
+              </button>
+              <button
+                type="button"
                 onClick={handleAutoSmoothAllSeams}
                 className="px-3 py-1.5 rounded-lg bg-[#06B6D4] hover:bg-[#0891B2] text-slate-950 font-extrabold text-xs inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
               >
@@ -2249,6 +2744,9 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                 type="button"
                 onClick={() => {
                   const orig =
+                    (store.currentProject?.motionSequences ?? []).find(
+                      (c) => c.id === activeChainPresetId
+                    ) ??
                     BUILT_IN_LOGIC_CHAINS.find((c) => c.id === activeChainPresetId) ??
                     BUILT_IN_LOGIC_CHAINS[0];
                   handleLoadChainPreset(orig);
@@ -2371,15 +2869,29 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           {studioMode !== 'actions' && studioMode !== 'chain' && (
             <>
               {hasRig && (
-                <button
-                  type="button"
-                  onClick={() => setMixamoModalOpen(true)}
-                  title="Import a Mixamo .fbx or .glb motion clip (or bake an embedded GLB clip) onto the timeline"
-                  className="px-2.5 py-1.5 rounded-lg bg-[#7C5CFF]/12 hover:bg-[#7C5CFF]/22 text-[#7C5CFF] dark:text-[#C4B5FD] border border-[#7C5CFF]/25 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap"
-                >
-                  <Film size={12} />
-                  <span>Mixamo FBX</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setMotionBrowserOpen(true)}
+                    title="Browse categorized motions with animated thumbnails, bulk Mixamo import, and saved sequences"
+                    className="px-2.5 py-1.5 rounded-lg bg-[#06B6D4]/15 hover:bg-[#06B6D4]/25 text-[#0891B2] dark:text-[#22D3EE] border border-[#06B6D4]/30 text-xs font-extrabold inline-flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <LayoutGrid size={12} />
+                    <span>Motion Browser</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMixamoInitialMode('bulk');
+                      setMixamoModalOpen(true);
+                    }}
+                    title="Import one or many Mixamo .fbx / .glb clips into your universal motion library"
+                    className="px-2.5 py-1.5 rounded-lg bg-[#7C5CFF]/12 hover:bg-[#7C5CFF]/22 text-[#7C5CFF] dark:text-[#C4B5FD] border border-[#7C5CFF]/25 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <Film size={12} />
+                    <span>Mixamo Import</span>
+                  </button>
+                </>
               )}
               <input
                 ref={fileInputRef}
@@ -2521,13 +3033,98 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
 
           {studioMode === 'chain' ? (
             <div className="space-y-4">
+              {/* Save Sequence Metadata */}
+              <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-[#12151E] border border-slate-200/70 dark:border-white/[0.08] space-y-2">
+                <div className="text-[11px] font-bold text-slate-500 dark:text-[#949BB0]">
+                  Sequence Name &amp; Category
+                </div>
+                <input
+                  type="text"
+                  value={chainSequenceName}
+                  onChange={(e) => setChainSequenceName(e.target.value)}
+                  placeholder="e.g. Tavern Drink & Wave"
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#1F2430] border border-slate-200/80 dark:border-white/[0.08] text-xs font-bold"
+                />
+                <div className="flex items-center gap-1.5">
+                  <select
+                    value={chainSequenceCategory}
+                    onChange={(e) => setChainSequenceCategory(e.target.value as MotionLibraryCategory)}
+                    aria-label="Sequence category"
+                    className="flex-1 px-2 py-1.5 rounded-lg bg-white dark:bg-[#1F2430] border border-slate-200/80 dark:border-white/[0.08] text-xs font-semibold"
+                  >
+                    {MOTION_LIBRARY_CATEGORIES.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={handleSaveCurrentChainSequence}
+                    className="px-2.5 py-1.5 rounded-lg bg-[#20B46A] hover:bg-[#1A9E5C] text-white text-xs font-extrabold inline-flex items-center gap-1 shrink-0"
+                  >
+                    <Save size={11} />
+                    <span>Save</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Saved Custom Motion Sequences */}
+              {(store.currentProject?.motionSequences ?? []).length > 0 && (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-[11px] font-bold text-slate-500 dark:text-[#949BB0]">
+                    <span>Saved Sequences ({(store.currentProject?.motionSequences ?? []).length})</span>
+                    <span className="text-[10px] text-[#20B46A]">Logic Ready</span>
+                  </div>
+                  <div className="space-y-1.5 max-h-40 overflow-y-auto maker-scroll pr-0.5">
+                    {(store.currentProject?.motionSequences ?? []).map((seq) => {
+                      const active = activeChainPresetId === seq.id;
+                      return (
+                        <div
+                          key={seq.id}
+                          className={`p-2 rounded-xl border transition-colors flex items-start justify-between gap-1.5 ${
+                            active
+                              ? 'border-[#20B46A] bg-[#20B46A]/10'
+                              : 'border-slate-200/70 dark:border-white/[0.08] bg-slate-50 dark:bg-[#12151E]'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleLoadChainPreset(seq)}
+                            className="min-w-0 flex-1 text-left"
+                          >
+                            <div className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                              {seq.name}
+                            </div>
+                            <div className="text-[10px] text-slate-500 dark:text-[#949BB0] truncate">
+                              {seq.steps.length} steps · {seq.category}
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              store.deleteMotionSequence(seq.id);
+                              flashToast(`Deleted sequence "${seq.name}"`);
+                            }}
+                            title="Delete saved sequence"
+                            className="p-1 rounded text-slate-400 hover:text-[#F2545B]"
+                          >
+                            <Trash2 size={11} />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {/* Built-in Chained Logic Presets */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between text-[11px] font-bold text-slate-500 dark:text-[#949BB0]">
                   <span>Chained Logic Presets ({BUILT_IN_LOGIC_CHAINS.length})</span>
                   <span className="text-[10px] text-[#06B6D4]">Load Sequence</span>
                 </div>
-                <div className="space-y-1.5 max-h-56 overflow-y-auto maker-scroll pr-0.5">
+                <div className="space-y-1.5 max-h-44 overflow-y-auto maker-scroll pr-0.5">
                   {BUILT_IN_LOGIC_CHAINS.map((preset) => {
                     const active = activeChainPresetId === preset.id;
                     return (
@@ -2659,6 +3256,38 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                     <span>Add</span>
                   </button>
                 </div>
+
+                {(store.currentProject?.customMotionLibrary ?? []).length > 0 && (
+                  <div className="flex items-center gap-1.5 pt-1">
+                    <select
+                      value={addChainPresetId}
+                      onChange={(e) => setAddChainPresetId(e.target.value)}
+                      aria-label="Choose Mixamo or custom library motion to append to chain"
+                      className="flex-1 min-w-0 px-2 py-1.5 rounded-lg bg-slate-100 dark:bg-[#1F2430] border border-slate-200/70 dark:border-white/[0.08] text-xs font-semibold"
+                    >
+                      <option value="">Pick Library / Mixamo motion…</option>
+                      {(store.currentProject?.customMotionLibrary ?? []).map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name} ({p.duration.toFixed(1)}s)
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={!addChainPresetId}
+                      onClick={() => {
+                        const found = (store.currentProject?.customMotionLibrary ?? []).find(
+                          (p) => p.id === addChainPresetId
+                        );
+                        if (found) handleAddPresetToChain(found);
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-[#06B6D4] hover:bg-[#0891B2] disabled:opacity-40 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                    >
+                      <Plus size={12} />
+                      <span>Clip</span>
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           ) : (
@@ -2869,11 +3498,38 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                 ANIMATION
               </span>
               <select
-                value={
-                  studioMode === 'chain' && activeChainStep ? activeChainStep.slot : draft.slot
-                }
+                value={(() => {
+                  if (studioMode === 'chain' && activeChainStep) {
+                    if (
+                      activeChainStep.presetId &&
+                      savedPresets.some((p) => p.id === activeChainStep.presetId)
+                    ) {
+                      return `preset:${activeChainStep.presetId}`;
+                    }
+                    return `slot:${activeChainStep.slot}`;
+                  }
+                  if (savedPresetId && savedPresets.some((p) => p.id === savedPresetId)) {
+                    return `preset:${savedPresetId}`;
+                  }
+                  return `slot:${draft.slot}`;
+                })()}
                 onChange={(e) => {
-                  const nextSlot = e.target.value as CustomClipSlot;
+                  const val = e.target.value;
+                  if (val.startsWith('preset:')) {
+                    const targetId = val.slice(7);
+                    const found =
+                      savedPresets.find((p) => p.id === targetId) ??
+                      (store.currentProject?.customMotionLibrary ?? []).find(
+                        (p) => p.id === targetId
+                      );
+                    if (found) {
+                      handleLoadPreset(found);
+                      setIsPlaying(found.keyframes.length >= 2);
+                      flashToast(`Loaded "${found.name}"`);
+                    }
+                    return;
+                  }
+                  const nextSlot = (val.startsWith('slot:') ? val.slice(5) : val) as CustomClipSlot;
                   if (studioMode === 'gait') {
                     setDraft((prev) => ({ ...prev, slot: nextSlot }));
                     setContextProps((p) => ({
@@ -2888,9 +3544,31 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                 aria-label="Animation"
                 className="w-full px-2.5 py-1.5 rounded-lg bg-[#222736] hover:bg-[#282E40] text-white text-xs font-extrabold border border-white/15 focus:outline-none focus:border-[#7C5CFF] cursor-pointer"
               >
+                {savedPresets.length > 0 && (
+                  <optgroup label={`Imported & Saved Motions (${savedPresets.length})`}>
+                    {[...savedPresets]
+                      .sort((a, b) => {
+                        const rank = (p: CustomMotionPreset) =>
+                          p.sourceType === 'mixamo' ? 0 : p.sourceType === 'custom' ? 1 : 2;
+                        return rank(a) - rank(b);
+                      })
+                      .map((preset) => {
+                        const slotShort =
+                          SLOT_OPTIONS.find((s) => s.slot === preset.slot)?.short ?? preset.slot;
+                        const isAssigned =
+                          resolvedActorLibrary.defaultSlotPresets?.[preset.slot] === preset.id;
+                        return (
+                          <option key={preset.id} value={`preset:${preset.id}`}>
+                            {isAssigned ? '★ ' : ''}
+                            {preset.name} ({slotShort})
+                          </option>
+                        );
+                      })}
+                  </optgroup>
+                )}
                 <optgroup label={`${selectedActor?.category?.toUpperCase() ?? 'ACTOR'} Moves`}>
                   {revealedSlots.map((opt) => (
-                    <option key={opt.slot} value={opt.slot}>
+                    <option key={opt.slot} value={`slot:${opt.slot}`}>
                       {opt.label}
                     </option>
                   ))}
@@ -2898,7 +3576,7 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                 <optgroup label="All Motion Slots">
                   {SLOT_OPTIONS.filter((o) => !revealedSlots.some((r) => r.slot === o.slot)).map(
                     (opt) => (
-                      <option key={opt.slot} value={opt.slot}>
+                      <option key={opt.slot} value={`slot:${opt.slot}`}>
                         {opt.label}
                       </option>
                     )
@@ -2934,17 +3612,70 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                   <optgroup label="Project Inventory">
                     {inventoryItems.map((item) => {
                       const part = resolveItemAttachBodyPart(item, store.customAssets);
-                      const partLabel = part ? OBJECT_BODY_PART_LABELS[part] : 'Unassigned';
+                      const partLabel = part ? OBJECT_BODY_PART_LABELS[part] : 'Right Hand';
                       return (
                         <option key={item.id} value={`inv:${item.id}`}>
+                          {item.gripTransform ? '✓ ' : ''}
                           {item.name} ({partLabel})
                         </option>
                       );
                     })}
                   </optgroup>
                 )}
+                {customPropAssets.length > 0 && (
+                  <optgroup label="Custom 3D Props">
+                    {customPropAssets.map((asset) => (
+                      <option key={asset.id} value={`asset:${asset.id}`}>
+                        {asset.gripTransform ? '✓ ' : ''}
+                        {asset.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
               </select>
             </label>
+
+            <input
+              ref={propImportInputRef}
+              type="file"
+              accept=".glb,.gltf"
+              className="hidden"
+              onChange={(e) => void handleImportPropGlb(e)}
+            />
+            <button
+              type="button"
+              disabled={importingProp}
+              onClick={() => propImportInputRef.current?.click()}
+              title="Import any .GLB / .GLTF 3D prop directly into the character's hand"
+              className="px-2.5 py-1.5 rounded-lg bg-[#222736] hover:bg-[#2B3246] border border-[#34D399]/35 text-[#34D399] hover:text-white text-[11px] font-extrabold inline-flex items-center gap-1 whitespace-nowrap disabled:opacity-50"
+            >
+              <Upload size={11} />
+              <span>{importingProp ? 'Importing…' : 'Import Prop'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={!canPlaceActiveProp}
+              onClick={() => {
+                if (!canPlaceActiveProp) return;
+                setIsPlaying(false);
+                setStudioMode('pose');
+                setPropEditMode((v) => !v);
+              }}
+              title={
+                canPlaceActiveProp
+                  ? 'Move, rotate & scale the held prop directly in the character hand and save its grip'
+                  : 'Select or import a held object first to place it'
+              }
+              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold inline-flex items-center gap-1 whitespace-nowrap transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                propEditMode
+                  ? 'bg-[#20B46A] text-white shadow-sm ring-2 ring-[#34D399]/40'
+                  : 'bg-[#222736] hover:bg-[#2B3246] text-white border border-white/15'
+              }`}
+            >
+              <Box size={11} />
+              <span>{propEditMode ? 'Placing Prop' : 'Place Prop'}</span>
+            </button>
 
             <label className="flex flex-col gap-0.5 min-w-[175px] flex-1 max-w-[260px]">
               <span className="text-[10px] font-black tracking-[0.12em] uppercase text-[#FBBF24]">
@@ -3045,8 +3776,18 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             gizmoSize={GIZMO_SIZE_MAP[gizmoSizePreset]}
             gizmoAxisFilter={gizmoAxisFilter}
             lockCameraOrbit={lockCameraOrbit}
+            propEditMode={propEditMode && canPlaceActiveProp && studioMode === 'pose' && !isPlaying}
+            propGizmoMode={propGizmoMode}
+            propGripOverride={canPlaceActiveProp ? propGripDraft : null}
+            onPropGripChange={(next) => {
+              setPropGripDraft(next);
+              setPropGripDirty(true);
+            }}
             containerClassName="w-full h-full"
-            onSelectPoseBone={handleSelectBone}
+            onSelectPoseBone={(bName) => {
+              setPropEditMode(false);
+              handleSelectBone(bName);
+            }}
             onGizmoRotateBone={handleChangeBoneAngles}
             onPlayheadTick={setPlayhead}
             captureLivePoseRef={captureLivePoseRef}
@@ -3056,6 +3797,49 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               setRuntimeState({ actorId: activeActorKey, ...info });
             }}
           />
+          )}
+
+          {propEditMode && canPlaceActiveProp && studioMode === 'pose' && (
+            <PropPlacementPanel
+              propName={
+                selectedInventoryItem?.name ??
+                selectedCustomPropAsset?.name ??
+                STUDIO_HELD_OBJECT_OPTIONS.find((o) => o.id === contextProps.heldObjectId)?.label ??
+                'Held Prop'
+              }
+              propSourceLabel={
+                selectedInventoryItem
+                  ? selectedInventoryItem.customAssetId
+                    ? 'Imported 3D Inventory Prop · Saved to Play Mode'
+                    : 'Project Inventory Item · Saved to Play Mode'
+                  : selectedCustomPropAsset
+                  ? 'Custom 3D Asset · Saved to Asset Library'
+                  : 'Studio Prop · Saved to Motion Preset'
+              }
+              canPersistToItemOrAsset={Boolean(selectedInventoryItem || selectedCustomPropAsset)}
+              gizmoMode={propGizmoMode}
+              grip={propGripDraft}
+              dirty={propGripDirty}
+              onChangeGizmoMode={setPropGizmoMode}
+              onChangeGrip={(next) => {
+                setPropGripDraft(next);
+                setPropGripDirty(true);
+              }}
+              onResetGrip={() => {
+                setPropGripDraft((prev) => ({
+                  ...prev,
+                  position: [0, 0, 0],
+                  rotationDeg: [0, 0, 0],
+                  scale: 1,
+                }));
+                setPropGripDirty(true);
+              }}
+              onSavePropGripOnly={() => void handleSavePropGripOnly()}
+              onSaveGripAndMotion={() => void handleSaveGripAndMotion(false)}
+              onSaveAndAssignMotion={() => void handleSaveGripAndMotion(true)}
+              onImportPropClick={() => propImportInputRef.current?.click()}
+              onDoneToPoseMode={() => setPropEditMode(false)}
+            />
           )}
 
           {/* Compact Top-Left Camera Controls + Orbit Lock for Touch */}
@@ -3807,6 +4591,105 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             </div>
           ) : (
             <>
+              {/* Current Motion Info, Blend & Chain Guide */}
+              {(() => {
+                const guide = getMotionGuideInfo(draft.slot);
+                const meta = MOTION_SLOT_META_BY_SLOT[draft.slot];
+                return (
+                  <div className="rounded-2xl bg-slate-50 dark:bg-[#12151E] border border-slate-200/75 dark:border-white/[0.08] overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => setMotionGuideOpen((v) => !v)}
+                      className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left hover:bg-slate-100/80 dark:hover:bg-white/[0.04] transition-colors"
+                    >
+                      <div className="min-w-0 flex items-center gap-1.5">
+                        <Info size={13} className="text-[#38BDF8] shrink-0" />
+                        <span className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                          Motion Guide · {meta?.label ?? draft.slot}
+                        </span>
+                      </div>
+                      {motionGuideOpen ? (
+                        <ChevronUp size={13} className="text-slate-400 shrink-0" />
+                      ) : (
+                        <ChevronDown size={13} className="text-slate-400 shrink-0" />
+                      )}
+                    </button>
+
+                    {motionGuideOpen && (
+                      <div className="px-3 pb-3 pt-1 space-y-2 border-t border-slate-200/60 dark:border-white/[0.06] text-[11px] leading-relaxed">
+                        <div>
+                          <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-[#8E96AB]">
+                            Before Action Starts
+                          </div>
+                          <p className="text-slate-700 dark:text-[#CBD5E1]">{guide.preActionState}</p>
+                        </div>
+
+                        <div>
+                          <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-[#8E96AB]">
+                            How It Triggers &amp; Blends
+                          </div>
+                          <p className="text-slate-700 dark:text-[#CBD5E1]">{guide.triggerAndBlend}</p>
+                        </div>
+
+                        {guide.reactiveObjects.length > 0 && (
+                          <div>
+                            <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-[#8E96AB] mb-1">
+                              Reactive Objects &amp; Tools
+                            </div>
+                            <div className="flex flex-wrap gap-1">
+                              {guide.reactiveObjects.map((obj) => (
+                                <span
+                                  key={obj}
+                                  className="px-1.5 py-0.5 rounded-md bg-[#F59E0B]/12 text-[#B45309] dark:text-[#FCD34D] text-[10px] font-semibold"
+                                >
+                                  {obj}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="space-y-1">
+                          <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-[#8E96AB]">
+                            Chain Suggestions (Click to Open)
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1">
+                            <span className="text-[10px] font-bold text-slate-400 mr-0.5">Before:</span>
+                            {guide.recommendedChainPrev.map((s) => (
+                              <button
+                                key={`prev_${s}`}
+                                type="button"
+                                onClick={() => handleRevealPremadeSlot(s, false)}
+                                className="px-1.5 py-0.5 rounded bg-[#06B6D4]/15 hover:bg-[#06B6D4]/28 text-[#0E7490] dark:text-[#22D3EE] text-[10px] font-bold transition-colors"
+                              >
+                                {MOTION_SLOT_META_BY_SLOT[s]?.label.replace(/ \(.*\)$/, '') ?? s}
+                              </button>
+                            ))}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1">
+                            <span className="text-[10px] font-bold text-slate-400 mr-0.5">After:</span>
+                            {guide.recommendedChainNext.map((s) => (
+                              <button
+                                key={`next_${s}`}
+                                type="button"
+                                onClick={() => handleRevealPremadeSlot(s, false)}
+                                className="px-1.5 py-0.5 rounded bg-[#7C5CFF]/15 hover:bg-[#7C5CFF]/28 text-[#6D4AFF] dark:text-[#C4B5FD] text-[10px] font-bold transition-colors"
+                              >
+                                {MOTION_SLOT_META_BY_SLOT[s]?.label.replace(/ \(.*\)$/, '') ?? s}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="pt-0.5 text-[10px] font-semibold text-[#16A34A] dark:text-[#34D399]">
+                          {guide.timingTip}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
               {/* Active Joint Rotation Controller */}
               <div className="space-y-3">
                 <div className="flex items-start justify-between gap-2">
@@ -4404,6 +5287,26 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
 
               <button
                 type="button"
+                onClick={handleSnapStartToIdle}
+                title="Set the 0% starting keyframe to the character's natural standing Idle pose"
+                className="px-2.5 py-1.5 rounded-lg bg-[#20B46A]/15 text-[#20B46A] dark:text-[#34D399] hover:bg-[#20B46A]/25 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+              >
+                <RotateCcw size={12} />
+                <span>Snap 0% to Idle</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handlePreviewWithIdleLeadIn}
+                title="Preview how standing Idle crossfades into your motion and smoothly blends back out"
+                className="px-2.5 py-1.5 rounded-lg bg-[#06B6D4]/15 text-[#0891B2] dark:text-[#22D3EE] hover:bg-[#06B6D4]/25 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+              >
+                <Play size={11} className="fill-current" />
+                <span>Idle Lead-in</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => handleGrabLivePose(draft.slot)}
                 title="Capture the character's current live animation pose to start customizing"
                 className="px-2.5 py-1.5 rounded-lg bg-[#7C5CFF]/15 text-[#7C5CFF] hover:bg-[#7C5CFF]/25 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
@@ -4731,9 +5634,10 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                 className="absolute top-0 bottom-0 left-0 bg-[#7C5CFF]/15 pointer-events-none"
               />
 
-              {/* Keyframe diamonds */}
+              {/* Keyframe diamonds (drag horizontally to move in time, click to jump playhead) */}
               {sortedKeyframes.map((kf, idx) => {
                 const isSelected = activeKeyframe?.id === kf.id;
+                const isDragging = draggingKeyframeId === kf.id;
                 const isStart = idx === 0;
                 const isOnionPrev = onionEnabled && onionShowPrev && prevKeyframe?.id === kf.id;
                 const isOnionNext = onionEnabled && onionShowNext && nextKeyframe?.id === kf.id;
@@ -4741,20 +5645,64 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                   <button
                     key={kf.id}
                     type="button"
-                    title={`Keyframe ${idx + 1} (${(kf.time * draft.duration).toFixed(2)}s · ${Math.round(kf.time * 100)}%)${
+                    title={`Keyframe ${idx + 1} (${(kf.time * draft.duration).toFixed(2)}s · ${Math.round(kf.time * 100)}%) — Click to scrub or drag horizontally to move${
                       isOnionPrev ? ' · Onion Skin Prev' : isOnionNext ? ' · Onion Skin Next' : ''
                     }`}
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onClick={(e) => {
+                    onPointerDown={(e) => {
                       e.stopPropagation();
-                      handleScrub(kf.time);
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                      keyframeDragRef.current = { id: kf.id, startX: e.clientX, moved: false };
+                      setDraggingKeyframeId(kf.id);
+                    }}
+                    onPointerMove={(e) => {
+                      const st = keyframeDragRef.current;
+                      if (!st || st.id !== kf.id || e.buttons !== 1) return;
+                      if (!st.moved && Math.abs(e.clientX - st.startX) >= 4) {
+                        st.moved = true;
+                      }
+                      if (st.moved && trackRef.current) {
+                        const rect = trackRef.current.getBoundingClientRect();
+                        if (rect.width > 0) {
+                          const raw = (e.clientX - rect.left) / rect.width;
+                          handleMoveKeyframeTime(kf.id, raw);
+                        }
+                      }
+                    }}
+                    onPointerUp={(e) => {
+                      e.stopPropagation();
+                      const st = keyframeDragRef.current;
+                      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                        e.currentTarget.releasePointerCapture(e.pointerId);
+                      }
+                      if (st && st.id === kf.id) {
+                        keyframeDragRef.current = null;
+                        setDraggingKeyframeId(null);
+                        if (!st.moved) {
+                          handleScrub(kf.time);
+                        } else {
+                          flashToast(`Moved Keyframe ${idx + 1} to ${Math.round(kf.time * 100)}%`);
+                        }
+                      }
+                    }}
+                    onPointerCancel={() => {
+                      keyframeDragRef.current = null;
+                      setDraggingKeyframeId(null);
                     }}
                     style={{ left: `${kf.time * 100}%` }}
-                    className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-7 h-7 flex items-center justify-center z-10 group"
+                    className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-7 h-7 flex items-center justify-center z-10 group ${
+                      isDragging ? 'cursor-grabbing z-30' : 'cursor-grab'
+                    }`}
                   >
+                    {isDragging && (
+                      <span className="absolute -top-5 px-1.5 py-0.5 rounded bg-[#F59E0B] text-slate-950 text-[9px] font-black tabular-nums whitespace-nowrap shadow">
+                        {Math.round(kf.time * 100)}%
+                      </span>
+                    )}
                     <span
                       className={`w-4 h-4 rotate-45 rounded-[2px] border-2 transition-transform ${
-                        isSelected
+                        isDragging
+                          ? 'bg-[#F59E0B] border-white scale-125 shadow-lg'
+                          : isSelected
                           ? 'bg-[#F59E0B] border-white scale-110'
                           : isOnionPrev
                           ? 'bg-[#FB7185] border-white ring-2 ring-[#FB7185]/60 group-hover:scale-110'
@@ -5118,6 +6066,60 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           onClose={() => setAssignModalOpen(false)}
         />
       )}
+      {motionBrowserOpen && selectedActor && (
+        <MotionBrowserPanel
+          projectName={store.currentProject?.name ?? 'World'}
+          customLibrary={store.currentProject?.customMotionLibrary ?? []}
+          savedSequences={store.currentProject?.motionSequences ?? []}
+          builtInChains={BUILT_IN_LOGIC_CHAINS}
+          activePresetId={savedPresetId}
+          activeSlot={draft.slot}
+          onPreviewPreset={(preset) => {
+            if (preset.id.startsWith('builtin_browser_')) {
+              handleRevealPremadeSlot(preset.slot, true);
+            } else {
+              handleLoadPreset(preset);
+              setIsPlaying(preset.keyframes.length >= 2);
+            }
+          }}
+          onAssignPreset={(preset) => {
+            if (preset.id.startsWith('builtin_browser_')) {
+              handleRevealPremadeSlot(preset.slot, false);
+            } else {
+              handleLoadPreset(preset);
+            }
+            setAssignModalOpen(true);
+          }}
+          onAddPresetToChain={handleAddPresetToChain}
+          onDeletePreset={(presetId) => {
+            void store.deleteUniversalMotionPreset(
+              presetId,
+              selectedActor.target,
+              selectedAsset ?? undefined
+            );
+            if (savedPresetId === presetId) setSavedPresetId(null);
+            flashToast('Deleted motion from library');
+          }}
+          onUpdatePresetCategory={(presetId, category) => {
+            store.updateMotionPresetMeta(presetId, { category });
+          }}
+          onLoadSequence={handleLoadChainPreset}
+          onDeleteSequence={(seqId) => {
+            store.deleteMotionSequence(seqId);
+            flashToast('Deleted saved sequence');
+          }}
+          onOpenBulkImport={() => {
+            setMotionBrowserOpen(false);
+            setMixamoInitialMode('bulk');
+            setMixamoModalOpen(true);
+          }}
+          onImportMotionPack={(presets, sequences, summary) => {
+            store.importMotionPresetsBulk(presets, sequences);
+            flashToast(summary);
+          }}
+          onClose={() => setMotionBrowserOpen(false)}
+        />
+      )}
       {mixamoModalOpen && selectedActor && (
         <MixamoImportModal
           actorLabel={selectedActor.label}
@@ -5128,7 +6130,13 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           targetHipsHeightRef={runtimeInfo?.hipsHeightRef ?? 0.82}
           selectedAsset={selectedAsset}
           cachedInfo={cachedInfo}
+          initialMode={mixamoInitialMode}
           onImportPreset={handleLoadMixamoPreset}
+          onImportBulkLibrary={(presets, sequences, summary) => {
+            store.importMotionPresetsBulk(presets, sequences);
+            flashToast(summary ?? `Imported ${presets.length} motions into library`);
+            setMotionBrowserOpen(true);
+          }}
           onClose={() => setMixamoModalOpen(false)}
         />
       )}

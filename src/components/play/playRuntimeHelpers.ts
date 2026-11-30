@@ -15,6 +15,7 @@ import type {
   MonsterAbilityId,
   MonsterAttackType,
   MonsterBlueprint,
+  MotionSequencePreset,
   ObjectInteractionAttributeId,
   ObjectInteractionCalibration,
   ObjectMechanism,
@@ -261,6 +262,8 @@ export interface RuntimeEntity {
   logicAnimName: string | null;
   logicAnimTimer: number;
   logicAnimDuration: number;
+  logicSequence?: MotionSequencePreset | null;
+  logicSequenceStepIdx?: number;
   motionBlend: number;
   motionElapsed: number;
   motionKey: string;

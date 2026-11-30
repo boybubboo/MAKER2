@@ -33,9 +33,26 @@ export interface PlayInteractionPromptsProps {
   } | null;
   glidePrompt: 'ready' | 'readySecond' | 'gliding' | null;
   worldActionPrompt?: {
-    kind: 'rock' | 'boulder' | 'carryingRock' | 'carryingBoulder' | 'wallTorch' | 'treeFruit';
+    kind:
+      | 'rock'
+      | 'boulder'
+      | 'carryingRock'
+      | 'carryingBoulder'
+      | 'wallTorch'
+      | 'treeFruit'
+      | 'choppingLog'
+      | 'pullLever'
+      | 'pullRope'
+      | 'bed'
+      | 'sleeping'
+      | 'earthMound'
+      | 'gardenPatch'
+      | 'leafPile'
+      | 'hugNpc'
+      | 'bowDraw';
     label: string;
     detail?: string;
+    hint?: string;
   } | null;
   isRpgMode?: boolean;
 }
@@ -63,19 +80,26 @@ export const PlayInteractionPrompts: React.FC<PlayInteractionPromptsProps> = ({
     : 'bottom-24';
   const effectiveGlidePrompt =
     isRpgMode && glidePrompt !== 'gliding' ? null : glidePrompt;
+  const worldDetail = worldActionPrompt?.detail ?? worldActionPrompt?.hint;
 
   return (
     <>
-      {/* World Tactile Action Prompt (Carry/Throw Rock & Boulder, Wall Torch Grab, Canopy Fruit Pick) */}
+      {/* World Tactile Action Prompt */}
       {worldActionPrompt && !isChestOpeningAnim && !chestInteractPrompt && !nearCraftingBench && (
         <div
           className={`fixed ${bottomClass} left-1/2 -translate-x-1/2 px-4 py-2 rounded-xl bg-[#0B0E17]/95 border text-white text-xs font-extrabold shadow-2xl z-30 flex items-center gap-2 whitespace-nowrap ${
             worldActionPrompt.kind === 'carryingRock' || worldActionPrompt.kind === 'carryingBoulder'
               ? 'border-orange-400/75'
-              : worldActionPrompt.kind === 'wallTorch'
+              : worldActionPrompt.kind === 'wallTorch' || worldActionPrompt.kind === 'choppingLog' || worldActionPrompt.kind === 'leafPile'
               ? 'border-amber-400/70'
-              : worldActionPrompt.kind === 'treeFruit'
+              : worldActionPrompt.kind === 'treeFruit' || worldActionPrompt.kind === 'gardenPatch' || worldActionPrompt.kind === 'bowDraw'
               ? 'border-emerald-400/70'
+              : worldActionPrompt.kind === 'hugNpc'
+              ? 'border-pink-400/70'
+              : worldActionPrompt.kind === 'bed' || worldActionPrompt.kind === 'sleeping'
+              ? 'border-indigo-400/70'
+              : worldActionPrompt.kind === 'pullLever' || worldActionPrompt.kind === 'pullRope'
+              ? 'border-violet-400/70'
               : 'border-sky-400/60'
           }`}
         >
@@ -87,8 +111,34 @@ export const PlayInteractionPrompts: React.FC<PlayInteractionPromptsProps> = ({
                   E
                 </span>{' '}
                 to throw <span className="text-orange-300">{worldActionPrompt.label}</span>
-                {worldActionPrompt.detail && (
-                  <span className="text-slate-300 font-normal ml-1.5">· {worldActionPrompt.detail}</span>
+                {worldDetail && (
+                  <span className="text-slate-300 font-normal ml-1.5">· {worldDetail}</span>
+                )}
+              </>
+            ) : worldActionPrompt.kind === 'sleeping' ? (
+              <>
+                <span className="text-indigo-300">Sleeping in {worldActionPrompt.label}</span> · Recovering HP &amp; Stamina · Move or press{' '}
+                <span className="px-1.5 py-0.5 mx-0.5 rounded bg-white/15 font-mono text-[11px]">
+                  E
+                </span>{' '}
+                to wake
+              </>
+            ) : worldActionPrompt.kind === 'hugNpc' ? (
+              <>
+                Press{' '}
+                <span className="px-1.5 py-0.5 mx-0.5 rounded bg-pink-500/30 text-pink-200 font-mono text-[11px]">
+                  G
+                </span>{' '}
+                to hug <span className="text-pink-300">{worldActionPrompt.label}</span>
+                {worldDetail && (
+                  <span className="text-slate-300 font-normal ml-1.5">· {worldDetail}</span>
+                )}
+              </>
+            ) : worldActionPrompt.kind === 'bowDraw' ? (
+              <>
+                <span className="text-emerald-300">{worldActionPrompt.label}</span>
+                {worldDetail && (
+                  <span className="text-slate-300 font-normal ml-1.5">· {worldDetail}</span>
                 )}
               </>
             ) : (
@@ -96,17 +146,21 @@ export const PlayInteractionPrompts: React.FC<PlayInteractionPromptsProps> = ({
                 Press <span className="px-1.5 py-0.5 mx-0.5 rounded bg-white/15 font-mono text-[11px]">E</span> to{' '}
                 <span
                   className={
-                    worldActionPrompt.kind === 'wallTorch'
+                    worldActionPrompt.kind === 'wallTorch' || worldActionPrompt.kind === 'choppingLog' || worldActionPrompt.kind === 'leafPile'
                       ? 'text-amber-300'
-                      : worldActionPrompt.kind === 'treeFruit'
+                      : worldActionPrompt.kind === 'treeFruit' || worldActionPrompt.kind === 'gardenPatch'
                       ? 'text-emerald-300'
+                      : worldActionPrompt.kind === 'bed'
+                      ? 'text-indigo-300'
+                      : worldActionPrompt.kind === 'pullLever' || worldActionPrompt.kind === 'pullRope'
+                      ? 'text-violet-300'
                       : 'text-orange-300'
                   }
                 >
                   {worldActionPrompt.label}
                 </span>
-                {worldActionPrompt.detail && (
-                  <span className="text-slate-300 font-normal ml-1.5">· {worldActionPrompt.detail}</span>
+                {worldDetail && (
+                  <span className="text-slate-300 font-normal ml-1.5">· {worldDetail}</span>
                 )}
               </>
             )}

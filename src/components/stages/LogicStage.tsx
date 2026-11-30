@@ -579,9 +579,14 @@ const RuleCardEditor: React.FC<{
         ))}
       </datalist>
       <datalist id="logic-motion-presets-list">
+        {(store.currentProject?.motionSequences ?? []).map((seq) => (
+          <option key={seq.id} value={seq.name}>
+            Chain: {seq.name} ({seq.steps.length} steps)
+          </option>
+        ))}
         {(store.currentProject?.customMotionLibrary ?? []).map((p) => (
           <option key={p.id} value={p.name}>
-            {p.name} ({p.slot})
+            {p.name} ({p.category ?? p.slot})
           </option>
         ))}
         {MOTION_SLOT_METADATA.map((m) => (

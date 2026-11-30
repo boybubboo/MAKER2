@@ -52,13 +52,20 @@ import {
   type StudioContextPropsState,
 } from '../../three/universalMotionAdapter';
 import { getProjectInventoryItems } from '../../data/registries';
-import { applyStudioInventoryAttachment } from '../../three/heroEquipmentAttachments';
+import {
+  applyPropGripTransformToPivot,
+  applyStudioInventoryAttachment,
+  readPropGripTransformFromPivot,
+} from '../../three/heroEquipmentAttachments';
+import type { PropGripTransform } from '../../types/maker';
 import {
   applyStudioHeldObject,
   buildStudioInteractedObjectGroup,
   updateStudioPropsTick,
 } from '../../three/motionStudioProps';
 import { buildQuickJointList } from './MotionEditorPanel';
+
+export type PropGizmoMode = 'translate' | 'rotate' | 'scale';
 
 export type StageCameraPreset = 'front' | 'side' | 'back' | 'threeQuarter';
 export type GizmoAxisFilter = 'all' | 'X' | 'Y' | 'Z';
@@ -303,6 +310,10 @@ export interface RigPreviewStageProps {
   lockCameraOrbit?: boolean;
   unlockedJoints?: Record<string, boolean>;
   actorArchetype?: MotionRigArchetype;
+  propEditMode?: boolean;
+  propGizmoMode?: PropGizmoMode;
+  propGripOverride?: PropGripTransform | null;
+  onPropGripChange?: (next: PropGripTransform) => void;
   containerClassName?: string;
   onSelectPoseBone: (boneName: string) => void;
   onGizmoRotateBone: (boneName: string, angles: BonePoseAngles) => void;
@@ -356,6 +367,10 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
   lockCameraOrbit = false,
   unlockedJoints,
   actorArchetype = 'humanoid',
+  propEditMode = false,
+  propGizmoMode = 'translate',
+  propGripOverride = null,
+  onPropGripChange,
   containerClassName = 'w-full h-64 sm:h-72 rounded-2xl border border-slate-200 dark:border-white/[0.1]',
   onSelectPoseBone,
   onGizmoRotateBone,
@@ -392,6 +407,10 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     lockCameraOrbit,
     unlockedJoints,
     actorArchetype,
+    propEditMode,
+    propGizmoMode,
+    propGripOverride,
+    onPropGripChange,
     contextProps,
     onSelectPoseBone,
     onGizmoRotateBone,
@@ -424,6 +443,10 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     lockCameraOrbit,
     unlockedJoints,
     actorArchetype,
+    propEditMode,
+    propGizmoMode,
+    propGripOverride,
+    onPropGripChange,
     contextProps,
     onSelectPoseBone,
     onGizmoRotateBone,
@@ -887,6 +910,28 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     const onGizmoObjectChange = () => {
       if (!refs.gizmoDragging || !gizmoDragMoved) return;
       const cur = stateRef.current;
+      // Prop Placement Mode: transform the held prop's grip pivot directly
+      if (cur.propEditMode && !cur.motionPlaying) {
+        const pivot = refs.studioRuntime?.activePropPivot;
+        if (!pivot) return;
+        // Keep uniform scaling clean when dragging scale handles
+        if (refs.transformControls.mode === 'scale') {
+          const avg = THREE.MathUtils.clamp(
+            (Math.abs(pivot.scale.x) + Math.abs(pivot.scale.y) + Math.abs(pivot.scale.z)) / 3,
+            0.15,
+            4.0
+          );
+          pivot.scale.setScalar(avg);
+        }
+        const charScale = refs.studioRuntime?.activePropCharScale ?? 1;
+        const nextGrip = readPropGripTransformFromPivot(
+          pivot,
+          charScale,
+          cur.propGripOverride?.attachBodyPart
+        );
+        cur.onPropGripChange?.(nextGrip);
+        return;
+      }
       const inst = refs.instance;
       if (!cur.poseMode || cur.motionPlaying || !cur.highlightBoneName || !inst?.proceduralRig) {
         return;
@@ -1201,7 +1246,13 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
             refs.studioRuntime.studioHeldGroup.visible = true;
           }
 
-          updateStudioPropsTick(refs.interactedContainer, refs.studioRuntime, timer.getElapsed());
+          updateStudioPropsTick(
+            refs.interactedContainer,
+            refs.studioRuntime,
+            timer.getElapsed(),
+            cur.previewSlot,
+            inst.proceduralRig?.getPreviewTimeNorm()
+          );
 
           if (cur.motionPlaying && inst.proceduralRig) {
             const now = performance.now();
@@ -1230,7 +1281,11 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
             cur.onTestStatusChange?.(testLabel);
           }
 
-          const showHandles = (cur.poseMode || cur.allowJointPick) && !cur.motionPlaying && cur.showJointDots;
+          const showHandles =
+            !cur.propEditMode &&
+            (cur.poseMode || cur.allowJointPick) &&
+            !cur.motionPlaying &&
+            cur.showJointDots;
           refs.jointHandlesGroup.visible = showHandles;
           if (showHandles && inst.proceduralRig) {
             refs.jointHandleMeshes.forEach((mesh, bName) => {
@@ -1270,9 +1325,10 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
             });
           }
 
-          const targetNode = cur.highlightBoneName
-            ? inst.proceduralRig?.getBoneNode(cur.highlightBoneName)
-            : null;
+          const targetNode =
+            !cur.propEditMode && cur.highlightBoneName
+              ? inst.proceduralRig?.getBoneNode(cur.highlightBoneName)
+              : null;
           if (targetNode && (cur.poseMode || cur.allowJointPick) && !cur.motionPlaying) {
             getBoneWorldPosition(targetNode, _markerPos);
             refs.jointMarker.position.copy(_markerPos);
@@ -1283,16 +1339,39 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
             refs.jointMarker.visible = false;
           }
 
-          const enableGizmo = Boolean(
-            cur.poseMode &&
+          const propPivot = refs.studioRuntime?.activePropPivot ?? null;
+          const enablePropGizmo = Boolean(cur.propEditMode && !cur.motionPlaying && propPivot);
+          const enableBoneGizmo = Boolean(
+            !cur.propEditMode &&
+              cur.poseMode &&
               !cur.motionPlaying &&
               cur.showGizmo &&
               cur.highlightBoneName &&
               inst.proceduralRig
           );
-          if (enableGizmo && cur.highlightBoneName && inst.proceduralRig) {
+
+          if (enablePropGizmo && propPivot) {
+            const desiredMode = cur.propGizmoMode ?? 'translate';
+            if (refs.transformControls.mode !== desiredMode) {
+              refs.transformControls.setMode(desiredMode);
+            }
+            if (refs.detachedGizmoHandles.length > 0) {
+              applyAxisFilterToGizmo(refs.transformControls, 'all', refs.detachedGizmoHandles);
+            }
+            if (refs.transformControls.object !== propPivot) {
+              refs.transformControls.attach(propPivot);
+            }
+          } else if (enableBoneGizmo && cur.highlightBoneName && inst.proceduralRig) {
+            if (refs.transformControls.mode !== 'rotate') {
+              refs.transformControls.setMode('rotate');
+            }
             if (refs.transformControls.object !== gizmoTarget) {
               refs.transformControls.attach(gizmoTarget);
+              applyAxisFilterToGizmo(
+                refs.transformControls,
+                cur.gizmoAxisFilter,
+                refs.detachedGizmoHandles
+              );
             }
             if (!refs.gizmoDragging) {
               const angles = cur.workingBones[cur.highlightBoneName] ?? [0, 0, 0];
@@ -1799,6 +1878,8 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
             project,
             customAssets,
             visualStyle: stageVisualStyle,
+            gripOverride: cur.propGripOverride,
+            forceEditablePivot: cur.propEditMode,
             onAsyncAssetReady: () => {
               if (cancelled || stageRef.current?.studioRuntime !== runtime) return;
               applyStudioHeldObject({
@@ -1807,6 +1888,8 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
                 project,
                 customAssets,
                 visualStyle: stageVisualStyle,
+                gripOverride: stateRef.current.propGripOverride,
+                forceEditablePivot: stateRef.current.propEditMode,
               });
             },
           });
@@ -1823,6 +1906,8 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
                 item,
                 customAssets,
                 visualStyle: stageVisualStyle,
+                gripOverride: stateRef.current.propGripOverride,
+                forceEditablePivot: stateRef.current.propEditMode,
               });
             });
           } else {
@@ -1831,6 +1916,8 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
               item,
               customAssets,
               visualStyle: stageVisualStyle,
+              gripOverride: cur.propGripOverride,
+              forceEditablePivot: cur.propEditMode,
             });
           }
         }
@@ -1994,6 +2081,8 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
         project,
         customAssets,
         visualStyle: stageVisualStyle,
+        gripOverride: stateRef.current.propGripOverride,
+        forceEditablePivot: propEditMode,
         onAsyncAssetReady: () => {
           if (cancelled || stageRef.current?.studioRuntime !== rt) return;
           applyStudioHeldObject({
@@ -2002,6 +2091,8 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
             project,
             customAssets,
             visualStyle: stageVisualStyle,
+            gripOverride: stateRef.current.propGripOverride,
+            forceEditablePivot: stateRef.current.propEditMode,
           });
         },
       });
@@ -2019,6 +2110,8 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
             item,
             customAssets,
             visualStyle: stageVisualStyle,
+            gripOverride: stateRef.current.propGripOverride,
+            forceEditablePivot: stateRef.current.propEditMode,
           });
         });
       } else {
@@ -2027,6 +2120,8 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
           item,
           customAssets,
           visualStyle: stageVisualStyle,
+          gripOverride: stateRef.current.propGripOverride,
+          forceEditablePivot: propEditMode,
         });
       }
     } else {
@@ -2072,10 +2167,24 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     contextProps?.weapon,
     contextProps?.shield,
     contextProps?.showTelegraph,
+    propEditMode,
+    propGripOverride?.attachBodyPart,
     project?.inventoryItems,
     currentLevel?.visualStyle,
     customAssets,
   ]);
+
+  // Smooth real-time prop pivot transform sync when sliders/reset update (zero mesh rebuilds)
+  useEffect(() => {
+    const refs = stageRef.current;
+    const rt = refs?.studioRuntime;
+    if (!refs || !rt?.activePropPivot || refs.gizmoDragging) return;
+    applyPropGripTransformToPivot(
+      rt.activePropPivot,
+      propGripOverride,
+      rt.activePropCharScale ?? 1
+    );
+  }, [propGripOverride]);
 
   useEffect(() => {
     const refs = stageRef.current;
@@ -2177,7 +2286,9 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       <div ref={mountRef} className="w-full h-full touch-none" />
       <div className="pointer-events-none absolute bottom-2.5 left-3 right-3 flex items-center justify-between text-[11px] font-medium text-white/75">
         <span>
-          {poseMode
+          {propEditMode
+            ? 'Prop Placement · Drag 3D arrows/rings to seat prop in hand · W Move · E Rotate · R Scale'
+            : poseMode
             ? 'Tap any body part or joint · Drag large rings to rotate'
             : 'Drag to orbit · Pinch or scroll to zoom'}
         </span>

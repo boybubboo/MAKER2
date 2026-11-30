@@ -471,16 +471,71 @@ export function createScatterBuildPlan(
   const pushForestRecords = (
     records: ReturnType<typeof buildProceduralCanopyForest>['records']
   ) => {
+    const dummyApple = new THREE.Object3D();
     for (let rIdx = 0; rIdx < records.length; rIdx++) {
       const rec = records[rIdx];
       const kind = rec.item.kind === 'pine' ? 'pine' : rec.item.kind === 'birch' ? 'birch' : 'oak';
       let hasFruit = false;
+      let fruitMeshes: THREE.InstancedMesh[] = [];
+      let fruitStemMesh: THREE.InstancedMesh | null = null;
+      let fruitInstanceCount = 0;
       rec.treeGroup.traverse((ch) => {
-        if (ch.name === 'canopy-fruit-group') hasFruit = true;
+        if (ch.name === 'canopy-fruit-group') {
+          hasFruit = true;
+          const ims = ch.userData.fruitInstMeshes as THREE.InstancedMesh[] | undefined;
+          if (ims && ims.length > 0) {
+            fruitMeshes = ims;
+            fruitInstanceCount = ims[0].count;
+          }
+          const sm = ch.userData.fruitStemInst as THREE.InstancedMesh | null | undefined;
+          if (sm) fruitStemMesh = sm;
+        }
       });
       // Give natural woodland oaks/birches occasional wild orchard fruit so climbing trees is rewarding!
       const naturalOrchard = !hasFruit && kind !== 'pine' && rIdx % 3 === 0;
+      if (naturalOrchard) {
+        const orchardGrp = new THREE.Group();
+        orchardGrp.name = 'canopy-fruit-group';
+        const appleGeo = new THREE.SphereGeometry(0.145, 10, 8);
+        appleGeo.scale(1, 0.92, 1);
+        const appleMat = new THREE.MeshStandardMaterial({
+          color: '#E03C31',
+          roughness: 0.34,
+          metalness: 0.05,
+        });
+        const stemGeo = new THREE.CylinderGeometry(0.015, 0.015, 0.16, 5);
+        const stemMat = new THREE.MeshStandardMaterial({ color: '#594230', roughness: 0.85 });
+        const appleIm = new THREE.InstancedMesh(appleGeo, appleMat, 3);
+        const stemIm = new THREE.InstancedMesh(stemGeo, stemMat, 3);
+        appleIm.castShadow = true;
+        const offsets: [number, number, number][] = [
+          [0.72, 2.72, 0.36],
+          [-0.68, 2.86, 0.42],
+          [0.14, 2.64, -0.76],
+        ];
+        for (let ai = 0; ai < 3; ai++) {
+          const [ax, ay, az] = offsets[ai];
+          dummyApple.position.set(ax, ay, az);
+          dummyApple.rotation.set(0, ai * 1.1, 0);
+          dummyApple.scale.setScalar(1);
+          dummyApple.updateMatrix();
+          appleIm.setMatrixAt(ai, dummyApple.matrix);
+          dummyApple.position.set(ax, ay + 0.14, az);
+          dummyApple.updateMatrix();
+          stemIm.setMatrixAt(ai, dummyApple.matrix);
+        }
+        appleIm.instanceMatrix.needsUpdate = true;
+        stemIm.instanceMatrix.needsUpdate = true;
+        orchardGrp.add(appleIm, stemIm);
+        rec.treeGroup.add(orchardGrp);
+        fruitMeshes = [appleIm];
+        fruitStemMesh = stemIm;
+        fruitInstanceCount = 3;
+      }
       const bearsFruit = hasFruit || naturalOrchard;
+      const visibleFruitCount = bearsFruit
+        ? Math.max(1, Math.min(8, fruitInstanceCount || 3))
+        : 0;
       choppableTrees.push({
         id: rec.item.id,
         kind,
@@ -500,8 +555,12 @@ export function createScatterBuildPlan(
         shakeDirX: 0,
         shakeDirZ: 1,
         hasFruit: bearsFruit,
-        fruitCount: bearsFruit ? 3 : 0,
+        fruitCount: visibleFruitCount,
         fruitLabel: hasFruit ? 'Tree Fruit' : 'Wild Orchard Fruit',
+        fruitMeshes: fruitMeshes.length > 0 ? fruitMeshes : undefined,
+        fruitStemMesh,
+        fruitTotalInstances: fruitInstanceCount,
+        fruitPickedCount: 0,
       });
     }
   };

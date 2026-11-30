@@ -53,6 +53,7 @@ import type {
   CraftingRecipe,
   CustomAssetMeta,
   CustomClipSlot,
+  MotionSequencePreset,
   CustomMotionPreset,
   CustomRigSettings,
   CustomTextureAssetMeta,
@@ -1105,6 +1106,90 @@ export function useMakerStore() {
     [updateCustomAssetMeta, updateProject]
   );
 
+  const importMotionPresetsBulk = useCallback(
+    (presets: CustomMotionPreset[], sequences?: MotionSequencePreset[]) => {
+      if (presets.length === 0 && (!sequences || sequences.length === 0)) return;
+      updateProject(
+        `import ${presets.length} motion${presets.length === 1 ? '' : 's'} into library`,
+        (proj) => {
+          const existing = proj.customMotionLibrary ?? [];
+          const byId = new Map<string, CustomMotionPreset>(existing.map((p) => [p.id, p]));
+          for (const preset of presets) {
+            byId.set(preset.id, preset);
+          }
+          let nextSeqs = proj.motionSequences ?? [];
+          if (sequences && sequences.length > 0) {
+            const seqById = new Map<string, MotionSequencePreset>(
+              nextSeqs.map((s) => [s.id, s])
+            );
+            for (const seq of sequences) {
+              seqById.set(seq.id, seq);
+            }
+            nextSeqs = Array.from(seqById.values());
+          }
+          return {
+            ...proj,
+            customMotionLibrary: Array.from(byId.values()),
+            motionSequences: nextSeqs,
+          };
+        }
+      );
+    },
+    [updateProject]
+  );
+
+  const updateMotionPresetMeta = useCallback(
+    (
+      presetId: string,
+      patch: Partial<
+        Pick<
+          CustomMotionPreset,
+          | 'name'
+          | 'category'
+          | 'slot'
+          | 'loop'
+          | 'upperBodyFriendly'
+          | 'blendInSec'
+          | 'blendOutSec'
+        >
+      >
+    ) => {
+      updateProject('update motion metadata', (proj) => ({
+        ...proj,
+        customMotionLibrary: (proj.customMotionLibrary ?? []).map((p) =>
+          p.id === presetId ? { ...p, ...patch, updatedAt: new Date().toISOString() } : p
+        ),
+      }));
+    },
+    [updateProject]
+  );
+
+  const saveMotionSequence = useCallback(
+    (sequence: MotionSequencePreset) => {
+      updateProject(`save motion sequence "${sequence.name}"`, (proj) => {
+        const list = proj.motionSequences ?? [];
+        const exists = list.some((s) => s.id === sequence.id);
+        return {
+          ...proj,
+          motionSequences: exists
+            ? list.map((s) => (s.id === sequence.id ? sequence : s))
+            : [...list, sequence],
+        };
+      });
+    },
+    [updateProject]
+  );
+
+  const deleteMotionSequence = useCallback(
+    (sequenceId: string) => {
+      updateProject('delete motion sequence', (proj) => ({
+        ...proj,
+        motionSequences: (proj.motionSequences ?? []).filter((s) => s.id !== sequenceId),
+      }));
+    },
+    [updateProject]
+  );
+
   const assignMotionPresetToScope = useCallback(
     async (opts: {
       preset: CustomMotionPreset;
@@ -1135,6 +1220,68 @@ export function useMakerStore() {
       }
 
       updateProject(`assign motion to ${scope} (${slot})`, (proj) => {
+        if (scope === 'allCharacters') {
+          const allSpecies = [
+            'Skunk',
+            'Porcupine',
+            'Mole Rat',
+            'Vulture',
+            'Duckling',
+            'Squirrel',
+            'Badger',
+            'Owl',
+          ] as const;
+          const nextByCreature = { ...(proj.buddyMotionSlotsByCreature ?? {}) };
+          for (const sp of allSpecies) {
+            nextByCreature[sp] = { ...(nextByCreature[sp] ?? {}), [slot]: preset.id };
+          }
+          const nextMonsters = (proj.customMonsters ?? []).map((m) => ({
+            ...m,
+            customAnimations: [
+              ...(m.customAnimations ?? []).filter((p) => p.id !== preset.id),
+              preset,
+            ],
+            defaultSlotPresets: { ...(m.defaultSlotPresets ?? {}), [slot]: preset.id },
+          }));
+          const nextLevels = proj.levels.map((lvl) => ({
+            ...lvl,
+            entities: lvl.entities.map((ent) => {
+              if (ent.kind !== 'npc' && ent.kind !== 'baddie') return ent;
+              const nextEnt: LevelEntity = {
+                ...ent,
+                motionSlotOverrides: { ...(ent.motionSlotOverrides ?? {}), [slot]: preset.id },
+                motionCustomAnimations: [
+                  ...(ent.motionCustomAnimations ?? []).filter((p) => p.id !== preset.id),
+                  preset,
+                ],
+              };
+              if (ent.monsterConfig) {
+                nextEnt.monsterConfig = {
+                  ...ent.monsterConfig,
+                  customAnimations: [
+                    ...(ent.monsterConfig.customAnimations ?? []).filter((p) => p.id !== preset.id),
+                    preset,
+                  ],
+                  defaultSlotPresets: {
+                    ...(ent.monsterConfig.defaultSlotPresets ?? {}),
+                    [slot]: preset.id,
+                  },
+                };
+              }
+              return nextEnt;
+            }),
+          }));
+          return {
+            ...proj,
+            heroMotionSlots: { ...(proj.heroMotionSlots ?? {}), [slot]: preset.id },
+            npcMotionSlots: { ...(proj.npcMotionSlots ?? {}), [slot]: preset.id },
+            buddyMotionSlots: { ...(proj.buddyMotionSlots ?? {}), [slot]: preset.id },
+            buddyMotionSlotsByCreature: nextByCreature,
+            baddieMotionSlots: { ...(proj.baddieMotionSlots ?? {}), [slot]: preset.id },
+            customMonsters: nextMonsters,
+            levels: nextLevels,
+          };
+        }
         if (scope === 'heroDefault') {
           return {
             ...proj,
@@ -1265,6 +1412,47 @@ export function useMakerStore() {
           delete copy[slot];
           return copy;
         };
+        if (scope === 'allCharacters') {
+          const allSpecies = [
+            'Skunk',
+            'Porcupine',
+            'Mole Rat',
+            'Vulture',
+            'Duckling',
+            'Squirrel',
+            'Badger',
+            'Owl',
+          ] as const;
+          const nextByCreature = { ...(proj.buddyMotionSlotsByCreature ?? {}) };
+          for (const sp of allSpecies) {
+            if (nextByCreature[sp]) nextByCreature[sp] = dropKey(nextByCreature[sp]);
+          }
+          return {
+            ...proj,
+            heroMotionSlots: dropKey(proj.heroMotionSlots),
+            npcMotionSlots: dropKey(proj.npcMotionSlots),
+            buddyMotionSlots: dropKey(proj.buddyMotionSlots),
+            buddyMotionSlotsByCreature: nextByCreature,
+            baddieMotionSlots: dropKey(proj.baddieMotionSlots),
+            customMonsters: (proj.customMonsters ?? []).map((m) => ({
+              ...m,
+              defaultSlotPresets: dropKey(m.defaultSlotPresets),
+            })),
+            levels: proj.levels.map((lvl) => ({
+              ...lvl,
+              entities: lvl.entities.map((ent) => {
+                if (ent.kind !== 'npc' && ent.kind !== 'baddie') return ent;
+                return {
+                  ...ent,
+                  motionSlotOverrides: dropKey(ent.motionSlotOverrides),
+                  monsterConfig: ent.monsterConfig
+                    ? { ...ent.monsterConfig, defaultSlotPresets: dropKey(ent.monsterConfig.defaultSlotPresets) }
+                    : undefined,
+                };
+              }),
+            })),
+          };
+        }
         if (scope === 'heroDefault') return { ...proj, heroMotionSlots: dropKey(proj.heroMotionSlots) };
         if (scope === 'npcDefault') return { ...proj, npcMotionSlots: dropKey(proj.npcMotionSlots) };
         if (scope === 'buddyDefault') {
@@ -4143,6 +4331,10 @@ export function useMakerStore() {
     },
     saveUniversalMotionPreset,
     deleteUniversalMotionPreset,
+    importMotionPresetsBulk,
+    updateMotionPresetMeta,
+    saveMotionSequence,
+    deleteMotionSequence,
     assignMotionPresetToScope,
     restoreDefaultMotionSlot,
     saveUniversalPosePreset,

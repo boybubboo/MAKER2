@@ -177,6 +177,11 @@ export const MotionAssignModal: React.FC<MotionAssignModalProps> = ({
         hint: 'Saved directly onto this uploaded GLB character asset.',
       });
     }
+    items.push({
+      scope: 'allCharacters',
+      label: 'Everyone (Hero, NPCs, Buddies & Cast)',
+      hint: 'Assigns this motion across the Hero, all NPCs, Buddies, Monsters, and placed level characters.',
+    });
     return items;
   }, [category, target, monsterBp, levelCharacters.length, customAsset]);
 

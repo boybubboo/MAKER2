@@ -2391,3 +2391,288 @@ export function buildStandardMotionPresetTemplate(
     updatedAt: new Date().toISOString(),
   };
 }
+
+export interface MotionGuideInfo {
+  slot: CustomClipSlot;
+  preActionState: string;
+  triggerAndBlend: string;
+  reactiveObjects: string[];
+  recommendedChainPrev: CustomClipSlot[];
+  recommendedChainNext: CustomClipSlot[];
+  timingTip: string;
+}
+
+const MOTION_GUIDE_OVERRIDES: Partial<Record<CustomClipSlot, Omit<MotionGuideInfo, 'slot'>>> = {
+  bowPull: {
+    preActionState:
+      'Character is standing or walking while carrying the Hunting Bow at the ready in their left hand, right hand relaxed near hip/quiver.',
+    triggerAndBlend:
+      'Hold Attack (F / Ctrl) with a Bow equipped—or hold Quick Bow (2 / R)—to draw the bowstring smoothly from bow idle into full aim (0 → 1 draw). Releasing the button looses a feathered arrow and blends smoothly back into bow carry idle/walk.',
+    reactiveObjects: ['Hunting Bow (bowstring flexes & arrow nocks)', 'Arrows launch forward on release toward targets/crates'],
+    recommendedChainPrev: ['idle', 'walk', 'crouch'],
+    recommendedChainNext: ['idle', 'walk'],
+    timingTip: 'Non-looping · 0.65s–1.1s. Keyframe 65%–80% marks full draw hold before Arrow Loose.',
+  },
+  chopWood: {
+    preActionState:
+      'Character stands or walks in a relaxed two-handed Axe carry pose (axe angled naturally across front/right side, arms loose at sides).',
+    triggerAndBlend:
+      'Press Attack / Use (F / Ctrl) while carrying an Axe. Blends seamlessly from Axe carry idle or walk into the overhead backswing, strikes on the Wood Split frame, and recovers cleanly back to Axe carry.',
+    reactiveObjects: ['Chopping Log (physically splits into two tumbling halves + wood drops)', 'Forest Trees (trunk shake, leaf burst, falls into timber)'],
+    recommendedChainPrev: ['idle', 'walk', 'hold'],
+    recommendedChainNext: ['gatherWood', 'idle', 'walk'],
+    timingTip: 'Can loop for NPC chores (1.35s) or single-trigger in Play combat; keep impact peak around 42%.',
+  },
+  gatherWood: {
+    preActionState: 'Stands near freshly split timber or a firewood stack with free hands at sides.',
+    triggerAndBlend:
+      'Blends from standing idle or walk into a deep stoop to scoop logs, rising smoothly into a cradled carry posture.',
+    reactiveObjects: ['Firewood Pile prop', 'Split Wood Logs'],
+    recommendedChainPrev: ['chopWood', 'walk', 'idle'],
+    recommendedChainNext: ['walk', 'hold', 'idle'],
+    timingTip: '1.6s–2.2s loopable chore; blends well right after Chop Firewood.',
+  },
+  pull: {
+    preActionState: 'Hero stands facing a mounted Pull Lever or hanging Pull Rope with arms resting at sides.',
+    triggerAndBlend:
+      'Press Interact (E) near a Pull Lever or Pull Rope. Character reaches forward to grip, leans back pulling, flips the mechanism, and returns smoothly to idle.',
+    reactiveObjects: ['Pull Lever (flips lever arm & unlocks nearby doors/flags)', 'Pull Rope (tugs rope & triggers connected puzzles)'],
+    recommendedChainPrev: ['idle', 'walk'],
+    recommendedChainNext: ['idle', 'celebrate'],
+    timingTip: '0.8s–1.2s action; strong weight shift back onto heels makes levers feel weighty.',
+  },
+  sleep: {
+    preActionState: 'Character approaches a Bed prop from standing idle or walk.',
+    triggerAndBlend:
+      'Press Interact (E) beside a Bed to recline onto the mattress in sleep posture, gently breathing and recovering Hearts & Stamina. Press E, Jump, or Move to wake up and stand.',
+    reactiveObjects: ['Timber Bed prop (reclines onto mattress & restores Health/Stamina)'],
+    recommendedChainPrev: ['sitNodOff', 'idle'],
+    recommendedChainNext: ['wakeUp', 'stretchYawn', 'idle'],
+    timingTip: 'Looping 1.8s–2.8s gentle chest-rise cycle; pair with Wake Up for morning routines.',
+  },
+  dig: {
+    preActionState: 'Character carries the Iron Shovel casually across right hand/shoulder during idle or walk.',
+    triggerAndBlend:
+      'Press Attack/Use with Shovel equipped (or press E near an Earth Mound). Smoothly transitions from shovel carry into foot-thrust plunge and dirt toss, then blends back to shovel carry.',
+    reactiveObjects: ['Earth Mound (flattens into a dug pit & unearths coins or stones)', 'Iron Shovel'],
+    recommendedChainPrev: ['idle', 'walk'],
+    recommendedChainNext: ['forage', 'idle', 'walk'],
+    timingTip: '0.95s cycle; 40%–55% is the shovel-plunge beat before flicking dirt aside.',
+  },
+  waterGarden: {
+    preActionState: 'Character holds the Copper Watering Can calmly by the handle at their side.',
+    triggerAndBlend:
+      'Press Attack/Use with Watering Can equipped or E near a Garden Patch. Smoothly raises and tips the spout side-to-side, showering water droplets onto soil before returning to carry pose.',
+    reactiveObjects: ['Garden Patch (waters soil & blooms vibrant flowers/crops + spawns herbs/berries)', 'Copper Watering Can'],
+    recommendedChainPrev: ['hoe', 'rake', 'walk'],
+    recommendedChainNext: ['forage', 'idle', 'walk'],
+    timingTip: '1.6s–2.2s smooth looping sway; subtle wrist tilt keeps water arc readable.',
+  },
+  rake: {
+    preActionState: 'Character holds the Garden Rake upright/angled across front.',
+    triggerAndBlend:
+      'Press Attack/Use with Rake equipped or E near a Leaf Pile / Garden Patch. Reaches rake head forward and pulls cleanly toward feet, scattering leaves or smoothing soil.',
+    reactiveObjects: ['Leaf Pile (scatters fluttering leaves & reveals hidden coins/herbs)', 'Garden Patch (tidies & nurtures crop bed)', 'Garden Rake'],
+    recommendedChainPrev: ['walk', 'idle'],
+    recommendedChainNext: ['hoe', 'sweep', 'idle'],
+    timingTip: '1.5s–2.0s loop; exaggerate spine lean forward on reach and upright recovery on pull.',
+  },
+  hoe: {
+    preActionState: 'Character rests the Garden Hoe diagonally in both hands.',
+    triggerAndBlend:
+      'Press Attack/Use with Hoe equipped or E near a Garden Patch. Blends smoothly from carry stance into soil tilling chops and returns cleanly to carry idle.',
+    reactiveObjects: ['Garden Patch (tills & sprouts fresh crops/herbs)', 'Garden Hoe'],
+    recommendedChainPrev: ['walk', 'idle'],
+    recommendedChainNext: ['waterGarden', 'forage', 'idle'],
+    timingTip: '1.4s–1.8s cycle; crisp downward bite at ~42% marks the soil strike.',
+  },
+  sweep: {
+    preActionState: 'Character holds the Birch Broom loosely across the waist.',
+    triggerAndBlend:
+      'Press Attack/Use with Broom equipped or E near a Leaf Pile. Sweeps side-to-side across ground, scattering leaf piles and dust puffs cleanly before blending back to carry.',
+    reactiveObjects: ['Leaf Pile (sweeps pile apart with leaf burst & drops)', 'Birch Broom'],
+    recommendedChainPrev: ['idle', 'walk'],
+    recommendedChainNext: ['idle', 'lookAround'],
+    timingTip: '1.4s–1.8s symmetrical left-to-right loop.',
+  },
+  hug: {
+    preActionState: 'Hero or NPC stands facing an adjacent character within close reach.',
+    triggerAndBlend:
+      'Press Hug (G) next to a friendly NPC or Companion Buddy. Both smoothly lean in for a warm two-armed embrace with heart sparkles before returning to idle.',
+    reactiveObjects: ['Friendly NPCs & Companion Buddies (warm embrace + heart burst & cheer)'],
+    recommendedChainPrev: ['wave', 'talk', 'greetBow'],
+    recommendedChainNext: ['laugh', 'cheer', 'idle'],
+    timingTip: 'Non-looping 1.1s–1.5s embrace; apex at 50% holds arms wrapped warmly.',
+  },
+  punch: {
+    preActionState: 'Unarmed Hero standing or moving (no weapon/tool equipped in main hand).',
+    triggerAndBlend:
+      'Press Attack (F / Ctrl) while empty-handed. Rapidly snaps from idle/walk into a cross-body punch (alternating with Snap Kick) and recovers back to ready stance.',
+    reactiveObjects: ['Enemies & Bosses (knockback hit)', 'Breakable Crates & Pots', 'Stand-in Character'],
+    recommendedChainPrev: ['idle', 'walk'],
+    recommendedChainNext: ['kick', 'idle'],
+    timingTip: 'Fast 0.45s–0.65s non-looping strike; impact marker around 35%.',
+  },
+  kick: {
+    preActionState: 'Unarmed Hero ready stance after idle, walk, or punch.',
+    triggerAndBlend:
+      'Alternates automatically with Punch when attacking empty-handed, snapping the knee up into an extended kick with solid forward knockback.',
+    reactiveObjects: ['Enemies & Bosses (knockback hit)', 'Breakable Crates & Pots'],
+    recommendedChainPrev: ['punch', 'idle'],
+    recommendedChainNext: ['idle', 'walk'],
+    timingTip: '0.55s–0.75s non-looping snap kick; keep chamber keyframe (~28%) before full extension (~42%).',
+  },
+  pickFruit: {
+    preActionState: 'Character stands or climbs among fruit-bearing canopy branches.',
+    triggerAndBlend:
+      'Press Interact (E) while climbed into a fruit tree canopy. Reaches up to pluck a visible fruit right off the branch—removing it from the tree canopy—and tucks it into your pack.',
+    reactiveObjects: ['Canopy Fruit Trees (plucks visible fruit from branches into inventory)'],
+    recommendedChainPrev: ['climbVertical', 'idle'],
+    recommendedChainNext: ['eat', 'climbVertical', 'idle'],
+    timingTip: '1.6s–2.0s cycle; overhead reach peaks around 45% before lowering to basket/chest.',
+  },
+  drink: {
+    preActionState: 'Character stands or sits with arms resting naturally slightly off their sides.',
+    triggerAndBlend:
+      'In logic chains & Play idle routines, character reaches behind shoulder/pack to pull out a mug, sips naturally while looking around, and tucks the mug back behind their shoulder before resting.',
+    reactiveObjects: ['Warm Wooden/Ceramic Mug'],
+    recommendedChainPrev: ['idle', 'walk', 'sit'],
+    recommendedChainNext: ['wave', 'walk', 'idle'],
+    timingTip: '6.0s+ multi-beat chore sequence (0% rest → 11% reach pack → 46% sip → 84% stow back → 100% rest).',
+  },
+  eat: {
+    preActionState: 'Stands or sits holding a harvested apple, berry, or campfire meal.',
+    triggerAndBlend:
+      'Blends from idle/sit, lifts fruit or snack to mouth, chews happily, and returns cleanly.',
+    reactiveObjects: ['Orchard Apple / Wild Berries / Grilled Trout'],
+    recommendedChainPrev: ['pickFruit', 'forage', 'sit'],
+    recommendedChainNext: ['drink', 'idle', 'walk'],
+    timingTip: '1.4s–2.0s cheerful bite-and-chew cycle.',
+  },
+  throw: {
+    preActionState: 'Hero carrying a picked-up Trail Rock or Heavy Boulder.',
+    triggerAndBlend:
+      'Press E / Throw while holding a Rock or Boulder. Winds arm back and hurls the projectile along your aimed orange trajectory arc.',
+    reactiveObjects: ['Throwable Rocks & Heavy Boulders (arc physics + stun/damage on impact)'],
+    recommendedChainPrev: ['lift', 'walk', 'idle'],
+    recommendedChainNext: ['idle', 'walk'],
+    timingTip: '0.55s–0.75s non-looping throw; release marker at ~45%–55%.',
+  },
+  lift: {
+    preActionState: 'Hero standing next to a Heavy Rock, Boulder, or Crate.',
+    triggerAndBlend:
+      'Press E near a liftable Boulder/Rock to squat, hoist it overhead, and transition into carry walk.',
+    reactiveObjects: ['Heavy Boulders & Liftable Rocks'],
+    recommendedChainPrev: ['idle', 'walk'],
+    recommendedChainNext: ['hold', 'throw'],
+    timingTip: '0.8s–1.2s non-looping hoist.',
+  },
+  fishing: {
+    preActionState: 'Hero holding the Bamboo Fishing Pole near river or ocean water.',
+    triggerAndBlend:
+      'Press Hit (F) facing water with Fishing Pole equipped to cast the bobber out, hold taut while fish nibble, and reel in a leaping River Trout.',
+    reactiveObjects: ['Rivers, Lakes & Ocean Shore (3D fishing line, bobber splash & leaping fish catch)'],
+    recommendedChainPrev: ['idle', 'walk'],
+    recommendedChainNext: ['celebrate', 'eat', 'idle'],
+    timingTip: '1.2s–2.0s hold loop with gentle rod-tip bob.',
+  },
+  attack: {
+    preActionState: 'Hero holding a 1-Handed Sword or Timber Club in right hand (idle or walk).',
+    triggerAndBlend:
+      'Press Attack (F / Ctrl) to snap from carry stance into a crisp forehand slash and return smoothly to idle/walk.',
+    reactiveObjects: ['Enemies & Bosses', 'Breakable Crates & Pots', 'Choppable Trees'],
+    recommendedChainPrev: ['idle', 'walk', 'block'],
+    recommendedChainNext: ['block', 'parry', 'idle'],
+    timingTip: 'Fast 0.45s–0.65s non-looping cleave; impact arc around 40%–55%.',
+  },
+  sit: {
+    preActionState: 'Character standing beside a bench, tree stump, smooth river stone, or chair.',
+    triggerAndBlend:
+      'Press E / Alt near a seat to blend into seated rest, slowly regaining stamina. Move or press E to stand cleanly.',
+    reactiveObjects: ['Stumps, Benches, River Stones & Tavern Tables'],
+    recommendedChainPrev: ['idle', 'walk'],
+    recommendedChainNext: ['sitObserve', 'drink', 'idle'],
+    timingTip: '1.2s–2.0s calm breathing seat loop with ~ -0.34 hips height drop.',
+  },
+  sitObserve: {
+    preActionState: 'Seated calmly on a stump, log, or cliffside boulder.',
+    triggerAndBlend:
+      'Plays automatically during scenic rests or logic chains, smoothly scanning the horizon left and right.',
+    reactiveObjects: ['Stumps, Scenic Benches & Vista Rocks'],
+    recommendedChainPrev: ['sit', 'walk'],
+    recommendedChainNext: ['sitNodOff', 'drink', 'idle'],
+    timingTip: '2.0s–3.2s slow scenic head-turn loop.',
+  },
+  climbVertical: {
+    preActionState: 'Hero walking up to a climbable Tree Trunk, Ladder, Vine, or Cliff Wall.',
+    triggerAndBlend:
+      'Walk forward against a climbable surface to attach hands and climb rhythmically up/down. Press Jump to kick off.',
+    reactiveObjects: ['Tree Trunks, Ladders, Vines & Climbable Walls'],
+    recommendedChainPrev: ['walk', 'jump'],
+    recommendedChainNext: ['pickFruit', 'idle'],
+    timingTip: '0.8s–1.1s alternating left/right reach cycle driven by climb speed.',
+  },
+  iceSkate: {
+    preActionState: 'Gliding across frozen winter rivers or snowy ice sheets.',
+    triggerAndBlend:
+      'Automatically activates in winter/ice zones or seasonal logic routines, blending smoothly from walk/run.',
+    reactiveObjects: ['Frozen Rivers & Ice Patches'],
+    recommendedChainPrev: ['walk', 'run'],
+    recommendedChainNext: ['throwSnowball', 'warmUp', 'idle'],
+    timingTip: '1.2s–1.6s sweeping lateral push-glide loop.',
+  },
+  throwSnowball: {
+    preActionState: 'Standing in winter snow during seasonal stroll routines.',
+    triggerAndBlend:
+      'Stoops to scoop snow, packs a snowball between both hands, and whips a playful throw forward.',
+    reactiveObjects: ['Winter Snow & Playful Neighbors'],
+    recommendedChainPrev: ['iceSkate', 'idle', 'walk'],
+    recommendedChainNext: ['laugh', 'warmUp', 'walk'],
+    timingTip: '1.3s–1.7s non-looping throw; release marker around 68%.',
+  },
+};
+
+export function getMotionGuideInfo(slot: CustomClipSlot): MotionGuideInfo {
+  const override = MOTION_GUIDE_OVERRIDES[slot];
+  if (override) {
+    return { slot, ...override };
+  }
+  const meta = MOTION_SLOT_META_BY_SLOT[slot];
+  const recommended = getRecommendedPropsForSlotHint(slot);
+  return {
+    slot,
+    preActionState:
+      meta?.roleCategory === 'locomotion'
+        ? 'Transitions seamlessly from standing Idle or an adjacent gait cycle at matching stride speed.'
+        : 'Starts from the character’s natural standing or walking posture with arms resting softly off their sides.',
+    triggerAndBlend:
+      meta?.loop
+        ? `Loops continuously while "${meta.label}" is active (in Play gameplay, NPC AI routines, or Logic Rules) and crossfades back to Idle/Walk when finished.`
+        : `Plays once on trigger ("${meta?.label ?? slot}") and crossfades cleanly back into Idle or Walk when done.`,
+    reactiveObjects: recommended,
+    recommendedChainPrev: meta?.roleCategory === 'windup' ? ['idle', 'walk'] : ['idle', 'walk'],
+    recommendedChainNext:
+      meta?.roleCategory === 'windup'
+        ? ['fireBreath', 'groundPound', 'clawSlash']
+        : ['idle', 'walk'],
+    timingTip: `${meta?.loop ? 'Looping' : 'Play Once'} · Recommended ${meta?.recommendedDurationSec[0] ?? 0.6}s–${meta?.recommendedDurationSec[1] ?? 1.8}s (default ${meta?.defaultDuration ?? 1.0}s).`,
+  };
+}
+
+function getRecommendedPropsForSlotHint(slot: CustomClipSlot): string[] {
+  switch (slot) {
+    case 'push':
+      return ['Pushable Blocks & Heavy Props'];
+    case 'climbStairs':
+      return ['Building Stairs & Porch Steps'];
+    case 'wave':
+      return ['Triggers when nearby characters approach (uses non-holding hand automatically!)'];
+    case 'bask':
+      return ['Sunlit Meadow Rocks & Clearing Stumps'];
+    case 'swing':
+      return ['Woodcutter Axe', 'Chopping Logs & Forest Trees'];
+    default:
+      return ['Works with any character skeleton, NPC routine, or Logic Rule trigger'];
+  }
+}
+

@@ -8,7 +8,10 @@ import type {
   CustomPoseKeyframe,
   CustomRigSettings,
   MotionActorCategory,
+  MotionLibraryCategory,
+  MotionPackExport,
   MotionRigArchetype,
+  MotionSequencePreset,
   RigBoneRole,
 } from '../types/maker';
 import { uid } from '../utils/terrain';
@@ -283,15 +286,203 @@ function roundHalfDeg(deg: number): number {
   return Math.round(deg * 2) / 2;
 }
 
+const COMBAT_SLOTS = new Set<string>([
+  'attack',
+  'swing',
+  'punch',
+  'kick',
+  'stab',
+  'bowPull',
+  'throw',
+  'block',
+  'hurt',
+  'dying',
+  'die',
+  'knockdown',
+  'clawSlash',
+  'chargeGore',
+  'groundPound',
+  'bite',
+  'tailWhip',
+  'fireBreath',
+]);
+
+const TRAVEL_SLOTS = new Set<string>([
+  'walk',
+  'run',
+  'sneak',
+  'crouch',
+  'jump',
+  'climbVertical',
+  'climbStairs',
+  'swim',
+  'iceSkate',
+  'fly',
+  'wingFlap',
+]);
+
+const WORKING_SLOTS = new Set<string>([
+  'chopWood',
+  'gatherWood',
+  'dig',
+  'sweep',
+  'rake',
+  'hoe',
+  'waterGarden',
+  'pickFruit',
+  'forage',
+  'tinker',
+  'lift',
+  'push',
+  'pull',
+  'interact',
+]);
+
+const PLEASURE_SLOTS = new Set<string>([
+  'drink',
+  'eat',
+  'sit',
+  'sitObserve',
+  'sleep',
+  'bask',
+  'fishing',
+  'throwSnowball',
+  'cheer',
+  'celebrate',
+  'dance',
+  'warmUp',
+  'stretchYawn',
+]);
+
+const SOCIAL_SLOTS = new Set<string>([
+  'idle',
+  'wave',
+  'talk',
+  'listenNod',
+  'greetBow',
+  'hug',
+  'laugh',
+  'lookAround',
+  'shy',
+  'grumpy',
+  'getUp',
+]);
+
+const ONE_SHOT_SLOTS = new Set<string>([
+  'attack',
+  'jump',
+  'dying',
+  'die',
+  'knockdown',
+  'swing',
+  'throw',
+  'throwSnowball',
+  'punch',
+  'kick',
+  'stab',
+  'hurt',
+  'greetBow',
+  'getUp',
+]);
+
+const UPPER_BODY_SLOTS = new Set<string>([
+  'wave',
+  'talk',
+  'listenNod',
+  'drink',
+  'eat',
+  'lookAround',
+  'bowPull',
+  'swing',
+  'attack',
+  'throw',
+  'throwSnowball',
+  'block',
+  'cheer',
+]);
+
+/**
+ * Classifies any motion name or slot into one of the visual Motion Browser categories.
+ */
+export function guessMotionCategory(
+  name: string,
+  slot: CustomClipSlot
+): MotionLibraryCategory {
+  const n = name.toLowerCase();
+  if (
+    COMBAT_SLOTS.has(slot) ||
+    /sword|slash|punch|kick|box|martial|fight|combat|stab|bow|arrow|shoot|rifle|gun|block|parry|hit|hurt|die|death|dying|knock|dodge|roll|battle|spell|cast/.test(
+      n
+    )
+  ) {
+    return 'combat';
+  }
+  if (
+    TRAVEL_SLOTS.has(slot) ||
+    /walk|run|jog|sprint|sneak|crouch|crawl|jump|hop|leap|climb|ladder|stairs|swim|skate|glide|fly|stride|strut|swagger|limp|dash|locomotion|turn|strafe/.test(
+      n
+    )
+  ) {
+    return 'travel';
+  }
+  if (
+    WORKING_SLOTS.has(slot) ||
+    /chop|axe|wood|dig|shovel|sweep|broom|rake|hoe|farm|garden|water|harvest|pick|forage|craft|hammer|build|lift|carry|push|pull|lever|rope|work|mine|saw|forge/.test(
+      n
+    )
+  ) {
+    return 'working';
+  }
+  if (
+    PLEASURE_SLOTS.has(slot) ||
+    /drink|sip|mug|tea|coffee|eat|snack|apple|sit|chair|bench|sleep|nap|bed|lie|bask|sun|fish|dance|hiphop|salsa|jazz|samba|cheer|victory|celebrat|snowball|play|guitar|drum|piano|stretch|yawn|relax/.test(
+      n
+    )
+  ) {
+    return 'pleasure';
+  }
+  if (
+    SOCIAL_SLOTS.has(slot) ||
+    /idle|stand|breath|wave|hello|greet|bow|talk|speak|chat|argue|listen|nod|hug|laugh|clap|salute|point|look|think|shrug|cry|sad|angry|shy|grumpy|bored/.test(
+      n
+    )
+  ) {
+    return 'social';
+  }
+  return 'custom';
+}
+
+export function isOneShotMotion(name: string, slot: CustomClipSlot): boolean {
+  const n = name.toLowerCase();
+  if (ONE_SHOT_SLOTS.has(slot)) return true;
+  return /jump|attack|slash|punch|kick|stab|die|death|dying|hit|hurt|react|throw|dodge|roll|bow|greet|pull lever|open door/.test(
+    n
+  );
+}
+
+export function isUpperBodyFriendlyMotion(name: string, slot: CustomClipSlot): boolean {
+  const n = name.toLowerCase();
+  if (UPPER_BODY_SLOTS.has(slot)) return true;
+  return /wave|talk|drink|sip|eat|point|salute|bow|torch|carry|slash|swing|cheer|clap|look/.test(n);
+}
+
 export interface ConvertMixamoClipOptions {
   source: ParsedMotionSource;
   clipIndex: number;
   name: string;
   slot: CustomClipSlot;
+  category?: MotionLibraryCategory;
   targetKeyframes?: number;
   loop?: boolean;
   fitArmRestPose?: boolean;
   armSpreadAdjustDeg?: number;
+  /** When true (recommended for Library & Bulk Import), writes canonical RigBoneRole keys normalized to arms-down rest (0 deg) so the motion works identically on both SDF/procedural rigs and any imported GLB */
+  universalLibrary?: boolean;
+  /** Lock hips yaw twist drift so imported clips stay facing forward (+Z) */
+  lockForwardFacing?: boolean;
+  /** Gently clamp extreme elbow/knee/neck angles so stylized rigs never twist inside out */
+  clampComfortBounds?: boolean;
+  upperBodyFriendly?: boolean;
   targetRig?: CustomRigSettings | null;
   targetCached?: CachedGLTF | null;
   targetBoneNames?: string[];
@@ -307,10 +498,23 @@ export interface ConvertMixamoClipResult {
   warning?: string;
 }
 
+const ROLE_COMFORT_LIMITS: Partial<Record<RigBoneRole, [number, number, number]>> = {
+  neck: [55, 70, 45],
+  head: [65, 80, 50],
+  spine: [65, 65, 50],
+  chest: [65, 65, 50],
+  leftLowerArm: [150, 95, 130],
+  rightLowerArm: [150, 95, 130],
+  leftLowerLeg: [155, 55, 55],
+  rightLowerLeg: [155, 55, 55],
+  leftFoot: [75, 55, 55],
+  rightFoot: [75, 55, 55],
+};
+
 /**
  * Extracts character-space joint rotations from any Mixamo FBX or GLB clip, automatically
  * adapts T-pose vs A-pose shoulder rest elevation + root height scaling, and outputs
- * a clean editable CustomMotionPreset ready for the Motion Studio timeline.
+ * a clean editable CustomMotionPreset ready for the Motion Studio timeline & universal library.
  */
 export function convertClipToMotionPreset(
   opts: ConvertMixamoClipOptions
@@ -320,10 +524,15 @@ export function convertClipToMotionPreset(
     clipIndex,
     name,
     slot,
+    category,
     targetKeyframes = 16,
-    loop = slot !== 'attack' && slot !== 'jump' && slot !== 'dying' && slot !== 'swing' && slot !== 'throw' && slot !== 'punch' && slot !== 'kick' && slot !== 'stab',
+    loop = !isOneShotMotion(name, slot),
     fitArmRestPose = true,
     armSpreadAdjustDeg = 0,
+    universalLibrary = true,
+    lockForwardFacing = false,
+    clampComfortBounds = true,
+    upperBodyFriendly,
     targetRig = null,
     targetCached = null,
     targetBoneNames = [],
@@ -356,6 +565,11 @@ export function convertClipToMotionPreset(
 
   const boneNameSet = new Set(targetBoneNames);
   const resolveOutputKey = (role: RigBoneRole): string => {
+    // Universal library mode ALWAYS writes canonical RigBoneRole keys ('hips', 'leftUpperArm', etc.)
+    // so the motion works seamlessly on built-in SDF/procedural heroes, NPCs, critters, AND any imported GLB.
+    if (universalLibrary) {
+      return role;
+    }
     const mapped = targetRig?.boneMap[role];
     if (mapped && (boneNameSet.size === 0 || boneNameSet.has(mapped))) {
       return mapped;
@@ -403,10 +617,13 @@ export function convertClipToMotionPreset(
   const hipsEntry = capturedBones.find((b) => b.role === 'hips');
   const hipsRestY = hipsEntry ? Math.max(0.05, Math.abs(hipsEntry.restPos.y)) : 0.95;
 
-  // T-Pose <-> A-Pose shoulder rest elevation compensation + user width adjustment
-  const targetArmAngleDeg = resolveTargetBindArmAngle(targetCached, targetRig);
+  // Universal mode normalizes to canonical arms-down rest (0 deg from -Y), matching HeroRig natively
+  // while ProceduralRigController dynamically adapts (0 - bindArmDeg) for every T-pose / A-pose GLB!
+  const canonicalTargetArmDeg = universalLibrary
+    ? 0
+    : resolveTargetBindArmAngle(targetCached, targetRig);
   const restFitDeg = fitArmRestPose
-    ? THREE.MathUtils.clamp(source.sourceArmAngleFromDownDeg - targetArmAngleDeg, -65, 65)
+    ? THREE.MathUtils.clamp(source.sourceArmAngleFromDownDeg - canonicalTargetArmDeg, -90, 92)
     : 0;
   const charZAxis = new THREE.Vector3(0, 0, 1);
   const leftShoulderOffsetRad = THREE.MathUtils.degToRad(restFitDeg + armSpreadAdjustDeg);
@@ -483,14 +700,27 @@ export function convertClipToMotionPreset(
     loop
   );
 
+  const keyToRole = new Map<string, RigBoneRole>();
+  capturedBones.forEach((b) => keyToRole.set(b.targetKey, b.role));
+
   const euler = new THREE.Euler();
   const keyframes: CustomPoseKeyframe[] = reduced.map((frame, idx) => {
     const bones: Record<string, BonePoseAngles> = {};
     frame.quats.forEach((q, key) => {
       euler.setFromQuaternion(q, 'XYZ');
-      const rx = THREE.MathUtils.clamp(roundHalfDeg(THREE.MathUtils.radToDeg(euler.x)), -170, 170);
-      const ry = THREE.MathUtils.clamp(roundHalfDeg(THREE.MathUtils.radToDeg(euler.y)), -170, 170);
-      const rz = THREE.MathUtils.clamp(roundHalfDeg(THREE.MathUtils.radToDeg(euler.z)), -170, 170);
+      let rx = THREE.MathUtils.clamp(roundHalfDeg(THREE.MathUtils.radToDeg(euler.x)), -170, 170);
+      let ry = THREE.MathUtils.clamp(roundHalfDeg(THREE.MathUtils.radToDeg(euler.y)), -170, 170);
+      let rz = THREE.MathUtils.clamp(roundHalfDeg(THREE.MathUtils.radToDeg(euler.z)), -170, 170);
+      const role = keyToRole.get(key);
+      if (lockForwardFacing && role === 'hips') {
+        ry = THREE.MathUtils.clamp(ry, -22, 22);
+      }
+      if (clampComfortBounds && role && ROLE_COMFORT_LIMITS[role]) {
+        const [limX, limY, limZ] = ROLE_COMFORT_LIMITS[role]!;
+        rx = THREE.MathUtils.clamp(rx, -limX, limX);
+        ry = THREE.MathUtils.clamp(ry, -limY, limY);
+        rz = THREE.MathUtils.clamp(rz, -limZ, limZ);
+      }
       if (Math.abs(rx) >= 0.5 || Math.abs(ry) >= 0.5 || Math.abs(rz) >= 0.5) {
         bones[key] = [rx, ry, rz];
       }
@@ -515,10 +745,17 @@ export function convertClipToMotionPreset(
     }
   }
 
+  const finalName = name.trim() || clip.name || 'Mixamo Motion';
+  const resolvedCategory = category ?? guessMotionCategory(finalName, slot);
+  const resolvedUpperBody = upperBodyFriendly ?? isUpperBodyFriendlyMotion(finalName, slot);
+  const defaultBlendIn = resolvedCategory === 'combat' ? 0.18 : 0.3;
+  const defaultBlendOut = resolvedCategory === 'combat' ? 0.24 : 0.34;
+
   const preset: CustomMotionPreset = {
     id: uid(),
-    name: name.trim() || clip.name || 'Mixamo Motion',
+    name: finalName,
     slot,
+    category: resolvedCategory,
     duration: Number(duration.toFixed(2)),
     loop,
     autoCloseLoop: loop,
@@ -527,13 +764,23 @@ export function convertClipToMotionPreset(
     actorCategory: targetCategory,
     rigArchetype: targetArchetype,
     hipsHeightRef: Number(targetHipsHeightRef.toFixed(3)),
+    canonicalArmRestDeg: universalLibrary && fitArmRestPose ? 0 : undefined,
+    blendInSec: defaultBlendIn,
+    blendOutSec: defaultBlendOut,
+    upperBodyFriendly: resolvedUpperBody,
+    tags: ['mixamo', resolvedCategory, slot, loop ? 'loop' : 'one-shot'],
     keyframes,
     updatedAt: new Date().toISOString(),
   };
 
   let matchedOnTarget = 0;
   for (const bone of capturedBones) {
-    if (boneNameSet.size === 0 || boneNameSet.has(bone.targetKey) || bone.targetKey in (targetRig?.boneMap ?? {})) {
+    if (
+      universalLibrary ||
+      boneNameSet.size === 0 ||
+      boneNameSet.has(bone.targetKey) ||
+      bone.targetKey in (targetRig?.boneMap ?? {})
+    ) {
       matchedOnTarget++;
     }
   }
@@ -548,5 +795,176 @@ export function convertClipToMotionPreset(
     matchedRoles: matchedOnTarget,
     totalSourceRoles: capturedBones.length,
     warning,
+  };
+}
+
+export interface BulkMixamoReviewItem {
+  id: string;
+  fileName: string;
+  source: ParsedMotionSource | null;
+  clipIndex: number;
+  name: string;
+  category: MotionLibraryCategory;
+  slot: CustomClipSlot;
+  loop: boolean;
+  upperBodyFriendly: boolean;
+  duration: number;
+  matchedRoles: number;
+  sourceArmAngleDeg: number;
+  selected: boolean;
+  error?: string;
+  warning?: string;
+}
+
+function cleanFileBaseName(fileName: string): string {
+  const base = fileName.replace(/\.(fbx|glb|gltf)$/i, '').replace(/[_-]+/g, ' ').trim();
+  if (!base) return 'Mixamo Motion';
+  return base.replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+/**
+ * Parses a batch of Mixamo .fbx / .glb / .gltf files cleanly one-by-one without blocking the UI thread,
+ * auto-classifying each clip's category, slot, loop mode, and bone-match health for bulk review.
+ */
+export async function parseAndInspectBulkMotionFiles(
+  files: File[],
+  onProgress?: (done: number, total: number, currentFile: string) => void
+): Promise<BulkMixamoReviewItem[]> {
+  const items: BulkMixamoReviewItem[] = [];
+  const validFiles = files.filter((f) => /\.(fbx|glb|gltf)$/i.test(f.name));
+
+  for (let i = 0; i < validFiles.length; i++) {
+    const file = validFiles[i];
+    onProgress?.(i, validFiles.length, file.name);
+    // Yield a frame so progress UI stays buttery smooth on large 50+ file folders
+    await new Promise((r) => window.setTimeout(r, 0));
+    try {
+      const parsed = await parseMotionAssetFile(file);
+      const roleCount = Object.keys(parsed.skeletonInfo.autoBoneMap).length;
+      const clipList = parsed.diagnostics.length > 0 ? parsed.diagnostics : [];
+      if (clipList.length === 0) {
+        items.push({
+          id: uid(),
+          fileName: file.name,
+          source: null,
+          clipIndex: 0,
+          name: cleanFileBaseName(file.name),
+          category: 'custom',
+          slot: 'interact',
+          loop: true,
+          upperBodyFriendly: false,
+          duration: 0,
+          matchedRoles: roleCount,
+          sourceArmAngleDeg: Math.round(parsed.sourceArmAngleFromDownDeg),
+          selected: false,
+          error: 'No animation clips found in file.',
+        });
+        continue;
+      }
+
+      clipList.forEach((diag, clipIdx) => {
+        const rawClipName =
+          !diag.name || /^mixamo\.com$/i.test(diag.name) || /^take 001$/i.test(diag.name)
+            ? cleanFileBaseName(file.name)
+            : clipList.length > 1
+            ? `${cleanFileBaseName(file.name)} · ${diag.name}`
+            : diag.name;
+        const guessedSlot = suggestSlotForMotionClip(`${file.name} ${rawClipName}`);
+        const guessedCat = guessMotionCategory(`${file.name} ${rawClipName}`, guessedSlot);
+        const loop = !isOneShotMotion(rawClipName, guessedSlot);
+        const upperFriendly = isUpperBodyFriendlyMotion(rawClipName, guessedSlot);
+        const warning =
+          roleCount < 6
+            ? `Low bone match (${roleCount} roles)`
+            : !diag.hasMotion
+            ? 'Clip appears static (no joint movement)'
+            : undefined;
+        items.push({
+          id: uid(),
+          fileName: file.name,
+          source: parsed,
+          clipIndex: clipIdx,
+          name: rawClipName,
+          category: guessedCat,
+          slot: guessedSlot,
+          loop,
+          upperBodyFriendly: upperFriendly,
+          duration: diag.duration,
+          matchedRoles: roleCount,
+          sourceArmAngleDeg: Math.round(parsed.sourceArmAngleFromDownDeg),
+          selected: diag.hasMotion && roleCount >= 4,
+          warning,
+        });
+      });
+    } catch (err) {
+      items.push({
+        id: uid(),
+        fileName: file.name,
+        source: null,
+        clipIndex: 0,
+        name: cleanFileBaseName(file.name),
+        category: 'custom',
+        slot: 'interact',
+        loop: true,
+        upperBodyFriendly: false,
+        duration: 0,
+        matchedRoles: 0,
+        sourceArmAngleDeg: 0,
+        selected: false,
+        error: err instanceof Error ? err.message : 'Failed to parse file.',
+      });
+    }
+  }
+  onProgress?.(validFiles.length, validFiles.length, '');
+  return items;
+}
+
+export function serializeMotionPack(
+  packName: string,
+  presets: CustomMotionPreset[],
+  sequences?: MotionSequencePreset[]
+): string {
+  const payload: MotionPackExport = {
+    version: 1,
+    packName: packName.trim() || 'Motion Library Pack',
+    exportedAt: new Date().toISOString(),
+    presets,
+    sequences: sequences && sequences.length > 0 ? sequences : undefined,
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+export function parseMotionPackJson(rawJson: string): {
+  packName: string;
+  presets: CustomMotionPreset[];
+  sequences: MotionSequencePreset[];
+} {
+  const parsed = JSON.parse(rawJson) as Partial<MotionPackExport> | CustomMotionPreset[];
+  if (Array.isArray(parsed)) {
+    const valid = parsed.filter(
+      (p): p is CustomMotionPreset =>
+        Boolean(p && typeof p.id === 'string' && typeof p.name === 'string' && Array.isArray(p.keyframes))
+    );
+    return { packName: 'Imported Motion Pack', presets: valid, sequences: [] };
+  }
+  const presets = Array.isArray(parsed?.presets)
+    ? parsed.presets.filter(
+        (p): p is CustomMotionPreset =>
+          Boolean(p && typeof p.id === 'string' && typeof p.name === 'string' && Array.isArray(p.keyframes))
+      )
+    : [];
+  const sequences = Array.isArray(parsed?.sequences)
+    ? parsed.sequences.filter(
+        (s): s is MotionSequencePreset =>
+          Boolean(s && typeof s.id === 'string' && typeof s.name === 'string' && Array.isArray(s.steps))
+      )
+    : [];
+  if (presets.length === 0 && sequences.length === 0) {
+    throw new Error('This JSON file does not contain any valid motion presets or sequences.');
+  }
+  return {
+    packName: typeof parsed?.packName === 'string' ? parsed.packName : 'Imported Motion Pack',
+    presets,
+    sequences,
   };
 }

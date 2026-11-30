@@ -92,7 +92,13 @@ export type RigTestOverride =
   | { kind: 'limbCycle' }
   | { kind: 'role'; role: RigBoneRole }
   | { kind: 'manualBone'; boneName: string; rxDeg: number; ryDeg: number; rzDeg: number }
-  | { kind: 'poseSnapshot'; bones: Record<string, BonePoseAngles>; hipsOffsetY?: number }
+  | {
+      kind: 'poseSnapshot';
+      bones: Record<string, BonePoseAngles>;
+      hipsOffsetY?: number;
+      hipsHeightRef?: number;
+      canonicalArmRestDeg?: number;
+    }
   | { kind: 'presetPreview'; preset: CustomMotionPreset; timeNorm: number; playing: boolean; playbackSpeed?: number }
   | {
       kind: 'logicChainPreview';
@@ -102,6 +108,7 @@ export type RigTestOverride =
       playing: boolean;
       playbackSpeed?: number;
       drinkEpisodeDuration?: number;
+      libraryPresets?: CustomMotionPreset[];
     }
   | { kind: 'glide'; sway?: number; steerBank?: number }
   | { kind: 'block'; speedNorm?: number };
@@ -1339,6 +1346,7 @@ export class ProceduralRigController {
   private runtimeLogicPreset: { preset: CustomMotionPreset; elapsed: number; fadeSec?: number } | null = null;
   private readonly chainBlendQuatsA = new Map<string, THREE.Quaternion>();
   private readonly chainBlendQuatsB = new Map<string, THREE.Quaternion>();
+  private measuredBindArmAngleDeg = 0;
 
   constructor(
     charRoot: THREE.Object3D,
@@ -1399,6 +1407,7 @@ export class ProceduralRigController {
       this.allBones.set(node.name, cap);
       this.allBonesLower.set(node.name.toLowerCase(), cap);
     }
+    this.measuredBindArmAngleDeg = this.measureBindArmAngleFromDownDeg();
     this.captureFootAnchors();
 
     // Collect procedural Character Maker eyelid shells (or any node tagged with eyelidRole)
@@ -1468,6 +1477,40 @@ export class ProceduralRigController {
 
   public getAllBoneNames(): string[] {
     return Array.from(this.allBones.keys());
+  }
+
+  private measureBindArmAngleFromDownDeg(): number {
+    this.charRoot.updateMatrixWorld(true);
+    const rootInv = new THREE.Matrix4().copy(this.charRoot.matrixWorld).invert();
+    const down = new THREE.Vector3(0, -1, 0);
+    const pUp = new THREE.Vector3();
+    const pLo = new THREE.Vector3();
+    const dir = new THREE.Vector3();
+    const angles: number[] = [];
+
+    const pairs: [RigBoneRole, RigBoneRole][] = [
+      ['leftUpperArm', 'leftLowerArm'],
+      ['rightUpperArm', 'rightLowerArm'],
+    ];
+    for (const [upRole, loRole] of pairs) {
+      const upName = this.settings.boneMap[upRole];
+      const loName = this.settings.boneMap[loRole];
+      const upCap = upName ? this.allBones.get(upName) : this.resolvePresetBoneTarget(upRole);
+      const loCap = loName ? this.allBones.get(loName) : this.resolvePresetBoneTarget(loRole);
+      if (!upCap || !loCap) continue;
+      upCap.node.getWorldPosition(pUp).applyMatrix4(rootInv);
+      loCap.node.getWorldPosition(pLo).applyMatrix4(rootInv);
+      dir.subVectors(pLo, pUp);
+      if (dir.lengthSq() > 0.0001) {
+        dir.normalize();
+        const deg = THREE.MathUtils.radToDeg(Math.acos(THREE.MathUtils.clamp(dir.dot(down), -1, 1)));
+        if (Number.isFinite(deg)) angles.push(deg);
+      }
+    }
+    if (angles.length > 0) {
+      return angles.reduce((a, b) => a + b, 0) / angles.length;
+    }
+    return this.settings.armRelaxAngle > 2 ? Math.min(90, this.settings.armRelaxAngle + 8) : 0;
   }
 
   public setCustomAnimations(
@@ -2064,14 +2107,79 @@ export class ProceduralRigController {
   /**
    * Applies a complete pose snapshot map + optional hips vertical offset cleanly from bind pose.
    */
-  public applyPoseSnapshot(bones: Record<string, BonePoseAngles>, hipsOffsetY = 0, hipsHeightRef?: number) {
+  public applyPoseSnapshot(
+    bones: Record<string, BonePoseAngles>,
+    hipsOffsetY = 0,
+    hipsHeightRef?: number,
+    canonicalArmRestDeg?: number
+  ) {
     this.resetToRestPose();
+    const hasCanonical = typeof canonicalArmRestDeg === 'number';
+    const leftArmName = this.settings.boneMap.leftUpperArm;
+    const rightArmName = this.settings.boneMap.rightUpperArm;
+    const appliedNames = new Set<string>();
+
+    const computeAdaptRad = (role: 'leftUpperArm' | 'rightUpperArm'): number => {
+      if (!hasCanonical) return 0;
+      const adaptDeg = (canonicalArmRestDeg ?? 0) - this.measuredBindArmAngleDeg;
+      if (Math.abs(adaptDeg) < 0.75) return 0;
+      const boneName = this.settings.boneMap[role];
+      const cap = boneName ? this.allBones.get(boneName) : undefined;
+      const outwardSign =
+        cap && Math.abs(cap.charPosX) > 0.01
+          ? Math.sign(cap.charPosX)
+          : role === 'leftUpperArm'
+          ? 1
+          : -1;
+      const roleInvert = this.settings.invertedRoles?.[role] ? -1 : 1;
+      const mirrorFactor = !this.settings.mirrorArmRelax && role === 'rightUpperArm' ? -1 : 1;
+      return THREE.MathUtils.degToRad(adaptDeg) * outwardSign * roleInvert * mirrorFactor;
+    };
+
     for (const [boneName, angles] of Object.entries(bones)) {
       const cap = this.resolvePresetBoneTarget(boneName);
-      if (cap) {
+      if (!cap) continue;
+      appliedNames.add(cap.node.name);
+      if (hasCanonical && (cap.node.name === leftArmName || cap.node.name === rightArmName)) {
+        const role: 'leftUpperArm' | 'rightUpperArm' =
+          cap.node.name === leftArmName ? 'leftUpperArm' : 'rightUpperArm';
+        const adaptRad = computeAdaptRad(role);
+        _eulerA.set(
+          THREE.MathUtils.degToRad(angles[0]),
+          THREE.MathUtils.degToRad(angles[1]),
+          THREE.MathUtils.degToRad(angles[2]),
+          'XYZ'
+        );
+        _qDeltaChar.setFromEuler(_eulerA);
+        if (Math.abs(adaptRad) > 0.002) {
+          _qStep.setFromAxisAngle(CHAR_Z, adaptRad);
+          _qDeltaChar.multiply(_qStep);
+        }
+        _qDeltaLocal
+          .copy(cap.parentCharQuatInv)
+          .multiply(_qDeltaChar)
+          .multiply(cap.parentCharQuat);
+        cap.node.quaternion.copy(_qDeltaLocal).multiply(cap.restQuat);
+      } else {
         this.applyCharSpaceBoneAngles(cap.node.name, angles);
       }
     }
+
+    if (hasCanonical) {
+      if (leftArmName && !appliedNames.has(leftArmName)) {
+        const lAdapt = computeAdaptRad('leftUpperArm');
+        if (Math.abs(lAdapt) > 0.002) {
+          this.applyCharSpacePose('leftUpperArm', 0, 0, lAdapt, false);
+        }
+      }
+      if (rightArmName && !appliedNames.has(rightArmName)) {
+        const rAdapt = computeAdaptRad('rightUpperArm');
+        if (Math.abs(rAdapt) > 0.002) {
+          this.applyCharSpacePose('rightUpperArm', 0, 0, rAdapt, true);
+        }
+      }
+    }
+
     if (Math.abs(hipsOffsetY) > 0.0005) {
       const hipsName = this.settings.boneMap.hips;
       const hipsCap = hipsName ? this.allBones.get(hipsName) : undefined;
@@ -2108,23 +2216,57 @@ export class ProceduralRigController {
       !preserveRawKeyframes &&
       preset.sourceType !== 'custom' &&
       Boolean(
-        preset.sourcePresetId?.startsWith('builtin_') ||
+        preset.sourceType === 'builtin' ||
+          preset.sourcePresetId?.startsWith('builtin_') ||
+          preset.id.startsWith('builtin_') ||
           preset.id.startsWith('sb_skill_')
       );
     const shouldMirrorWaveLeft =
       preset.slot === 'wave' && this.heldHand === 'right';
 
+    const hasCanonicalArmRest = typeof preset.canonicalArmRestDeg === 'number';
+
+    const computeCanonicalArmAdaptRad = (role: 'leftUpperArm' | 'rightUpperArm'): number => {
+      if (!hasCanonicalArmRest) return 0;
+      const adaptDeg = (preset.canonicalArmRestDeg ?? 0) - this.measuredBindArmAngleDeg;
+      if (Math.abs(adaptDeg) < 0.75) return 0;
+      const boneName = this.settings.boneMap[role];
+      const cap = boneName ? this.allBones.get(boneName) : undefined;
+      // +X side (left arm) raises with +Z and lowers with -Z; -X side (right arm) is mirrored
+      const outwardSign =
+        cap && Math.abs(cap.charPosX) > 0.01
+          ? Math.sign(cap.charPosX)
+          : role === 'leftUpperArm'
+          ? 1
+          : -1;
+      const roleInvert = this.settings.invertedRoles?.[role] ? -1 : 1;
+      const mirrorFactor = !this.settings.mirrorArmRelax && role === 'rightUpperArm' ? -1 : 1;
+      return THREE.MathUtils.degToRad(adaptDeg) * outwardSign * roleInvert * mirrorFactor;
+    };
+
     const applyFoldedArmRelaxIfNeeded = (
       cap: CapturedBone,
       qDeltaChar: THREE.Quaternion
     ) => {
-      if (!isBuiltinLibraryPreset) return;
       const isLeft = cap.node.name === leftArmName;
       const isRight = cap.node.name === rightArmName;
       if (!isLeft && !isRight) return;
       const role: 'leftUpperArm' | 'rightUpperArm' = isLeft
         ? 'leftUpperArm'
         : 'rightUpperArm';
+
+      // Universal Mixamo / canonical presets carry exact deltas from canonicalArmRestDeg (0 = arms down).
+      // Dynamically adapt to THIS rig's measured bind arm angle (T-pose / A-pose / arms-down) with zero taper!
+      if (hasCanonicalArmRest) {
+        const adaptRad = computeCanonicalArmAdaptRad(role);
+        if (Math.abs(adaptRad) > 0.002) {
+          _qStep.setFromAxisAngle(CHAR_Z, adaptRad);
+          qDeltaChar.multiply(_qStep);
+        }
+        return;
+      }
+
+      if (!isBuiltinLibraryPreset) return;
       const extraSpreadDeg =
         this.settings.armRelaxAngle > 10
           ? preset.slot === 'run'
@@ -2235,8 +2377,21 @@ export class ProceduralRigController {
       cap.node.quaternion.copy(_qDeltaLocal).multiply(cap.restQuat);
     }
 
-    // Ensure relaxed arm hang on unkeyed arms for built-in library presets
-    if (isBuiltinLibraryPreset) {
+    // Ensure relaxed arm hang / canonical rest adaptation on unkeyed arms
+    if (hasCanonicalArmRest) {
+      if (leftArmName && !appliedTargets.has(leftArmName)) {
+        const lAdapt = computeCanonicalArmAdaptRad('leftUpperArm');
+        if (Math.abs(lAdapt) > 0.002) {
+          this.applyCharSpacePose('leftUpperArm', 0, 0, lAdapt, false);
+        }
+      }
+      if (rightArmName && !appliedTargets.has(rightArmName)) {
+        const rAdapt = computeCanonicalArmAdaptRad('rightUpperArm');
+        if (Math.abs(rAdapt) > 0.002) {
+          this.applyCharSpacePose('rightUpperArm', 0, 0, rAdapt, true);
+        }
+      }
+    } else if (isBuiltinLibraryPreset) {
       if (leftArmName && !appliedTargets.has(leftArmName)) {
         const lRelax = this.getArmRelaxRoll('leftUpperArm', preset.slot);
         if (Math.abs(lRelax) > 0.001) {
@@ -2696,7 +2851,20 @@ export class ProceduralRigController {
     this.waveOverlayActive = Boolean(allowOverlayWave && targetStep.waveOverlay);
 
     this.resetToRestPose();
-    const customPreset = this.getDefaultPresetForSlot(targetStep.slot);
+    let customPreset: CustomMotionPreset | null = null;
+    if (targetStep.presetId) {
+      const overrideLib =
+        this.testOverride?.kind === 'logicChainPreview'
+          ? this.testOverride.libraryPresets
+          : undefined;
+      customPreset =
+        this.customAnimations.find((p) => p.id === targetStep.presetId) ??
+        overrideLib?.find((p) => p.id === targetStep.presetId) ??
+        null;
+    }
+    if (!customPreset) {
+      customPreset = this.getDefaultPresetForSlot(targetStep.slot);
+    }
     if (customPreset) {
       const dur = Math.max(0.15, customPreset.duration);
       const rawNorm = tSec / dur;
@@ -2803,7 +2971,12 @@ export class ProceduralRigController {
 
     // 0. Motion Editor Pose Snapshot (direct interactive joint posing)
     if (this.testOverride && this.testOverride.kind === 'poseSnapshot') {
-      this.applyPoseSnapshot(this.testOverride.bones, this.testOverride.hipsOffsetY ?? 0);
+      this.applyPoseSnapshot(
+        this.testOverride.bones,
+        this.testOverride.hipsOffsetY ?? 0,
+        this.testOverride.hipsHeightRef,
+        this.testOverride.canonicalArmRestDeg
+      );
       return;
     }
 
