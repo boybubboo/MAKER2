@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   Bone,
   Bookmark,
   Box,
@@ -19,6 +21,7 @@ import {
   GitCompare,
   KeyRound,
   Layers,
+  Link2,
   Lock,
   Minus,
   Package,
@@ -84,6 +87,8 @@ import type {
   CustomMotionPreset,
   CustomPoseKeyframe,
   CustomRigSettings,
+  HeldHandKind,
+  LogicChainStep,
   MotionActorCategory,
   MotionEasing,
   MotionRigArchetype,
@@ -123,6 +128,11 @@ import {
   OBJECT_BODY_PART_LABELS,
   resolveItemAttachBodyPart,
 } from '../../three/heroEquipmentAttachments';
+import {
+  clampBoneAnglesToBiomechanics,
+  getJointBiomechanicalBounds,
+  getJointColorInfo,
+} from '../../three/jointBiomechanics';
 
 const GIZMO_SIZE_MAP: Record<'M' | 'L' | 'XL', number> = {
   M: 1.05,
@@ -154,6 +164,256 @@ const CATEGORY_TABS: { id: MotionActorCategory | 'all'; label: string }[] = [
   { id: 'buddy', label: 'Buddies' },
   { id: 'enemy', label: 'Enemies & Bosses' },
 ];
+
+interface LogicChainPreset {
+  id: string;
+  name: string;
+  description: string;
+  steps: LogicChainStep[];
+}
+
+const BUILT_IN_LOGIC_CHAINS: LogicChainPreset[] = [
+  {
+    id: 'chain_drink_greet',
+    name: 'Out & About: Warm Drink & Greet',
+    description:
+      'Relaxed idle -> reach behind back for coffee cup -> hold & sip with free-hand wave -> stow cup -> stroll off.',
+    steps: [
+      {
+        id: 'step_idle_1',
+        slot: 'idle',
+        label: 'Relaxed Idle',
+        durationSec: 1.6,
+        transitionBlendSec: 0.42,
+        heldHand: 'none',
+        waveOverlay: false,
+      },
+      {
+        id: 'step_drink_2',
+        slot: 'drink',
+        label: 'Warm Drink + Free-Hand Wave',
+        durationSec: 12.5,
+        transitionBlendSec: 0.48,
+        heldHand: 'right',
+        waveOverlay: true,
+      },
+      {
+        id: 'step_walk_3',
+        slot: 'walk',
+        label: 'Continue Strolling',
+        durationSec: 2.6,
+        transitionBlendSec: 0.42,
+        heldHand: 'none',
+        waveOverlay: false,
+      },
+      {
+        id: 'step_wave_4',
+        slot: 'wave',
+        label: 'Friendly Wave',
+        durationSec: 1.8,
+        transitionBlendSec: 0.45,
+        heldHand: 'none',
+        waveOverlay: false,
+      },
+      {
+        id: 'step_walk_5',
+        slot: 'walk',
+        label: 'Walk Back',
+        durationSec: 2.2,
+        transitionBlendSec: 0.45,
+        heldHand: 'none',
+        waveOverlay: false,
+      },
+    ],
+  },
+  {
+    id: 'chain_drink_look',
+    name: 'Warm Drink & Look Around',
+    description:
+      'Casual idle -> backpack cup retrieval -> natural hold, sip & head scan -> smooth stow -> glance around.',
+    steps: [
+      {
+        id: 'step_dl_1',
+        slot: 'idle',
+        label: 'Arms-Down Idle',
+        durationSec: 1.5,
+        transitionBlendSec: 0.4,
+        heldHand: 'none',
+        waveOverlay: false,
+      },
+      {
+        id: 'step_dl_2',
+        slot: 'drink',
+        label: 'Backpack Warm Drink',
+        durationSec: 12.0,
+        transitionBlendSec: 0.45,
+        heldHand: 'right',
+        waveOverlay: false,
+      },
+      {
+        id: 'step_dl_3',
+        slot: 'lookAround',
+        label: 'Look Around',
+        durationSec: 2.4,
+        transitionBlendSec: 0.4,
+        heldHand: 'none',
+        waveOverlay: false,
+      },
+      {
+        id: 'step_dl_4',
+        slot: 'idle',
+        label: 'Settle to Idle',
+        durationSec: 1.5,
+        transitionBlendSec: 0.4,
+        heldHand: 'none',
+        waveOverlay: false,
+      },
+    ],
+  },
+  {
+    id: 'chain_woodcutter',
+    name: 'Woodcutter Chore & Greet',
+    description:
+      'Stroll to logs -> chop wood -> carry firewood with right hand & wave with free left hand -> stroll away.',
+    steps: [
+      {
+        id: 'step_wc_1',
+        slot: 'walk',
+        label: 'Approach Logs',
+        durationSec: 2.0,
+        transitionBlendSec: 0.42,
+        heldHand: 'none',
+        waveOverlay: false,
+      },
+      {
+        id: 'step_wc_2',
+        slot: 'chopWood',
+        label: 'Chop Firewood',
+        durationSec: 3.4,
+        transitionBlendSec: 0.45,
+        heldHand: 'right',
+        waveOverlay: false,
+      },
+      {
+        id: 'step_wc_3',
+        slot: 'gatherWood',
+        label: 'Carry Wood + Free Wave',
+        durationSec: 2.8,
+        transitionBlendSec: 0.45,
+        heldHand: 'right',
+        waveOverlay: true,
+      },
+      {
+        id: 'step_wc_4',
+        slot: 'walk',
+        label: 'Return Stroll',
+        durationSec: 2.2,
+        transitionBlendSec: 0.45,
+        heldHand: 'none',
+        waveOverlay: false,
+      },
+    ],
+  },
+  {
+    id: 'chain_social_stroll',
+    name: 'Trail Stroll & Social Chat',
+    description: 'Walk along trail -> wave -> chat & listen nod -> laugh -> continue strolling.',
+    steps: [
+      {
+        id: 'step_ss_1',
+        slot: 'walk',
+        label: 'Trail Walk',
+        durationSec: 2.2,
+        transitionBlendSec: 0.4,
+        heldHand: 'none',
+        waveOverlay: false,
+      },
+      {
+        id: 'step_ss_2',
+        slot: 'wave',
+        label: 'Greet Neighbor',
+        durationSec: 1.8,
+        transitionBlendSec: 0.38,
+        heldHand: 'none',
+        waveOverlay: false,
+      },
+      {
+        id: 'step_ss_3',
+        slot: 'talk',
+        label: 'Friendly Chat',
+        durationSec: 2.6,
+        transitionBlendSec: 0.36,
+        heldHand: 'none',
+        waveOverlay: false,
+      },
+      {
+        id: 'step_ss_4',
+        slot: 'listenNod',
+        label: 'Listen & Nod',
+        durationSec: 2.0,
+        transitionBlendSec: 0.36,
+        heldHand: 'none',
+        waveOverlay: false,
+      },
+      {
+        id: 'step_ss_5',
+        slot: 'laugh',
+        label: 'Warm Laugh',
+        durationSec: 1.8,
+        transitionBlendSec: 0.42,
+        heldHand: 'none',
+        waveOverlay: false,
+      },
+    ],
+  },
+  {
+    id: 'chain_forage_snack',
+    name: 'Forage & Trail Snack',
+    description: 'Stroll -> crouch & forage -> enjoy snack -> return smoothly to relaxed idle.',
+    steps: [
+      {
+        id: 'step_fs_1',
+        slot: 'walk',
+        label: 'Search Path',
+        durationSec: 1.8,
+        transitionBlendSec: 0.4,
+        heldHand: 'none',
+        waveOverlay: false,
+      },
+      {
+        id: 'step_fs_2',
+        slot: 'forage',
+        label: 'Forage Ground',
+        durationSec: 2.6,
+        transitionBlendSec: 0.48,
+        heldHand: 'none',
+        waveOverlay: false,
+      },
+      {
+        id: 'step_fs_3',
+        slot: 'eat',
+        label: 'Have a Snack',
+        durationSec: 3.4,
+        transitionBlendSec: 0.45,
+        heldHand: 'right',
+        waveOverlay: false,
+      },
+      {
+        id: 'step_fs_4',
+        slot: 'idle',
+        label: 'Rest Arms',
+        durationSec: 1.6,
+        transitionBlendSec: 0.42,
+        heldHand: 'none',
+        waveOverlay: false,
+      },
+    ],
+  },
+];
+
+function cloneChainSteps(steps: LogicChainStep[]): LogicChainStep[] {
+  return steps.map((s) => ({ ...s }));
+}
 
 function createBlankMotionDraft(slot: CustomClipSlot): CustomMotionPreset {
   const slotTitle = SLOT_OPTIONS.find((s) => s.slot === slot)?.short ?? 'Move';
@@ -340,6 +600,7 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   const [workingHipsY, setWorkingHipsY] = useState<number>(0);
   const [isDirtyPose, setIsDirtyPose] = useState<boolean>(false);
   const [selectedBone, setSelectedBone] = useState<string | null>(null);
+  const [unlockedJoints, setUnlockedJoints] = useState<Record<string, boolean>>({});
   const [clipboardPose, setClipboardPose] = useState<{
     bones: Record<string, BonePoseAngles>;
     hipsY: number;
@@ -348,12 +609,29 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   const [activeSavedPoseId, setActiveSavedPoseId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
+  // Chained Logic Motions Inspector state
+  const [activeChainPresetId, setActiveChainPresetId] = useState<string>(BUILT_IN_LOGIC_CHAINS[0].id);
+  const [chainSteps, setChainSteps] = useState<LogicChainStep[]>(() =>
+    cloneChainSteps(BUILT_IN_LOGIC_CHAINS[0].steps)
+  );
+  const [chainCursor, setChainCursor] = useState<{ activeIndex: number; stepElapsed: number }>({
+    activeIndex: 0,
+    stepElapsed: 0,
+  });
+  const [chainPlaying, setChainPlaying] = useState<boolean>(true);
+  const [chainSpeed, setChainSpeed] = useState<number>(1);
+  const [addChainSlot, setAddChainSlot] = useState<CustomClipSlot>('walk');
+
   const trackRef = useRef<HTMLDivElement | null>(null);
+  const chainTrackRef = useRef<HTMLDivElement | null>(null);
   const playStartNormRef = useRef<number>(0);
   const captureLivePoseRef = useRef<
     ((slot: CustomClipSlot) => { bones: Record<string, BonePoseAngles>; hipsOffsetY: number } | null) | null
   >(null);
   const capturePoseThumbnailRef = useRef<(() => string | null) | null>(null);
+  const measureChainSeamRef = useRef<
+    ((stepA: LogicChainStep, stepB: LogicChainStep) => number) | null
+  >(null);
 
   const flashToast = useCallback((msg: string) => {
     setToast(msg);
@@ -411,6 +689,7 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     setPlayhead(0);
     setIsDirtyPose(false);
     setActiveSavedPoseId(null);
+    setUnlockedJoints({});
 
     const requestedSlot = store.motionRequestedSlot;
     const savedForActor = resolvedActorLibrary.customAnimations;
@@ -622,9 +901,212 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     });
   }, [compareOriginal, selectedActor, draft.sourcePresetId, draft.slot, effectiveRig, activeArchetype, boneNames, runtimeInfo?.hipsHeightRef]);
 
+  const safeChainActiveIndex = Math.min(
+    chainCursor.activeIndex,
+    Math.max(0, chainSteps.length - 1)
+  );
+  const activeChainStep = chainSteps[safeChainActiveIndex] ?? null;
+  const safeChainStepElapsed = activeChainStep
+    ? Math.max(0, Math.min(activeChainStep.durationSec, chainCursor.stepElapsed))
+    : 0;
+
+  const chainTotalDuration = useMemo(
+    () => Math.max(0.5, chainSteps.reduce((acc, s) => acc + Math.max(0.4, s.durationSec), 0)),
+    [chainSteps]
+  );
+
+  const chainTotalElapsed = useMemo(() => {
+    let sum = 0;
+    for (let i = 0; i < safeChainActiveIndex && i < chainSteps.length; i++) {
+      sum += chainSteps[i].durationSec;
+    }
+    return sum + safeChainStepElapsed;
+  }, [chainSteps, safeChainActiveIndex, safeChainStepElapsed]);
+
+  // Advance chained logic timeline smoothly when studioMode === 'chain' && chainPlaying
+  useEffect(() => {
+    if (studioMode !== 'chain' || !chainPlaying || chainSteps.length === 0 || store.isPlaying) {
+      return;
+    }
+    let rafId = 0;
+    let lastTs = performance.now();
+    const stepTick = (now: number) => {
+      const dt = Math.min(0.08, Math.max(0, (now - lastTs) / 1000)) * chainSpeed;
+      lastTs = now;
+      setChainCursor((prev) => {
+        if (chainSteps.length === 0) return prev;
+        let idx = Math.min(prev.activeIndex, chainSteps.length - 1);
+        let elapsed = prev.stepElapsed + dt;
+        let curDur = Math.max(0.4, chainSteps[idx].durationSec);
+        while (elapsed >= curDur) {
+          elapsed -= curDur;
+          idx = (idx + 1) % chainSteps.length;
+          curDur = Math.max(0.4, chainSteps[idx].durationSec);
+        }
+        return { activeIndex: idx, stepElapsed: elapsed };
+      });
+      rafId = requestAnimationFrame(stepTick);
+    };
+    rafId = requestAnimationFrame(stepTick);
+    return () => cancelAnimationFrame(rafId);
+  }, [studioMode, chainPlaying, chainSteps, chainSpeed, store.isPlaying]);
+
+  const chainSeamMetrics = useMemo(() => {
+    if (studioMode !== 'chain' || chainSteps.length === 0) return [];
+    return chainSteps.map((stepA, idx) => {
+      const nextIdx = (idx + 1) % chainSteps.length;
+      const stepB = chainSteps[nextIdx];
+      const deltaDeg = measureChainSeamRef.current
+        ? measureChainSeamRef.current(stepA, stepB)
+        : 0;
+      const recommendedBlend =
+        deltaDeg <= 10
+          ? 0.2
+          : Number(Math.min(0.95, Math.max(0.28, deltaDeg / 110)).toFixed(2));
+      const minComfortBlend = deltaDeg <= 16 ? 0.12 : Math.min(0.42, deltaDeg / 150);
+      const isSmooth = deltaDeg <= 14 || stepA.transitionBlendSec >= minComfortBlend;
+      return {
+        index: idx,
+        nextIndex: nextIdx,
+        stepA,
+        stepB,
+        deltaDeg,
+        recommendedBlend,
+        isSmooth,
+      };
+    });
+  }, [studioMode, chainSteps, activeActorKey, runtimeInfo, effectiveRig]);
+
+  const handleLoadChainPreset = useCallback(
+    (preset: LogicChainPreset) => {
+      const cloned = cloneChainSteps(preset.steps);
+      setActiveChainPresetId(preset.id);
+      setChainSteps(cloned);
+      setChainCursor({ activeIndex: 0, stepElapsed: 0 });
+      setChainPlaying(true);
+      if (cloned.some((s) => s.slot === 'drink')) {
+        setContextProps((p) => (p.inventoryItemId === 'iron_sword' ? { ...p, inventoryItemId: null } : p));
+      }
+      flashToast(`Loaded chain "${preset.name}"`);
+    },
+    [flashToast]
+  );
+
+  const handleUpdateChainStep = useCallback(
+    (index: number, patch: Partial<LogicChainStep>) => {
+      setChainSteps((prev) =>
+        prev.map((s, i) => (i === index ? { ...s, ...patch } : s))
+      );
+    },
+    []
+  );
+
+  const handleMoveChainStep = useCallback((index: number, dir: -1 | 1) => {
+    setChainSteps((prev) => {
+      const target = index + dir;
+      if (target < 0 || target >= prev.length) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(index, 1);
+      next.splice(target, 0, moved);
+      return next;
+    });
+    setChainCursor((prev) => ({
+      activeIndex: prev.activeIndex === index ? index + dir : prev.activeIndex,
+      stepElapsed: 0,
+    }));
+  }, []);
+
+  const handleDeleteChainStep = useCallback(
+    (index: number) => {
+      setChainSteps((prev) => {
+        if (prev.length <= 1) return prev;
+        return prev.filter((_, i) => i !== index);
+      });
+      setChainCursor((prev) => ({
+        activeIndex: Math.max(0, Math.min(prev.activeIndex, chainSteps.length - 2)),
+        stepElapsed: 0,
+      }));
+    },
+    [chainSteps.length]
+  );
+
+  const handleAddChainStep = useCallback(
+    (slot: CustomClipSlot) => {
+      const meta = MOTION_SLOT_META_BY_SLOT[slot];
+      const defaultDur =
+        slot === 'drink' ? 12.0 : Math.max(1.4, Math.min(4.0, meta?.defaultDuration ?? 2.2));
+      const newStep: LogicChainStep = {
+        id: uid(),
+        slot,
+        label: meta?.label.replace(/ \(.*\)$/, '') ?? slot,
+        durationSec: Number(defaultDur.toFixed(1)),
+        transitionBlendSec: 0.42,
+        heldHand: slot === 'drink' || slot === 'chopWood' || slot === 'eat' ? 'right' : 'none',
+        waveOverlay: false,
+      };
+      setChainSteps((prev) => {
+        const next = [...prev, newStep];
+        setChainCursor({ activeIndex: next.length - 1, stepElapsed: 0 });
+        return next;
+      });
+      if (slot === 'drink') {
+        setContextProps((p) => (p.inventoryItemId === 'iron_sword' ? { ...p, inventoryItemId: null } : p));
+      }
+      flashToast(`Added "${newStep.label}" to chain`);
+    },
+    [flashToast]
+  );
+
+  const handleAutoSmoothAllSeams = useCallback(() => {
+    setChainSteps((prev) =>
+      prev.map((stepA, idx) => {
+        const stepB = prev[(idx + 1) % prev.length];
+        const deltaDeg = measureChainSeamRef.current
+          ? measureChainSeamRef.current(stepA, stepB)
+          : 36;
+        const opt =
+          deltaDeg <= 10
+            ? 0.22
+            : Number(Math.min(0.95, Math.max(0.32, deltaDeg / 110)).toFixed(2));
+        return { ...stepA, transitionBlendSec: opt };
+      })
+    );
+    flashToast('Auto-smoothed all chain transition seams');
+  }, [flashToast]);
+
+  const scrubChainToTotalSec = useCallback(
+    (totalSec: number) => {
+      if (chainSteps.length === 0) return;
+      const clamped = Math.max(0, Math.min(chainTotalDuration - 0.001, totalSec));
+      let acc = 0;
+      for (let i = 0; i < chainSteps.length; i++) {
+        const dur = Math.max(0.4, chainSteps[i].durationSec);
+        if (clamped <= acc + dur || i === chainSteps.length - 1) {
+          setChainCursor({ activeIndex: i, stepElapsed: Math.max(0, clamped - acc) });
+          return;
+        }
+        acc += dur;
+      }
+    },
+    [chainSteps, chainTotalDuration]
+  );
+
   const effectiveTestOverride: RigTestOverride = useMemo(() => {
     if (boneNames.length === 0) return null;
     if (studioMode === 'gait') return null;
+    if (studioMode === 'chain') {
+      if (chainSteps.length === 0) return null;
+      return {
+        kind: 'logicChainPreview',
+        steps: chainSteps,
+        activeIndex: safeChainActiveIndex,
+        stepElapsedSec: safeChainStepElapsed,
+        playing: chainPlaying,
+        playbackSpeed: chainSpeed,
+        drinkEpisodeDuration:
+          activeChainStep?.slot === 'drink' ? activeChainStep.durationSec : 12.0,
+      };
+    }
     if (compareOriginal && builtInOriginalPreset) {
       return {
         kind: 'presetPreview',
@@ -651,6 +1133,13 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   }, [
     boneNames.length,
     studioMode,
+    chainSteps,
+    safeChainActiveIndex,
+    safeChainStepElapsed,
+    chainPlaying,
+    chainSpeed,
+    activeChainStep?.slot,
+    activeChainStep?.durationSec,
     compareOriginal,
     builtInOriginalPreset,
     isPlaying,
@@ -739,13 +1228,23 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     (boneName: string, angles: BonePoseAngles) => {
       setIsPlaying(false);
       setIsDirtyPose(true);
+      const isLocked = !unlockedJoints[boneName];
+      const clamped: BonePoseAngles = isLocked
+        ? clampBoneAnglesToBiomechanics(
+            boneName,
+            angles,
+            effectiveRig?.boneMap,
+            activeArchetype,
+            effectiveRig?.armRelaxAngle ?? 0
+          )
+        : [
+            Math.max(-165, Math.min(165, Math.round(angles[0] * 2) / 2)),
+            Math.max(-165, Math.min(165, Math.round(angles[1] * 2) / 2)),
+            Math.max(-165, Math.min(165, Math.round(angles[2] * 2) / 2)),
+          ];
+
       setWorkingBones((prev) => {
         const next = { ...prev };
-        const clamped: BonePoseAngles = [
-          Math.max(-165, Math.min(165, Math.round(angles[0] * 2) / 2)),
-          Math.max(-165, Math.min(165, Math.round(angles[1] * 2) / 2)),
-          Math.max(-165, Math.min(165, Math.round(angles[2] * 2) / 2)),
-        ];
         const isZero =
           Math.abs(clamped[0]) < 0.25 &&
           Math.abs(clamped[1]) < 0.25 &&
@@ -764,14 +1263,67 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             if (isZero) {
               delete next[opp];
             } else {
-              next[opp] = [clamped[0], -clamped[1], -clamped[2]];
+              const mirroredRaw: BonePoseAngles = [clamped[0], -clamped[1], -clamped[2]];
+              next[opp] = !unlockedJoints[opp]
+                ? clampBoneAnglesToBiomechanics(
+                    opp,
+                    mirroredRaw,
+                    effectiveRig.boneMap,
+                    activeArchetype,
+                    effectiveRig.armRelaxAngle ?? 0
+                  )
+                : mirroredRaw;
             }
           }
         }
         return next;
       });
     },
-    [liveMirror, boneNames, effectiveRig]
+    [liveMirror, boneNames, effectiveRig, unlockedJoints, activeArchetype]
+  );
+
+  const handleToggleJointLock = useCallback(
+    (boneName: string) => {
+      const currentlyUnlocked = Boolean(unlockedJoints[boneName]);
+      const nextUnlocked = !currentlyUnlocked;
+      setUnlockedJoints((prev) => {
+        const next = { ...prev };
+        if (nextUnlocked) {
+          next[boneName] = true;
+        } else {
+          delete next[boneName];
+        }
+        return next;
+      });
+
+      if (!nextUnlocked) {
+        // Re-locking: snap current angles safely inside biomechanical limits
+        setWorkingBones((prev) => {
+          const cur = prev[boneName];
+          if (!cur) return prev;
+          const clamped = clampBoneAnglesToBiomechanics(
+            boneName,
+            cur,
+            effectiveRig?.boneMap,
+            activeArchetype,
+            effectiveRig?.armRelaxAngle ?? 0
+          );
+          if (
+            clamped[0] === cur[0] &&
+            clamped[1] === cur[1] &&
+            clamped[2] === cur[2]
+          ) {
+            return prev;
+          }
+          setIsDirtyPose(true);
+          return { ...prev, [boneName]: clamped };
+        });
+        flashToast('Joint ROM safeguard locked to natural limits');
+      } else {
+        flashToast('Joint unlocked for free rotation — click lock again to undo');
+      }
+    },
+    [unlockedJoints, effectiveRig, activeArchetype, flashToast]
   );
 
   const handleNudgeAxis = useCallback(
@@ -1377,6 +1929,23 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     selectedBone && effectiveRig
       ? getFriendlyBoneLabel(selectedBone, effectiveRig.boneMap)
       : 'None';
+  const selectedJointColor = useMemo(
+    () => (selectedBone ? getJointColorInfo(selectedBone, effectiveRig?.boneMap) : null),
+    [selectedBone, effectiveRig?.boneMap]
+  );
+  const selectedJointBounds = useMemo(
+    () =>
+      selectedBone
+        ? getJointBiomechanicalBounds(
+            selectedBone,
+            effectiveRig?.boneMap,
+            activeArchetype,
+            effectiveRig?.armRelaxAngle ?? 0
+          )
+        : null,
+    [selectedBone, effectiveRig?.boneMap, activeArchetype, effectiveRig?.armRelaxAngle]
+  );
+  const isSelectedJointLocked = Boolean(selectedBone && !unlockedJoints[selectedBone]);
 
   const savedPresets = resolvedActorLibrary.customAnimations;
   const savedPoses = useMemo(
@@ -1575,6 +2144,28 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               type="button"
               onClick={() => {
                 setIsPlaying(false);
+                setCompareOriginal(false);
+                setStudioMode('chain');
+                setChainPlaying(true);
+                if (chainSteps.some((s) => s.slot === 'drink')) {
+                  setContextProps((p) =>
+                    p.inventoryItemId === 'iron_sword' ? { ...p, inventoryItemId: null } : p
+                  );
+                }
+              }}
+              className={`px-2.5 py-1 rounded-lg text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                studioMode === 'chain'
+                  ? 'bg-[#06B6D4] text-slate-950 shadow-sm'
+                  : 'text-slate-600 dark:text-[#A5AEC4] hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <Link2 size={12} />
+              <span>Logic Chains</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setIsPlaying(false);
                 setStudioMode('actions');
               }}
               className={`px-2.5 py-1 rounded-lg text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
@@ -1611,7 +2202,7 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             />
           )}
 
-          {hasRig && studioMode !== 'actions' && (
+          {hasRig && (studioMode === 'gait' || studioMode === 'pose') && (
             <select
               value={draft.slot}
               onChange={(e) => {
@@ -1655,6 +2246,30 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             <span className="text-xs font-bold text-slate-500 dark:text-[#949BB0] tabular-nums">
               {store.currentProject?.enabledActions.length ?? 0} hero moves enabled
             </span>
+          ) : hasRig && studioMode === 'chain' ? (
+            <>
+              <button
+                type="button"
+                onClick={handleAutoSmoothAllSeams}
+                className="px-3 py-1.5 rounded-lg bg-[#06B6D4] hover:bg-[#0891B2] text-slate-950 font-extrabold text-xs inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+              >
+                <Wand2 size={12} />
+                <span>Auto-Smooth Seams</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const orig =
+                    BUILT_IN_LOGIC_CHAINS.find((c) => c.id === activeChainPresetId) ??
+                    BUILT_IN_LOGIC_CHAINS[0];
+                  handleLoadChainPreset(orig);
+                }}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-[#1F2430] hover:bg-slate-200 dark:hover:bg-[#2A3142] text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+              >
+                <RotateCcw size={12} />
+                <span>Reset Chain</span>
+              </button>
+            </>
           ) : hasRig && studioMode === 'gait' ? (
             <>
               <button
@@ -1680,7 +2295,7 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                 <span>Reset</span>
               </button>
             </>
-          ) : hasRig ? (
+          ) : hasRig && studioMode === 'pose' ? (
             <>
               <button
                 type="button"
@@ -1764,7 +2379,7 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             </>
           ) : null}
 
-          {studioMode !== 'actions' && (
+          {studioMode !== 'actions' && studioMode !== 'chain' && (
             <>
               {hasRig && (
                 <button
@@ -1915,6 +2530,150 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             </div>
           </div>
 
+          {studioMode === 'chain' ? (
+            <div className="space-y-4">
+              {/* Built-in Chained Logic Presets */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-[11px] font-bold text-slate-500 dark:text-[#949BB0]">
+                  <span>Chained Logic Presets ({BUILT_IN_LOGIC_CHAINS.length})</span>
+                  <span className="text-[10px] text-[#06B6D4]">Load Sequence</span>
+                </div>
+                <div className="space-y-1.5 max-h-56 overflow-y-auto maker-scroll pr-0.5">
+                  {BUILT_IN_LOGIC_CHAINS.map((preset) => {
+                    const active = activeChainPresetId === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => handleLoadChainPreset(preset)}
+                        className={`w-full text-left p-2.5 rounded-xl border transition-colors ${
+                          active
+                            ? 'border-[#06B6D4] bg-[#06B6D4]/12'
+                            : 'border-slate-200/70 dark:border-white/[0.08] bg-slate-50 dark:bg-[#12151E] hover:border-[#06B6D4]/50'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                            {preset.name}
+                          </span>
+                          <span className="text-[10px] font-bold text-[#0891B2] dark:text-[#22D3EE] shrink-0">
+                            {preset.steps.length} steps
+                          </span>
+                        </div>
+                        <p className="mt-1 text-[10px] text-slate-500 dark:text-[#949BB0] leading-snug line-clamp-2">
+                          {preset.description}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Active Chain Step Builder */}
+              <div className="space-y-2 pt-3 border-t border-slate-200/70 dark:border-white/[0.08]">
+                <div className="flex items-center justify-between text-[11px] font-bold text-slate-500 dark:text-[#949BB0]">
+                  <span>Active Chain Sequence ({chainSteps.length})</span>
+                  <span className="text-[10px] tabular-nums">{chainTotalDuration.toFixed(1)}s loop</span>
+                </div>
+                <div className="space-y-1.5 max-h-64 overflow-y-auto maker-scroll pr-0.5">
+                  {chainSteps.map((step, idx) => {
+                    const isCur = idx === safeChainActiveIndex;
+                    return (
+                      <div
+                        key={step.id}
+                        className={`p-2 rounded-xl border transition-colors ${
+                          isCur
+                            ? 'border-[#06B6D4] bg-[#06B6D4]/12'
+                            : 'border-slate-200/70 dark:border-white/[0.08] bg-slate-50 dark:bg-[#12151E]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setChainCursor({ activeIndex: idx, stepElapsed: 0 })}
+                            className="min-w-0 flex-1 text-left"
+                          >
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={`w-4 h-4 rounded-md text-[10px] font-black inline-flex items-center justify-center shrink-0 ${
+                                  isCur
+                                    ? 'bg-[#06B6D4] text-slate-950'
+                                    : 'bg-slate-200 dark:bg-[#1F2430] text-slate-600 dark:text-[#A5AEC4]'
+                                }`}
+                              >
+                                {idx + 1}
+                              </span>
+                              <span className="text-xs font-extrabold truncate text-slate-900 dark:text-white">
+                                {step.label}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 pl-5 text-[10px] text-slate-500 dark:text-[#949BB0] tabular-nums truncate">
+                              {step.slot} · {step.durationSec.toFixed(1)}s · blend{' '}
+                              {step.transitionBlendSec.toFixed(2)}s
+                              {step.waveOverlay ? ' · free wave' : ''}
+                            </div>
+                          </button>
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              onClick={() => handleMoveChainStep(idx, -1)}
+                              title="Move step earlier"
+                              className="p-1 rounded text-slate-500 hover:text-slate-900 dark:hover:text-white disabled:opacity-30"
+                            >
+                              <ArrowUp size={11} />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === chainSteps.length - 1}
+                              onClick={() => handleMoveChainStep(idx, 1)}
+                              title="Move step later"
+                              className="p-1 rounded text-slate-500 hover:text-slate-900 dark:hover:text-white disabled:opacity-30"
+                            >
+                              <ArrowDown size={11} />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={chainSteps.length <= 1}
+                              onClick={() => handleDeleteChainStep(idx)}
+                              title="Remove step"
+                              className="p-1 rounded text-slate-400 hover:text-[#F2545B] disabled:opacity-30"
+                            >
+                              <Trash2 size={11} />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="flex items-center gap-1.5 pt-1">
+                  <select
+                    value={addChainSlot}
+                    onChange={(e) => setAddChainSlot(e.target.value as CustomClipSlot)}
+                    aria-label="Choose motion slot to append to chain"
+                    className="flex-1 min-w-0 px-2 py-1.5 rounded-lg bg-slate-100 dark:bg-[#1F2430] border border-slate-200/70 dark:border-white/[0.08] text-xs font-semibold"
+                  >
+                    {SLOT_OPTIONS.map((opt) => (
+                      <option key={opt.slot} value={opt.slot}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => handleAddChainStep(addChainSlot)}
+                    className="px-2.5 py-1.5 rounded-lg bg-[#7C5CFF] hover:bg-[#6A48F5] text-white text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                  >
+                    <Plus size={12} />
+                    <span>Add</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+          <>
           {/* Sidebar Mode Tabs: Moves & Presets | Saved Poses */}
           <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#12151E] border border-slate-200/70 dark:border-white/[0.08]">
             <button
@@ -2107,6 +2866,8 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               </div>
             </div>
           )}
+          </>
+          )}
         </aside>
         )}
 
@@ -2122,8 +2883,14 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             contextProps={contextProps}
             rigSettings={stageRig ?? effectiveRig}
             boneNames={boneNames}
-            previewSlot={draft.slot}
-            paused={studioMode === 'gait' ? gaitPaused : false}
+            previewSlot={studioMode === 'chain' && activeChainStep ? activeChainStep.slot : draft.slot}
+            paused={
+              studioMode === 'gait'
+                ? gaitPaused
+                : studioMode === 'chain'
+                ? !chainPlaying
+                : false
+            }
             showSkeleton={showSkeleton}
             xrayMesh={xrayMesh}
             cameraPreset={cameraPreset}
@@ -2137,6 +2904,8 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             onionSkin={studioMode === 'pose' && selectedAsset ? onionSkinConfig : null}
             showGizmo={studioMode === 'pose' && showGizmo && !compareOriginal}
             showJointDots={studioMode === 'pose' && showJointDots && !compareOriginal}
+            unlockedJoints={unlockedJoints}
+            actorArchetype={activeArchetype}
             gizmoSize={GIZMO_SIZE_MAP[gizmoSizePreset]}
             gizmoAxisFilter={gizmoAxisFilter}
             lockCameraOrbit={lockCameraOrbit}
@@ -2146,6 +2915,7 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             onPlayheadTick={setPlayhead}
             captureLivePoseRef={captureLivePoseRef}
             capturePoseThumbnailRef={capturePoseThumbnailRef}
+            measureChainSeamRef={measureChainSeamRef}
             onRuntimeReady={(info) => {
               setRuntimeState({ actorId: activeActorKey, ...info });
             }}
@@ -2199,6 +2969,17 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               >
                 {gaitPaused ? <Play size={12} /> : <Pause size={12} />}
                 <span>{gaitPaused ? 'Paused' : 'Live'}</span>
+              </button>
+            ) : studioMode === 'chain' ? (
+              <button
+                type="button"
+                onClick={() => setChainPlaying((p) => !p)}
+                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap ${
+                  chainPlaying ? 'bg-[#06B6D4] text-slate-950' : 'bg-[#F59E0B] text-slate-950'
+                }`}
+              >
+                {chainPlaying ? <Pause size={12} /> : <Play size={12} />}
+                <span>{chainPlaying ? 'Playing Chain' : 'Paused'}</span>
               </button>
             ) : (
               <>
@@ -2355,67 +3136,106 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             </div>
           )}
 
-          {/* Touch-Friendly Gizmo Size & Axis Isolation Dock */}
-          {studioMode === 'pose' && boneNames.length > 0 && showGizmo && !isPlaying && (
+          {/* Selected Part Panel + Biomechanical Lock Toggle + Touch Gizmo Axis/Ring Dock */}
+          {studioMode === 'pose' && boneNames.length > 0 && !isPlaying && (
             <div className="absolute bottom-9 left-1/2 -translate-x-1/2 flex flex-wrap items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-2xl bg-[#171A23]/95 border border-white/[0.14] shadow-lg z-10 max-w-[95%]">
-              <span className="text-[11px] font-extrabold text-[#F59E0B] px-1.5 truncate max-w-[130px]">
-                {selectedLabel}
-              </span>
-              <div className="w-px h-4 bg-white/15" />
-
-              {/* Isolate Single Axis for Zero-Miss Touch Dragging */}
-              <div className="flex items-center gap-1">
-                {(
-                  [
-                    ['all', 'All', 'bg-white text-slate-950'],
-                    ['X', 'X', 'bg-[#FF4D6D] text-white'],
-                    ['Y', 'Y', 'bg-[#22C55E] text-slate-950'],
-                    ['Z', 'Z', 'bg-[#38BDF8] text-slate-950'],
-                  ] as const
-                ).map(([axis, label, activeCls]) => (
-                  <button
-                    key={axis}
-                    type="button"
-                    onClick={() => setGizmoAxisFilter(axis)}
-                    title={
-                      axis === 'all'
-                        ? 'Show all rotation rings'
-                        : `Isolate ${axis} rotation ring for touch`
-                    }
-                    className={`min-w-[30px] px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold transition-colors ${
-                      gizmoAxisFilter === axis
-                        ? activeCls
-                        : 'text-[#B8C0D6] hover:text-white hover:bg-white/10'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-
-              <div className="w-px h-4 bg-white/15" />
-
-              {/* Gizmo Ring Size */}
-              <div className="flex items-center gap-1">
-                <span className="text-[10px] font-bold text-[#8E96AB] px-0.5 hidden sm:inline">
-                  Ring
+              <div className="inline-flex items-center gap-1.5 px-1.5">
+                {selectedJointColor && (
+                  <span
+                    style={{ backgroundColor: selectedJointColor.color }}
+                    title={`${selectedJointColor.tierLabel}: ${selectedJointColor.shortHint}`}
+                    className="w-2.5 h-2.5 rounded-full shrink-0 ring-1 ring-white/50"
+                  />
+                )}
+                <span className="text-[11px] font-extrabold text-white truncate max-w-[130px]">
+                  {selectedLabel}
                 </span>
-                {(['M', 'L', 'XL'] as const).map((sz) => (
-                  <button
-                    key={sz}
-                    type="button"
-                    onClick={() => setGizmoSizePreset(sz)}
-                    title={`Set gizmo ring size to ${sz}`}
-                    className={`min-w-[28px] px-2 py-1.5 rounded-lg text-[11px] font-extrabold transition-colors ${
-                      gizmoSizePreset === sz
-                        ? 'bg-[#7C5CFF] text-white'
-                        : 'text-[#B8C0D6] hover:text-white hover:bg-white/10'
-                    }`}
-                  >
-                    {sz}
-                  </button>
-                ))}
+                {selectedJointBounds?.shouldAvoidMoving && (
+                  <span className="text-[9px] font-extrabold uppercase tracking-wide px-1.5 py-0.5 rounded bg-[#A855F7]/25 text-[#D8B4FE]">
+                    Anchor
+                  </span>
+                )}
               </div>
+
+              {selectedBone && (
+                <button
+                  type="button"
+                  onClick={() => handleToggleJointLock(selectedBone)}
+                  title={
+                    isSelectedJointLocked
+                      ? `Human ROM Safeguard Locked (${selectedJointBounds?.referenceNote ?? 'natural range'}). Click to unlock free rotation.`
+                      : 'Joint ROM Safeguard Unlocked (free rotation). Click to re-enable natural human limits.'
+                  }
+                  className={`px-2 py-1 rounded-lg text-[11px] font-extrabold inline-flex items-center gap-1 transition-colors whitespace-nowrap ${
+                    isSelectedJointLocked
+                      ? 'bg-[#20B46A]/22 text-[#34D399] border border-[#20B46A]/45 hover:bg-[#20B46A]/35'
+                      : 'bg-[#F59E0B]/22 text-[#FBBF24] border border-[#F59E0B]/45 hover:bg-[#F59E0B]/35'
+                  }`}
+                >
+                  {isSelectedJointLocked ? <Lock size={11} /> : <Unlock size={11} />}
+                  <span>{isSelectedJointLocked ? 'Locked' : 'Unlocked'}</span>
+                </button>
+              )}
+
+              {showGizmo && (
+                <>
+                  <div className="w-px h-4 bg-white/15" />
+
+                  {/* Isolate Single Axis for Zero-Miss Touch Dragging */}
+                  <div className="flex items-center gap-1">
+                    {(
+                      [
+                        ['all', 'All', 'bg-white text-slate-950'],
+                        ['X', 'X', 'bg-[#FF4D6D] text-white'],
+                        ['Y', 'Y', 'bg-[#22C55E] text-slate-950'],
+                        ['Z', 'Z', 'bg-[#38BDF8] text-slate-950'],
+                      ] as const
+                    ).map(([axis, label, activeCls]) => (
+                      <button
+                        key={axis}
+                        type="button"
+                        onClick={() => setGizmoAxisFilter(axis)}
+                        title={
+                          axis === 'all'
+                            ? 'Show all rotation rings'
+                            : `Isolate ${axis} rotation ring for touch`
+                        }
+                        className={`min-w-[30px] px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold transition-colors ${
+                          gizmoAxisFilter === axis
+                            ? activeCls
+                            : 'text-[#B8C0D6] hover:text-white hover:bg-white/10'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="w-px h-4 bg-white/15" />
+
+                  {/* Gizmo Ring Size */}
+                  <div className="flex items-center gap-1">
+                    <span className="text-[10px] font-bold text-[#8E96AB] px-0.5 hidden sm:inline">
+                      Ring
+                    </span>
+                    {(['M', 'L', 'XL'] as const).map((sz) => (
+                      <button
+                        key={sz}
+                        type="button"
+                        onClick={() => setGizmoSizePreset(sz)}
+                        title={`Set gizmo ring size to ${sz}`}
+                        className={`min-w-[28px] px-2 py-1.5 rounded-lg text-[11px] font-extrabold transition-colors ${
+                          gizmoSizePreset === sz
+                            ? 'bg-[#7C5CFF] text-white'
+                            : 'text-[#B8C0D6] hover:text-white hover:bg-white/10'
+                        }`}
+                      >
+                        {sz}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
             </div>
           )}
         </main>
@@ -2692,14 +3512,271 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                 </button>
               </div>
             </div>
+          ) : studioMode === 'chain' ? (
+            <div className="space-y-4">
+              {activeChainStep ? (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#0891B2] dark:text-[#22D3EE]">
+                        Step {safeChainActiveIndex + 1} of {chainSteps.length}
+                      </div>
+                      <h3 className="text-sm font-black text-slate-900 dark:text-white truncate">
+                        {activeChainStep.label}
+                      </h3>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setChainPlaying(false);
+                        const assignedId =
+                          resolvedActorLibrary.defaultSlotPresets?.[activeChainStep.slot];
+                        const assignedPreset = assignedId
+                          ? savedPresets.find((p) => p.id === assignedId)
+                          : undefined;
+                        if (assignedPreset) {
+                          setStudioMode('pose');
+                          handleLoadPreset(assignedPreset);
+                        } else {
+                          handleRevealPremadeSlot(activeChainStep.slot, false);
+                        }
+                      }}
+                      title="Edit this move's keyframes in Keyframe Motion"
+                      className="px-2.5 py-1 rounded-lg bg-[#7C5CFF] hover:bg-[#6A48F5] text-white text-[11px] font-bold inline-flex items-center gap-1 shrink-0"
+                    >
+                      <KeyRound size={11} />
+                      <span>Tweak Move</span>
+                    </button>
+                  </div>
+
+                  <div className="space-y-2.5 p-3 rounded-2xl bg-slate-50 dark:bg-[#12151E] border border-slate-200/70 dark:border-white/[0.08]">
+                    <div className="space-y-1">
+                      <label className="block text-[10px] font-bold text-slate-500 dark:text-[#949BB0]">
+                        Motion Slot
+                      </label>
+                      <select
+                        value={activeChainStep.slot}
+                        onChange={(e) => {
+                          const nextSlot = e.target.value as CustomClipSlot;
+                          const nextMeta = MOTION_SLOT_META_BY_SLOT[nextSlot];
+                          handleUpdateChainStep(safeChainActiveIndex, {
+                            slot: nextSlot,
+                            label: nextMeta?.label.replace(/ \(.*\)$/, '') ?? nextSlot,
+                            heldHand:
+                              nextSlot === 'drink' ||
+                              nextSlot === 'chopWood' ||
+                              nextSlot === 'eat'
+                                ? 'right'
+                                : activeChainStep.heldHand ?? 'none',
+                          });
+                        }}
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#1F2430] border border-slate-200/80 dark:border-white/[0.08] text-xs font-bold"
+                      >
+                        {SLOT_OPTIONS.map((opt) => (
+                          <option key={opt.slot} value={opt.slot}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="block text-[10px] font-bold text-slate-500 dark:text-[#949BB0]">
+                        Step Duration ({activeChainStep.durationSec.toFixed(1)}s)
+                      </label>
+                      <input
+                        type="range"
+                        min={activeChainStep.slot === 'drink' ? 6.0 : 1.0}
+                        max={16.0}
+                        step={0.1}
+                        value={activeChainStep.durationSec}
+                        onChange={(e) =>
+                          handleUpdateChainStep(safeChainActiveIndex, {
+                            durationSec: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-[#7C5CFF]"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="block text-[10px] font-bold text-slate-500 dark:text-[#949BB0]">
+                        Crossfade Blend Into Next Step (
+                        {activeChainStep.transitionBlendSec.toFixed(2)}s)
+                      </label>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1.4}
+                        step={0.05}
+                        value={activeChainStep.transitionBlendSec}
+                        onChange={(e) =>
+                          handleUpdateChainStep(safeChainActiveIndex, {
+                            transitionBlendSec: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-[#06B6D4]"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <div className="space-y-1">
+                        <label className="block text-[10px] font-bold text-slate-500 dark:text-[#949BB0]">
+                          Held Hand
+                        </label>
+                        <select
+                          value={activeChainStep.heldHand ?? 'none'}
+                          onChange={(e) =>
+                            handleUpdateChainStep(safeChainActiveIndex, {
+                              heldHand: e.target.value as HeldHandKind,
+                            })
+                          }
+                          className="w-full px-2 py-1.5 rounded-lg bg-white dark:bg-[#1F2430] border border-slate-200/80 dark:border-white/[0.08] text-xs font-bold"
+                        >
+                          <option value="none">Free / None</option>
+                          <option value="right">Right Hand</option>
+                          <option value="left">Left Hand</option>
+                          <option value="both">Both Hands</option>
+                        </select>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="block text-[10px] font-bold text-slate-500 dark:text-[#949BB0]">
+                          Nearby Wave Rule
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleUpdateChainStep(safeChainActiveIndex, {
+                              waveOverlay: !activeChainStep.waveOverlay,
+                            })
+                          }
+                          className={`w-full px-2 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
+                            activeChainStep.waveOverlay
+                              ? 'bg-[#20B46A] text-white border-[#20B46A]'
+                              : 'bg-white dark:bg-[#1F2430] text-slate-600 dark:text-[#A5AEC4] border-slate-200/80 dark:border-white/[0.08]'
+                          }`}
+                        >
+                          {activeChainStep.waveOverlay
+                            ? activeChainStep.heldHand === 'right'
+                              ? 'Wave Left Hand'
+                              : activeChainStep.heldHand === 'both'
+                              ? 'Head Nod'
+                              : 'Wave Free Hand'
+                            : 'Wave Off'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ) : null}
+
+              {/* Transition Seam Analyzer */}
+              <div className="space-y-2 pt-3 border-t border-slate-200/70 dark:border-white/[0.08]">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-extrabold text-slate-900 dark:text-white">
+                    Transition Seam Analyzer
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleAutoSmoothAllSeams}
+                    className="px-2 py-0.5 rounded-md bg-[#06B6D4]/20 text-[#0891B2] dark:text-[#22D3EE] text-[10px] font-bold hover:bg-[#06B6D4]/30"
+                  >
+                    Auto-Smooth All
+                  </button>
+                </div>
+
+                <div className="space-y-1.5">
+                  {chainSeamMetrics.map((m) => (
+                    <div
+                      key={`${m.stepA.id}->${m.stepB.id}`}
+                      className={`p-2 rounded-xl border text-[11px] space-y-1.5 ${
+                        m.isSmooth
+                          ? 'border-slate-200/70 dark:border-white/[0.08] bg-slate-50 dark:bg-[#12151E]'
+                          : 'border-[#F59E0B]/45 bg-[#F59E0B]/10'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setChainCursor({
+                              activeIndex: m.index,
+                              stepElapsed: Math.max(0, m.stepA.durationSec - 0.35),
+                            });
+                            setChainPlaying(true);
+                          }}
+                          className="min-w-0 flex-1 text-left font-bold text-slate-800 dark:text-white truncate hover:text-[#06B6D4]"
+                          title="Jump to 0.35s before this transition seam"
+                        >
+                          #{m.index + 1} {m.stepA.slot} → #{m.nextIndex + 1} {m.stepB.slot}
+                        </button>
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold tabular-nums shrink-0 ${
+                            m.isSmooth
+                              ? 'bg-[#20B46A]/15 text-[#16A34A] dark:text-[#34D399]'
+                              : 'bg-[#F59E0B]/20 text-[#D97706] dark:text-[#FBBF24]'
+                          }`}
+                        >
+                          {m.deltaDeg}° · {m.stepA.transitionBlendSec.toFixed(2)}s
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 text-[10px] text-slate-500 dark:text-[#949BB0]">
+                        <span>
+                          {m.isSmooth
+                            ? 'Seamless SLERP blend'
+                            : `Wide jump — try ≥${m.recommendedBlend.toFixed(2)}s blend`}
+                        </span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setChainCursor({
+                                activeIndex: m.index,
+                                stepElapsed: Math.max(0, m.stepA.durationSec - 0.35),
+                              })
+                            }
+                            className="px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-[#1F2430] text-slate-700 dark:text-[#C8D0E4] font-bold"
+                          >
+                            Preview
+                          </button>
+                          {!m.isSmooth && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleUpdateChainStep(m.index, {
+                                  transitionBlendSec: m.recommendedBlend,
+                                })
+                              }
+                              className="px-1.5 py-0.5 rounded bg-[#06B6D4] text-slate-950 font-extrabold"
+                            >
+                              Smooth ({m.recommendedBlend.toFixed(2)}s)
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
           ) : (
             <>
               {/* Active Joint Rotation Controller */}
               <div className="space-y-3">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="text-xs font-bold text-slate-500 dark:text-[#949BB0]">
-                      Selected Joint
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-slate-500 dark:text-[#949BB0]">
+                      <span>Selected Joint</span>
+                      {selectedJointColor && (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-[#1F2430] text-[10px] font-extrabold text-slate-700 dark:text-[#D5DCEB]">
+                          <span
+                            style={{ backgroundColor: selectedJointColor.color }}
+                            className="w-2 h-2 rounded-full inline-block shrink-0"
+                          />
+                          {selectedJointColor.tierLabel}
+                        </span>
+                      )}
                     </div>
                     <div className="text-base font-black truncate text-slate-900 dark:text-white">
                       {selectedLabel}
@@ -2727,56 +3804,91 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                   </div>
                 </div>
 
-                {/* X / Y / Z Precision Rotation Sliders with -5° / +5° nudges + Natural Range comfort guard */}
+                {/* X / Y / Z Precision Rotation Sliders with -5° / +5° nudges + Biomechanical ROM Lock */}
                 <div className="space-y-3 rounded-2xl bg-slate-50 dark:bg-[#12151E] border border-slate-200/70 dark:border-white/[0.08] p-3">
-                  {selectedBone && (() => {
-                    const isJaw = /jaw/i.test(selectedBone);
-                    const isTorsoHead = /head|neck|spine|chest|torso/i.test(selectedBone);
-                    const comfortLimit = isJaw ? 54 : isTorsoHead ? (activeArchetype === 'quadruped' ? 70 : 62) : 148;
-                    const maxCur = Math.max(
-                      Math.abs(selectedAngles[0]),
-                      Math.abs(selectedAngles[1]),
-                      Math.abs(selectedAngles[2])
-                    );
-                    const outsideComfort = maxCur > comfortLimit;
+                  {selectedBone && selectedJointBounds && (() => {
+                    const b = selectedJointBounds;
+                    const outsideRom =
+                      selectedAngles[0] < b.x[0] - 0.5 ||
+                      selectedAngles[0] > b.x[1] + 0.5 ||
+                      selectedAngles[1] < b.y[0] - 0.5 ||
+                      selectedAngles[1] > b.y[1] + 0.5 ||
+                      selectedAngles[2] < b.z[0] - 0.5 ||
+                      selectedAngles[2] > b.z[1] + 0.5;
                     return (
-                      <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200/60 dark:border-white/[0.06] text-[10px] font-bold">
-                        <span
-                          className={
-                            outsideComfort
-                              ? 'text-[#D97706] dark:text-[#FBBF24]'
-                              : 'text-[#15803D] dark:text-[#34D399]'
-                          }
-                        >
-                          {outsideComfort
-                            ? `Outside comfort (±${comfortLimit}°)`
-                            : `Natural range (±${comfortLimit}°)`}
-                        </span>
-                        {outsideComfort && (
+                      <div className="space-y-1.5 pb-2 border-b border-slate-200/60 dark:border-white/[0.06]">
+                        <div className="flex items-center justify-between gap-2 text-[10px] font-bold">
                           <button
                             type="button"
-                            onClick={() =>
-                              handleChangeBoneAngles(selectedBone, [
-                                Math.max(-comfortLimit, Math.min(comfortLimit, selectedAngles[0])),
-                                Math.max(-comfortLimit, Math.min(comfortLimit, selectedAngles[1])),
-                                Math.max(-comfortLimit, Math.min(comfortLimit, selectedAngles[2])),
-                              ])
+                            onClick={() => handleToggleJointLock(selectedBone)}
+                            title={
+                              isSelectedJointLocked
+                                ? 'Click to unlock free rotation for this joint'
+                                : 'Click to re-enable natural human biomechanical ROM limits'
                             }
-                            className="px-2 py-0.5 rounded bg-[#F59E0B]/20 text-[#D97706] dark:text-[#FBBF24] hover:bg-[#F59E0B]/30"
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-extrabold transition-colors ${
+                              isSelectedJointLocked
+                                ? 'bg-[#20B46A]/18 text-[#15803D] dark:text-[#34D399] hover:bg-[#20B46A]/28'
+                                : 'bg-[#F59E0B]/20 text-[#D97706] dark:text-[#FBBF24] hover:bg-[#F59E0B]/30'
+                            }`}
                           >
-                            Clamp
+                            {isSelectedJointLocked ? <Lock size={10} /> : <Unlock size={10} />}
+                            <span>
+                              {isSelectedJointLocked ? 'Human ROM Locked' : 'ROM Unlocked (Free)'}
+                            </span>
                           </button>
-                        )}
+                          <div className="flex items-center gap-1">
+                            {outsideRom && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleChangeBoneAngles(
+                                    selectedBone,
+                                    clampBoneAnglesToBiomechanics(
+                                      selectedBone,
+                                      selectedAngles,
+                                      effectiveRig?.boneMap,
+                                      activeArchetype,
+                                      effectiveRig?.armRelaxAngle ?? 0
+                                    )
+                                  )
+                                }
+                                className="px-2 py-0.5 rounded bg-[#F59E0B]/20 text-[#D97706] dark:text-[#FBBF24] hover:bg-[#F59E0B]/30"
+                              >
+                                Clamp
+                              </button>
+                            )}
+                            {Object.keys(unlockedJoints).length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setUnlockedJoints({});
+                                  flashToast('Re-locked all joints to natural ROM limits');
+                                }}
+                                className="px-2 py-0.5 rounded bg-slate-200/80 dark:bg-[#1F2430] text-slate-700 dark:text-[#C8D0E4] hover:bg-slate-300 dark:hover:bg-[#2A3142]"
+                              >
+                                Lock All
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <div className="text-[10px] leading-snug text-slate-500 dark:text-[#8E96AB]">
+                          {selectedJointBounds.referenceNote}
+                          {selectedJointBounds.shouldAvoidMoving && ' — avoid rotating heavily.'}
+                        </div>
                       </div>
                     );
                   })()}
                   {(
                     [
-                      [0, 'Forward / Back (X)', '#EF4444'],
-                      [1, 'Turn / Twist (Y)', '#22C55E'],
-                      [2, 'Side Tilt / Raise (Z)', '#3B82F6'],
+                      [0, 'Forward / Back (X)', '#EF4444', selectedJointBounds?.x ?? [-165, 165]],
+                      [1, 'Turn / Twist (Y)', '#22C55E', selectedJointBounds?.y ?? [-165, 165]],
+                      [2, 'Side Tilt / Raise (Z)', '#3B82F6', selectedJointBounds?.z ?? [-165, 165]],
                     ] as const
-                  ).map(([idx, label, color]) => (
+                  ).map(([idx, label, color, romRange]) => {
+                    const sliderMin = isSelectedJointLocked ? romRange[0] : -165;
+                    const sliderMax = isSelectedJointLocked ? romRange[1] : 165;
+                    return (
                     <div key={idx} className="space-y-1">
                       <div className="flex items-center justify-between text-xs font-semibold">
                         <span className="inline-flex items-center gap-1.5">
@@ -2813,11 +3925,11 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                       </div>
                       <input
                         type="range"
-                        min={-165}
-                        max={165}
+                        min={sliderMin}
+                        max={sliderMax}
                         step={0.5}
                         disabled={!selectedBone}
-                        value={selectedAngles[idx]}
+                        value={Math.max(sliderMin, Math.min(sliderMax, selectedAngles[idx]))}
                         onChange={(e) => {
                           if (!selectedBone) return;
                           const next: BonePoseAngles = [...selectedAngles] as BonePoseAngles;
@@ -2827,7 +3939,8 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                         className="w-full accent-[#F59E0B] disabled:opacity-40"
                       />
                     </div>
-                  ))}
+                  );
+                  })}
 
                   {/* Hips Vertical Bounce / Crouch */}
                   <div className="space-y-1 pt-2 border-t border-slate-200/70 dark:border-white/[0.08]">
@@ -2906,6 +4019,24 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                   <span>Body Map</span>
                   <span>{Object.keys(workingBones).length} posed</span>
                 </div>
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[9px] font-bold text-slate-500 dark:text-[#8E96AB]">
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2 h-2 rounded-full bg-[#EF4444]" />
+                    Torso Joints
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2 h-2 rounded-full bg-[#F97316]" />
+                    Chest / Mid
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2 h-2 rounded-full bg-[#FACC15]" />
+                    Spine / Hands / Feet
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2 h-2 rounded-full bg-[#A855F7]" />
+                    Hips Anchor
+                  </span>
+                </div>
 
                 {/* Upper Body Grid: Left Arm | Core | Right Arm */}
                 <div className="grid grid-cols-3 gap-1.5">
@@ -2916,12 +4047,13 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                     {bodySilhouette.leftArm.map((item) => {
                       const active = selectedBone === item.boneName;
                       const edited = Boolean(workingBones[item.boneName]);
+                      const dot = getJointColorInfo(item.boneName, effectiveRig?.boneMap);
                       return (
                         <button
                           key={item.boneName}
                           type="button"
                           onClick={() => handleSelectBone(item.boneName)}
-                          className={`w-full px-1.5 py-1.5 rounded-lg text-[11px] font-bold truncate transition-colors ${
+                          className={`w-full px-1.5 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 transition-colors ${
                             active
                               ? 'bg-[#F59E0B] text-slate-950'
                               : edited
@@ -2929,7 +4061,11 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                               : 'bg-slate-100 dark:bg-[#1F2430] text-slate-700 dark:text-[#C8D0E4] hover:bg-slate-200 dark:hover:bg-[#2A3142]'
                           }`}
                         >
-                          {item.label.replace(/^L /, '')}
+                          <span
+                            style={{ backgroundColor: dot.color }}
+                            className="w-1.5 h-1.5 rounded-full shrink-0"
+                          />
+                          <span className="truncate">{item.label.replace(/^L /, '')}</span>
                         </button>
                       );
                     })}
@@ -2942,12 +4078,13 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                     {bodySilhouette.core.map((item) => {
                       const active = selectedBone === item.boneName;
                       const edited = Boolean(workingBones[item.boneName]);
+                      const dot = getJointColorInfo(item.boneName, effectiveRig?.boneMap);
                       return (
                         <button
                           key={item.boneName}
                           type="button"
                           onClick={() => handleSelectBone(item.boneName)}
-                          className={`w-full px-1.5 py-1.5 rounded-lg text-[11px] font-bold truncate transition-colors ${
+                          className={`w-full px-1.5 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 transition-colors ${
                             active
                               ? 'bg-[#F59E0B] text-slate-950'
                               : edited
@@ -2955,7 +4092,11 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                               : 'bg-slate-100 dark:bg-[#1F2430] text-slate-700 dark:text-[#C8D0E4] hover:bg-slate-200 dark:hover:bg-[#2A3142]'
                           }`}
                         >
-                          {item.label}
+                          <span
+                            style={{ backgroundColor: dot.color }}
+                            className="w-1.5 h-1.5 rounded-full shrink-0"
+                          />
+                          <span className="truncate">{item.label}</span>
                         </button>
                       );
                     })}
@@ -2968,12 +4109,13 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                     {bodySilhouette.rightArm.map((item) => {
                       const active = selectedBone === item.boneName;
                       const edited = Boolean(workingBones[item.boneName]);
+                      const dot = getJointColorInfo(item.boneName, effectiveRig?.boneMap);
                       return (
                         <button
                           key={item.boneName}
                           type="button"
                           onClick={() => handleSelectBone(item.boneName)}
-                          className={`w-full px-1.5 py-1.5 rounded-lg text-[11px] font-bold truncate transition-colors ${
+                          className={`w-full px-1.5 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 transition-colors ${
                             active
                               ? 'bg-[#F59E0B] text-slate-950'
                               : edited
@@ -2981,7 +4123,11 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                               : 'bg-slate-100 dark:bg-[#1F2430] text-slate-700 dark:text-[#C8D0E4] hover:bg-slate-200 dark:hover:bg-[#2A3142]'
                           }`}
                         >
-                          {item.label.replace(/^R /, '')}
+                          <span
+                            style={{ backgroundColor: dot.color }}
+                            className="w-1.5 h-1.5 rounded-full shrink-0"
+                          />
+                          <span className="truncate">{item.label.replace(/^R /, '')}</span>
                         </button>
                       );
                     })}
@@ -3082,12 +4228,13 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                     {bodySilhouette.leftLeg.map((item) => {
                       const active = selectedBone === item.boneName;
                       const edited = Boolean(workingBones[item.boneName]);
+                      const dot = getJointColorInfo(item.boneName, effectiveRig?.boneMap);
                       return (
                         <button
                           key={item.boneName}
                           type="button"
                           onClick={() => handleSelectBone(item.boneName)}
-                          className={`w-full px-2 py-1.5 rounded-lg text-[11px] font-bold truncate transition-colors ${
+                          className={`w-full px-2 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 transition-colors ${
                             active
                               ? 'bg-[#F59E0B] text-slate-950'
                               : edited
@@ -3095,7 +4242,11 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                               : 'bg-slate-100 dark:bg-[#1F2430] text-slate-700 dark:text-[#C8D0E4] hover:bg-slate-200 dark:hover:bg-[#2A3142]'
                           }`}
                         >
-                          {item.label.replace(/^L /, '')}
+                          <span
+                            style={{ backgroundColor: dot.color }}
+                            className="w-1.5 h-1.5 rounded-full shrink-0"
+                          />
+                          <span className="truncate">{item.label.replace(/^L /, '')}</span>
                         </button>
                       );
                     })}
@@ -3108,12 +4259,13 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                     {bodySilhouette.rightLeg.map((item) => {
                       const active = selectedBone === item.boneName;
                       const edited = Boolean(workingBones[item.boneName]);
+                      const dot = getJointColorInfo(item.boneName, effectiveRig?.boneMap);
                       return (
                         <button
                           key={item.boneName}
                           type="button"
                           onClick={() => handleSelectBone(item.boneName)}
-                          className={`w-full px-2 py-1.5 rounded-lg text-[11px] font-bold truncate transition-colors ${
+                          className={`w-full px-2 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 transition-colors ${
                             active
                               ? 'bg-[#F59E0B] text-slate-950'
                               : edited
@@ -3121,7 +4273,11 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                               : 'bg-slate-100 dark:bg-[#1F2430] text-slate-700 dark:text-[#C8D0E4] hover:bg-slate-200 dark:hover:bg-[#2A3142]'
                           }`}
                         >
-                          {item.label.replace(/^R /, '')}
+                          <span
+                            style={{ backgroundColor: dot.color }}
+                            className="w-1.5 h-1.5 rounded-full shrink-0"
+                          />
+                          <span className="truncate">{item.label.replace(/^R /, '')}</span>
                         </button>
                       );
                     })}
@@ -3697,6 +4853,177 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                   </button>
                 </div>
               )}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* BOTTOM CHAIINED LOGIC TIMELINE DOCK */}
+      {studioMode === 'chain' && boneNames.length > 0 && chainSteps.length > 0 && (
+        <section className="shrink-0 bg-white dark:bg-[#171A23] border-t border-slate-200/80 dark:border-white/[0.08] px-4 py-3 space-y-2.5">
+          <div className="flex flex-nowrap items-center justify-between gap-2 overflow-x-auto maker-scroll pb-0.5">
+            <div className="flex flex-nowrap items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setChainPlaying((p) => !p)}
+                className={`min-w-[116px] px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors ${
+                  chainPlaying
+                    ? 'bg-[#06B6D4] text-slate-950'
+                    : 'bg-[#7C5CFF] hover:bg-[#6A48F5] text-white'
+                }`}
+              >
+                {chainPlaying ? <Pause size={13} /> : <Play size={13} />}
+                <span>{chainPlaying ? 'Pause Chain' : 'Play Chain'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setChainCursor({
+                    activeIndex:
+                      (safeChainActiveIndex - 1 + chainSteps.length) % chainSteps.length,
+                    stepElapsed: 0,
+                  })
+                }
+                title="Jump to previous move step"
+                className="px-2 py-1.5 rounded-lg bg-slate-100 dark:bg-[#1F2430] hover:bg-slate-200 dark:hover:bg-[#2A3142] text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap"
+              >
+                <ChevronLeft size={13} />
+                <span>Prev Step</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setChainCursor({
+                    activeIndex: (safeChainActiveIndex + 1) % chainSteps.length,
+                    stepElapsed: 0,
+                  })
+                }
+                title="Jump to next move step"
+                className="px-2 py-1.5 rounded-lg bg-slate-100 dark:bg-[#1F2430] hover:bg-slate-200 dark:hover:bg-[#2A3142] text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap"
+              >
+                <span>Next Step</span>
+                <ChevronRight size={13} />
+              </button>
+
+              {activeChainStep && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setChainCursor({
+                      activeIndex: safeChainActiveIndex,
+                      stepElapsed: Math.max(0, activeChainStep.durationSec - 0.4),
+                    })
+                  }
+                  title="Jump right before the outgoing transition seam"
+                  className="px-2.5 py-1.5 rounded-lg bg-[#06B6D4]/15 text-[#0891B2] dark:text-[#22D3EE] hover:bg-[#06B6D4]/25 text-xs font-bold whitespace-nowrap"
+                >
+                  Jump to Seam
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-nowrap items-center gap-2 text-xs shrink-0">
+              <label className="inline-flex items-center gap-1 font-semibold text-slate-600 dark:text-[#A5AEC4] whitespace-nowrap">
+                <span>Speed</span>
+                <select
+                  value={chainSpeed}
+                  onChange={(e) => setChainSpeed(Number(e.target.value))}
+                  aria-label="Logic chain playback speed"
+                  className="px-1.5 py-1 rounded-lg bg-slate-100 dark:bg-[#1F2430] border border-slate-200 dark:border-white/[0.08] font-mono text-xs font-bold tabular-nums cursor-pointer"
+                >
+                  {TIMELINE_SPEED_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value} className="bg-white dark:bg-[#171A23]">
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <span className="min-w-[148px] text-right font-mono text-[11px] tabular-nums text-slate-500 dark:text-[#949BB0] whitespace-nowrap shrink-0">
+                {chainTotalElapsed.toFixed(2)}s / {chainTotalDuration.toFixed(1)}s · Step{' '}
+                {safeChainActiveIndex + 1}/{chainSteps.length}
+              </span>
+            </div>
+          </div>
+
+          {/* Multi-segment Proportional Chain Track with Crossfade Seam Markers */}
+          <div
+            ref={chainTrackRef}
+            onPointerDown={(e) => {
+              e.currentTarget.setPointerCapture(e.pointerId);
+              const rect = e.currentTarget.getBoundingClientRect();
+              const ratio = Math.max(
+                0,
+                Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width))
+              );
+              scrubChainToTotalSec(ratio * chainTotalDuration);
+            }}
+            onPointerMove={(e) => {
+              if (e.buttons !== 1) return;
+              const rect = e.currentTarget.getBoundingClientRect();
+              const ratio = Math.max(
+                0,
+                Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width))
+              );
+              scrubChainToTotalSec(ratio * chainTotalDuration);
+            }}
+            className="relative h-12 rounded-xl bg-slate-200/80 dark:bg-[#0B0E16] border border-slate-300/80 dark:border-white/[0.09] cursor-ew-resize select-none touch-none overflow-hidden flex"
+          >
+            {chainSteps.map((step, idx) => {
+              const widthPct = (Math.max(0.4, step.durationSec) / chainTotalDuration) * 100;
+              const isCur = idx === safeChainActiveIndex;
+              const prevStep =
+                chainSteps.length > 1
+                  ? chainSteps[(idx - 1 + chainSteps.length) % chainSteps.length]
+                  : null;
+              const blendInSec =
+                prevStep && prevStep.transitionBlendSec > 0.02
+                  ? Math.min(prevStep.transitionBlendSec, step.durationSec * 0.7)
+                  : 0;
+              const blendInPct =
+                blendInSec > 0 ? Math.min(100, (blendInSec / step.durationSec) * 100) : 0;
+              return (
+                <div
+                  key={step.id}
+                  style={{ width: `${widthPct}%` }}
+                  className={`relative h-full border-r border-slate-300/90 dark:border-white/[0.12] flex items-center px-2 overflow-hidden ${
+                    isCur
+                      ? 'bg-[#7C5CFF]/22 text-slate-900 dark:text-white'
+                      : 'bg-transparent text-slate-600 dark:text-[#A5AEC4]'
+                  }`}
+                >
+                  {blendInPct > 0 && (
+                    <div
+                      style={{ width: `${blendInPct}%` }}
+                      title={`Incoming crossfade blend: ${blendInSec.toFixed(2)}s`}
+                      className="absolute left-0 top-0 bottom-0 bg-[#06B6D4]/28 border-r border-dashed border-[#06B6D4]/70 pointer-events-none"
+                    />
+                  )}
+                  <div className="relative z-10 min-w-0 flex items-center gap-1 text-[11px] font-bold truncate pointer-events-none">
+                    <span className="px-1 py-0.5 rounded bg-black/10 dark:bg-white/10 text-[9px] font-black shrink-0">
+                      {idx + 1}
+                    </span>
+                    <span className="truncate">{step.label}</span>
+                    {step.waveOverlay && (
+                      <span className="px-1 py-0.5 rounded bg-[#20B46A]/25 text-[#15803D] dark:text-[#34D399] text-[9px] font-extrabold shrink-0">
+                        Wave
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+
+            {/* Playhead needle */}
+            <div
+              style={{
+                left: `${Math.min(100, (chainTotalElapsed / chainTotalDuration) * 100)}%`,
+              }}
+              className="absolute top-0 bottom-0 w-0.5 bg-[#F59E0B] -translate-x-1/2 pointer-events-none z-20"
+            >
+              <div className="w-3 h-3 rounded-full bg-[#F59E0B] border border-white -translate-x-[5px] -translate-y-0.5" />
             </div>
           </div>
         </section>

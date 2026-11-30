@@ -41,6 +41,13 @@ import {
   sampleWorldMapInto,
 } from '../../utils/worldMap';
 import { MAKER_ASSET_DRAG_MIME } from './LeftAssetsPanel';
+import {
+  MAKER_HERO_DRAG_MIME,
+  drawCanvasEntityMarker,
+  getEntityMarkerKey,
+  isBuildingEntity,
+  isCharacterEntityKind,
+} from './castSymbolUtils';
 
 export type Painter2DTool = Overview2DBrushId | 'inspect';
 
@@ -273,6 +280,51 @@ export const Overview2DPainter: React.FC<Overview2DPainterProps> = ({
     // Re-fit only when switching between World Map and Lands or changing active Land / origin
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isWorldMapMode, currentLevel?.id, activeRegionCode, activeOriginX, activeOriginZ]);
+
+  const orderedCharacterIds = useMemo(() => {
+    const ids: string[] = [];
+    const seen = new Set<string>();
+    for (const a of store.customAssets) {
+      if (a.category === 'character' && !seen.has(a.id)) {
+        seen.add(a.id);
+        ids.push(a.id);
+      }
+    }
+    for (const ent of currentLevel?.entities ?? []) {
+      if (isCharacterEntityKind(ent.kind)) {
+        const key = getEntityMarkerKey(ent);
+        if (!seen.has(key)) {
+          seen.add(key);
+          ids.push(key);
+        }
+      }
+    }
+    return ids;
+  }, [store.customAssets, currentLevel?.entities]);
+
+  const customAssetMap = useMemo(() => {
+    const map = new Map<string, (typeof store.customAssets)[number]>();
+    for (const a of store.customAssets) {
+      map.set(a.id, a);
+    }
+    return map;
+  }, [store.customAssets]);
+
+  // Magnify 2D overview onto character or entity when cameraFocusRequest fires
+  useEffect(() => {
+    const req = store.cameraFocusRequest;
+    if (!req || isWorldMapMode) return;
+    const [w, h] = viewportSize;
+    const targetZoom = Math.min(6, Math.max(zoom, (req.distance ?? 24) <= 12 ? 4.2 : 2.6));
+    const halfSpanTarget = Math.min(w, h) * 0.45 * targetZoom;
+    setZoom(targetZoom);
+    setPan([
+      -(req.x / Math.max(1, viewShoreRadius)) * halfSpanTarget,
+      -(req.z / Math.max(1, viewShoreRadius)) * halfSpanTarget,
+    ]);
+    // Only trigger when a new focus request nonce arrives
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [store.cameraFocusRequest?.nonce]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -823,29 +875,23 @@ export const Overview2DPainter: React.FC<Overview2DPainterProps> = ({
       ctx.stroke();
     }
 
-    // Placed Entities
+    // Placed Entities (unique character shapes/colors, brown 3/4 chair for props, gray house for buildings)
     for (const ent of currentLevel.entities) {
       const [wx, wz] = levelBoardToWorld(currentLevel, ent.position);
       const [px, py] = toPx(wx, wz);
       const isSelected = store.selectedEntityID === ent.id;
-      ctx.fillStyle =
-        ent.kind === 'baddie'
-          ? '#F2545B'
-          : ent.kind === 'npc'
-          ? ent.isBuddy
-            ? '#20B46A'
-            : '#7C5CFF'
-          : ent.buildingBlock || ent.kind === 'door'
-          ? '#F59E0B'
-          : '#38BDF8';
-      ctx.beginPath();
-      ctx.arc(px, py, isSelected ? 5.5 : 3.8, 0, Math.PI * 2);
-      ctx.fill();
-      if (isSelected) {
-        ctx.strokeStyle = '#FFFFFF';
-        ctx.lineWidth = 2;
-        ctx.stroke();
-      }
+      const customAsset = ent.customAssetId ? customAssetMap.get(ent.customAssetId) : undefined;
+      const category = isCharacterEntityKind(ent.kind)
+        ? 'character'
+        : isBuildingEntity(ent, customAsset)
+        ? 'building'
+        : 'prop';
+      drawCanvasEntityMarker(ctx, px, py, {
+        category,
+        seedId: getEntityMarkerKey(ent),
+        orderedCharacterIds,
+        isSelected,
+      });
     }
 
     // Hero Start marker
@@ -858,20 +904,11 @@ export const Overview2DPainter: React.FC<Overview2DPainterProps> = ({
       const [hx, hz] = levelBoardToWorld(currentLevel, startBp);
       const [px, py] = toPx(hx, hz);
       const isHeroSelected = store.selectedEntityID === HERO_START_ENTITY_ID;
-      ctx.save();
-      ctx.fillStyle = '#7C5CFF';
-      ctx.beginPath();
-      ctx.arc(px, py, isHeroSelected ? 8 : 6.2, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = isHeroSelected ? '#FBBF24' : '#FFFFFF';
-      ctx.lineWidth = isHeroSelected ? 2.5 : 1.8;
-      ctx.stroke();
-      ctx.fillStyle = '#FFFFFF';
-      ctx.font = 'bold 8px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('H', px, py + 0.5);
-      ctx.restore();
+      drawCanvasEntityMarker(ctx, px, py, {
+        category: 'hero',
+        seedId: HERO_START_ENTITY_ID,
+        isSelected: isHeroSelected,
+      });
     }
 
     // Hover brush ring
@@ -928,6 +965,8 @@ export const Overview2DPainter: React.FC<Overview2DPainterProps> = ({
     store.selectedWorldLandCode,
     store.worldMapBrushMode,
     viewportSize,
+    orderedCharacterIds,
+    customAssetMap,
   ]);
 
   const applyStrokeAtPoint = useCallback(
@@ -1079,13 +1118,34 @@ export const Overview2DPainter: React.FC<Overview2DPainterProps> = ({
           ref={containerRef}
           className="flex-1 min-w-0 min-h-0 relative bg-[#0D2438] overflow-hidden"
           onDragOver={(e) => {
-            if (!isWorldMapMode && e.dataTransfer.types.includes(MAKER_ASSET_DRAG_MIME)) {
-              e.preventDefault();
-              e.dataTransfer.dropEffect = 'copy';
-            }
+            if (isWorldMapMode) return;
+            const hasAsset = e.dataTransfer.types.includes(MAKER_ASSET_DRAG_MIME);
+            const hasHero = e.dataTransfer.types.includes(MAKER_HERO_DRAG_MIME);
+            if (!hasAsset && !hasHero) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'copy';
+            setHoverWorld(screenToWorld(e.clientX, e.clientY));
+          }}
+          onDragLeave={() => {
+            setHoverWorld(null);
           }}
           onDrop={(e) => {
             if (isWorldMapMode) return;
+            setHoverWorld(null);
+            if (e.dataTransfer.types.includes(MAKER_HERO_DRAG_MIME)) {
+              e.preventDefault();
+              const [wx, wz] = screenToWorld(e.clientX, e.clientY);
+              const bp = store.placeWorldPointBoardHelper(wx, wz);
+              store.updateLevel('enable and place hero', (lvl) => ({
+                ...lvl,
+                hasStart: true,
+                startPoint: bp,
+              }));
+              store.moveEntity(HERO_START_ENTITY_ID, bp, true);
+              store.setSelectedEntityID(HERO_START_ENTITY_ID);
+              onPlacedHeroFrom2D?.();
+              return;
+            }
             const assetId = e.dataTransfer.getData(MAKER_ASSET_DRAG_MIME);
             if (!assetId) return;
             e.preventDefault();

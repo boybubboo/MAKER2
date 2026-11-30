@@ -231,9 +231,9 @@ export function getSnowflakeSpriteTexture(): THREE.CanvasTexture {
     const cx = size * 0.5;
     const grad = ctx.createRadialGradient(cx, cx, 1, cx, cx, cx);
     grad.addColorStop(0, 'rgba(255,255,255,1.0)');
-    grad.addColorStop(0.38, 'rgba(242,248,255,0.92)');
-    grad.addColorStop(0.72, 'rgba(218,236,255,0.35)');
-    grad.addColorStop(1, 'rgba(210,232,255,0.0)');
+    grad.addColorStop(0.56, 'rgba(252,254,255,0.98)');
+    grad.addColorStop(0.78, 'rgba(238,247,255,0.72)');
+    grad.addColorStop(1, 'rgba(225,240,255,0.0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, size, size);
   }
@@ -379,7 +379,7 @@ export class SnowDriftGustSystem {
         ly: u2 * (0.35 + Math.random() * 0.65),
         lz: u3 * (0.4 + Math.random() * 0.75),
         phase: Math.random() * Math.PI * 2,
-        scale: 0.14 + Math.random() * 0.24,
+        scale: 0.085 + Math.random() * 0.13,
         speedJitter: 0.78 + Math.random() * 0.48,
       });
     }
@@ -409,8 +409,8 @@ export class SnowDriftGustSystem {
     });
     const flakeSample = texture(flakeTex, uv());
     const flakeAlphaNode = attribute('aDriftAlpha', 'float');
-    flakeMat.colorNode = vec4(vec3(0.95, 0.98, 1.0), float(1.0));
-    flakeMat.opacityNode = flakeSample.a.mul(flakeAlphaNode).mul(0.88);
+    flakeMat.colorNode = vec4(vec3(0.97, 0.99, 1.0), float(1.0));
+    flakeMat.opacityNode = flakeSample.a.mul(flakeAlphaNode).mul(0.98);
 
     this.flakeMesh = new THREE.InstancedMesh(flakeGeo, flakeMat, this.flakeCountTotal);
     this.flakeMesh.frustumCulled = false;

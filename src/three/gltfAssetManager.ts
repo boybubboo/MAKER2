@@ -15,6 +15,7 @@ import type {
   CustomMotionPreset,
   CustomRigSettings,
   FlowerMakerRecipe,
+  HeldHandKind,
   ObjectInteractionAttributeId,
   ObjectInteractionCalibration,
   ObjectMakerDoc,
@@ -85,6 +86,11 @@ export interface CustomModelInstance {
   setAnimSpeed: (speed: number) => void;
   setHeadLookTarget: (yawRad: number, pitchRad: number, weight: number) => void;
   setSeatedWave: (active: boolean) => void;
+  setHeldHand: (hand: HeldHandKind) => void;
+  setWaveOverlay: (active: boolean) => void;
+  setDrinkEpisodeDuration: (seconds: number) => void;
+  setRuntimeLogicPreset: (cfg: { preset: CustomMotionPreset; elapsed: number; fadeSec?: number } | null) => void;
+  isDrinkPropVisible: () => boolean;
 }
 
 const loader = new GLTFLoader();
@@ -984,6 +990,28 @@ export function instantiateCustomModel(
       'hug',
       'punch',
       'kick',
+      'sweep',
+      'rake',
+      'hoe',
+      'waterGarden',
+      'forage',
+      'tinker',
+      'eat',
+      'drink',
+      'sitObserve',
+      'bask',
+      'stretchYawn',
+      'sitNodOff',
+      'wakeUp',
+      'lookAround',
+      'warmUp',
+      'listenNod',
+      'greetBow',
+      'chopWood',
+      'gatherWood',
+      'iceSkate',
+      'throwSnowball',
+      'pickFruit',
     ];
     for (const slot of slots) {
       const targetName = effectiveClipMap[slot];
@@ -1113,9 +1141,9 @@ export function instantiateCustomModel(
         (hasCustomDefaultForSlot(slot) || proceduralRig.hasMappedBones() || activeTestOverride)
       ) {
         if (instance.activeDriver === 'clip' && mixer) {
+          proceduralRig.syncSmoothFromLivePose();
           mixer.stopAllAction();
           activeClipAction = null;
-          proceduralRig.resetToRestPose();
         }
         instance.activeDriver =
           !activeTestOverride && hasCustomDefaultForSlot(slot) ? 'custom' : 'procedural';
@@ -1132,6 +1160,7 @@ export function instantiateCustomModel(
       const spd = baseAnimSpeed * speedMultiplier;
       if (activeTestOverride && proceduralRig) {
         if (instance.activeDriver === 'clip' && mixer) {
+          proceduralRig.syncSmoothFromLivePose();
           mixer.stopAllAction();
           activeClipAction = null;
         }
@@ -1158,9 +1187,9 @@ export function instantiateCustomModel(
           (instance.rigSettings.mode !== 'clips' && proceduralRig.hasMappedBones()))
       ) {
         if (instance.activeDriver === 'clip' && mixer) {
+          proceduralRig.syncSmoothFromLivePose();
           mixer.stopAllAction();
           activeClipAction = null;
-          proceduralRig.resetToRestPose();
         }
         instance.activeDriver = hasCustomDefaultForSlot(instance.currentSlot)
           ? 'custom'
@@ -1229,6 +1258,21 @@ export function instantiateCustomModel(
     },
     setSeatedWave(active: boolean) {
       proceduralRig?.setSeatedWave(active);
+    },
+    setHeldHand(hand: HeldHandKind) {
+      proceduralRig?.setHeldHand(hand);
+    },
+    setWaveOverlay(active: boolean) {
+      proceduralRig?.setWaveOverlay(active);
+    },
+    setDrinkEpisodeDuration(seconds: number) {
+      proceduralRig?.setDrinkEpisodeDuration(seconds);
+    },
+    setRuntimeLogicPreset(cfg) {
+      proceduralRig?.setRuntimeLogicPreset(cfg);
+    },
+    isDrinkPropVisible() {
+      return proceduralRig?.isDrinkPropVisible() ?? false;
     },
   };
 

@@ -36,12 +36,18 @@ import type {
   CarPresetId,
   DrivingPhysicsId,
   EnvironmentType,
+  LevelEntity,
   PlatformerAddonCategory,
   PlatformerModuleId,
   PropPresetId,
   ViewportTool,
   WorldDomainId,
 } from '../../types/maker';
+import {
+  createDefaultWaterBodies,
+  createInitialTerrain,
+  sampleTerrainHeight,
+} from '../../utils/terrain';
 import { WORLD_TERRAIN_YELLOW, type WorldMapBrushMode } from '../../utils/worldMap';
 import {
   type AtmosphereSectionId,
@@ -52,7 +58,7 @@ import { AtmospherePreviewViewport } from './AtmospherePreviewViewport';
 import { LeftAssetsPanel } from './LeftAssetsPanel';
 import { PlatformerModuleAnim } from './PlatformerModuleAnim';
 
-export type LeftCreationTab = 'build' | 'props' | 'atmosphere';
+export type LeftCreationTab = 'build' | 'props' | 'landmarks';
 export type LeftPropsSubTab = 'assets' | 'scene';
 
 const ATMOSPHERE_ATTRIBUTES: {
@@ -119,6 +125,7 @@ export interface WorldLeftCreationPanelProps {
   onCollapsePanel: () => void;
   activePlacementAssetId: string | null;
   onSelectPlacementAsset: (assetId: string) => void;
+  onFocusPlacedEntity?: (entity: LevelEntity) => void;
   placePlatformerModuleId: PlatformerModuleId | null;
   onSelectPlacePlatformerModule: (spec: PlatformerModuleSpec | null) => void;
   onQuickPlacePlatformerModule: (spec: PlatformerModuleSpec) => void;
@@ -146,6 +153,7 @@ export const WorldLeftCreationPanel: React.FC<WorldLeftCreationPanelProps> = ({
   onCollapsePanel,
   activePlacementAssetId,
   onSelectPlacementAsset,
+  onFocusPlacedEntity,
   placePlatformerModuleId,
   onSelectPlacePlatformerModule,
   onQuickPlacePlatformerModule,
@@ -153,6 +161,7 @@ export const WorldLeftCreationPanel: React.FC<WorldLeftCreationPanelProps> = ({
 }) => {
   const { currentLevel } = store;
   const [newLandName, setNewLandName] = useState('');
+  const [landmarkQuery, setLandmarkQuery] = useState('');
   const [platCategory, setPlatCategory] = useState<PlatformerAddonCategory | 'all'>('all');
   const [platQuery, setPlatQuery] = useState('');
   const [hoveredPlatId, setHoveredPlatId] = useState<PlatformerModuleId | null>(null);
@@ -162,6 +171,33 @@ export const WorldLeftCreationPanel: React.FC<WorldLeftCreationPanelProps> = ({
   const isDriving = currentLevel?.gameplayMode === 'driving';
   const isPlatformer = envType === 'sideScroller';
   const is2DView = envType === 'openWorld' && store.worldViewMode === '2d';
+  const isAtmosphereActive = store.activeWorldDomain === 'atmosphere';
+
+  const fallbackTerrain = useMemo(() => createInitialTerrain(), []);
+  const defaultWaterBodies = useMemo(() => createDefaultWaterBodies(), []);
+  const terrain = currentLevel?.terrain ?? fallbackTerrain;
+  const lq = landmarkQuery.trim().toLowerCase();
+  const waterBodiesInLand = useMemo(
+    () =>
+      (terrain.waterBodies ?? defaultWaterBodies).filter(
+        (wb) => !lq || wb.name.toLowerCase().includes(lq)
+      ),
+    [terrain.waterBodies, defaultWaterBodies, lq]
+  );
+  const cavesInLand = useMemo(
+    () =>
+      (terrain.caves ?? []).filter(
+        (c, idx) => !lq || (c.name || `Cave Grotto ${idx + 1}`).toLowerCase().includes(lq)
+      ),
+    [terrain.caves, lq]
+  );
+  const roadsInLand = useMemo(
+    () =>
+      (terrain.roads ?? []).filter(
+        (r) => !lq || r.name.toLowerCase().includes(lq)
+      ),
+    [terrain.roads, lq]
+  );
 
   const inspectedPlatSpec = useMemo(() => {
     const targetId = hoveredPlatId ?? placePlatformerModuleId;
@@ -527,18 +563,30 @@ export const WorldLeftCreationPanel: React.FC<WorldLeftCreationPanelProps> = ({
       onPointerDownCapture={(e) =>
         publishGuidanceFromControlEvent(
           e,
-          activeTab === 'atmosphere' ? 'Atmosphere' : activeTab === 'props' ? 'Props & Cast' : primaryTabLabel
+          isAtmosphereActive
+            ? 'Atmosphere'
+            : activeTab === 'landmarks'
+            ? 'Landmarks'
+            : activeTab === 'props'
+            ? 'Props & Cast'
+            : primaryTabLabel
         )
       }
       onFocusCapture={(e) =>
         publishGuidanceFromControlEvent(
           e,
-          activeTab === 'atmosphere' ? 'Atmosphere' : activeTab === 'props' ? 'Props & Cast' : primaryTabLabel
+          isAtmosphereActive
+            ? 'Atmosphere'
+            : activeTab === 'landmarks'
+            ? 'Landmarks'
+            : activeTab === 'props'
+            ? 'Props & Cast'
+            : primaryTabLabel
         )
       }
       className="w-full lg:w-[296px] xl:w-[312px] shrink-0 lg:h-full lg:min-h-0 bg-white dark:bg-[#151822] border-b lg:border-b-0 lg:border-r border-slate-200/80 dark:border-white/[0.08] flex flex-col min-h-0 overflow-hidden"
     >
-      {/* Top Primary Mode Switcher: Land Elements | Props & Cast | Atmosphere */}
+      {/* Top Primary Mode Switcher: Land Elements | Props & Cast | Landmarks */}
       <div className="shrink-0 p-2 border-b border-slate-200/80 dark:border-white/[0.08] flex items-center gap-1.5 bg-slate-50/70 dark:bg-[#11141D]">
         <div className="flex-1 grid grid-cols-3 gap-0.5 p-0.5 rounded-xl bg-slate-200/75 dark:bg-[#1C212E]">
           <button
@@ -551,7 +599,7 @@ export const WorldLeftCreationPanel: React.FC<WorldLeftCreationPanelProps> = ({
               }
             }}
             className={`py-1.5 px-1.5 rounded-lg text-[10.5px] font-extrabold transition-colors whitespace-nowrap truncate ${
-              activeTab === 'build'
+              !isAtmosphereActive && activeTab === 'build'
                 ? 'bg-white dark:bg-[#272E3F] text-[#6D4AFF] dark:text-white shadow-xs'
                 : 'text-slate-600 dark:text-[#9FA8BE] hover:text-slate-900 dark:hover:text-white'
             }`}
@@ -569,7 +617,7 @@ export const WorldLeftCreationPanel: React.FC<WorldLeftCreationPanelProps> = ({
               }
             }}
             className={`py-1.5 px-1.5 rounded-lg text-[10.5px] font-extrabold transition-colors whitespace-nowrap truncate ${
-              activeTab === 'props'
+              !isAtmosphereActive && activeTab === 'props'
                 ? 'bg-white dark:bg-[#272E3F] text-[#6D4AFF] dark:text-white shadow-xs'
                 : 'text-slate-600 dark:text-[#9FA8BE] hover:text-slate-900 dark:hover:text-white'
             }`}
@@ -579,17 +627,24 @@ export const WorldLeftCreationPanel: React.FC<WorldLeftCreationPanelProps> = ({
           <button
             type="button"
             onClick={() => {
-              setActiveTab('atmosphere');
-              publishGuidanceHint(null);
-              onSelectDomain('atmosphere');
+              setActiveTab('landmarks');
+              publishGuidanceHint({
+                badge: 'Landmarks',
+                title: 'Geographical Landmarks',
+                detail: 'Click any water body, cave, or trail below to jump straight to it on the map.',
+              });
+              if (store.activeWorldDomain === 'atmosphere') {
+                onSelectDomain('select');
+              }
             }}
             className={`py-1.5 px-1.5 rounded-lg text-[10.5px] font-extrabold transition-colors whitespace-nowrap truncate ${
-              activeTab === 'atmosphere'
+              !isAtmosphereActive && activeTab === 'landmarks'
                 ? 'bg-white dark:bg-[#272E3F] text-[#0284C7] dark:text-[#38BDF8] shadow-xs'
                 : 'text-slate-600 dark:text-[#9FA8BE] hover:text-slate-900 dark:hover:text-white'
             }`}
+            title="Geographical Landmarks (Water, Caves & Trails)"
           >
-            Atmosphere
+            Landmarks
           </button>
         </div>
         <button
@@ -603,8 +658,8 @@ export const WorldLeftCreationPanel: React.FC<WorldLeftCreationPanelProps> = ({
         </button>
       </div>
 
-      {/* TAB 1: TEMPLATE-ADAPTIVE BUILD PALETTE */}
-      {activeTab === 'build' ? (
+      {/* Tab 1: Land Elements / Build Palette, or Atmosphere View when Atmosphere button is active */}
+      {!isAtmosphereActive && activeTab === 'build' ? (
         isPlatformer ? (
           <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
             {/* Search & Category Filter */}
@@ -1013,9 +1068,23 @@ export const WorldLeftCreationPanel: React.FC<WorldLeftCreationPanelProps> = ({
             </div>
           </div>
         )
-      ) : activeTab === 'atmosphere' ? (
-        /* TAB 3: ATMOSPHERE ATTRIBUTES (Paired with Right Contextual Controls) */
+      ) : isAtmosphereActive ? (
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          <div className="shrink-0 px-3 py-2 border-b border-slate-200/70 dark:border-white/[0.06] flex items-center justify-between gap-2 bg-sky-500/8">
+            <div className="flex items-center gap-2 min-w-0">
+              <CloudSun size={14} className="text-[#0EA5E9] shrink-0" />
+              <span className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                Atmosphere &amp; Weather
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onSelectDomain('select')}
+              className="px-2 py-0.5 rounded-lg bg-white dark:bg-[#1B1F2B] border border-slate-200/80 dark:border-white/[0.08] text-[10px] font-bold text-slate-600 dark:text-slate-200 hover:border-[#0EA5E9]"
+            >
+              Done
+            </button>
+          </div>
           <div className="flex-1 min-h-0 overflow-y-auto maker-scroll p-2.5 space-y-1.5">
             <div className="text-[11px] font-bold text-slate-500 dark:text-[#8E96AB] px-0.5 pb-0.5">
               Select an attribute to tune on the right
@@ -1097,6 +1166,225 @@ export const WorldLeftCreationPanel: React.FC<WorldLeftCreationPanelProps> = ({
             </button>
           </div>
         </div>
+      ) : activeTab === 'landmarks' ? (
+        /* TAB 3: GEOGRAPHICAL LANDMARKS (Water Bodies, Caves, Trails & Roads) */
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          <div className="shrink-0 p-2.5 border-b border-slate-200/70 dark:border-white/[0.06] space-y-2">
+            <div className="relative">
+              <Search
+                size={12}
+                className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
+              />
+              <input
+                type="text"
+                value={landmarkQuery}
+                onChange={(e) => setLandmarkQuery(e.target.value)}
+                placeholder="Search lakes, rivers, caves, trails…"
+                className="w-full pl-7 pr-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-[#1B1F2B] border border-slate-200/80 dark:border-white/[0.08] text-xs font-semibold focus:outline-none focus:border-[#0284C7]"
+              />
+            </div>
+
+            {envType === 'openWorld' && (
+              <div className="grid grid-cols-3 gap-1">
+                <button
+                  type="button"
+                  onClick={() => onSelectDomain('water')}
+                  className={`py-1.5 px-1.5 rounded-lg text-[10px] font-extrabold inline-flex items-center justify-center gap-1 border transition-colors ${
+                    store.activeWorldDomain === 'water'
+                      ? 'bg-[#0284C7] border-[#0284C7] text-white'
+                      : 'bg-slate-50 dark:bg-[#1B1F2B] border-slate-200/70 dark:border-white/[0.06] text-[#0284C7] dark:text-[#38BDF8]'
+                  }`}
+                >
+                  <Waves size={11} />
+                  <span>+ Water</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSelectDomain('caves')}
+                  className={`py-1.5 px-1.5 rounded-lg text-[10px] font-extrabold inline-flex items-center justify-center gap-1 border transition-colors ${
+                    store.activeWorldDomain === 'caves'
+                      ? 'bg-[#9333EA] border-[#9333EA] text-white'
+                      : 'bg-slate-50 dark:bg-[#1B1F2B] border-slate-200/70 dark:border-white/[0.06] text-[#9333EA] dark:text-[#C084FC]'
+                  }`}
+                >
+                  <Mountain size={11} />
+                  <span>+ Cave</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSelectDomain('dirtRoads')}
+                  className={`py-1.5 px-1.5 rounded-lg text-[10px] font-extrabold inline-flex items-center justify-center gap-1 border transition-colors ${
+                    store.activeWorldDomain === 'dirtRoads'
+                      ? 'bg-[#B45309] border-[#B45309] text-white'
+                      : 'bg-slate-50 dark:bg-[#1B1F2B] border-slate-200/70 dark:border-white/[0.06] text-[#B45309] dark:text-[#FBBF24]'
+                  }`}
+                >
+                  <Route size={11} />
+                  <span>+ Trail</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="flex-1 min-h-0 overflow-y-auto maker-scroll p-2.5 space-y-3.5">
+            {envType !== 'openWorld' ? (
+              <div className="p-4 rounded-2xl border border-dashed border-slate-300 dark:border-white/15 text-center space-y-1.5">
+                <Mountain size={18} className="mx-auto text-slate-400" />
+                <div className="text-xs font-extrabold text-slate-800 dark:text-slate-100">
+                  Open World Landmarks
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-[#8E96AB] leading-snug">
+                  Geographical landmarks (lakes, rivers, caves, and trails) are available in Open World lands.
+                </p>
+              </div>
+            ) : (
+              <>
+                {/* Water Bodies */}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[10px] font-extrabold uppercase tracking-wider text-slate-400 dark:text-[#7D859B] px-1">
+                    <span>Water Bodies</span>
+                    <span className="tabular-nums">{waterBodiesInLand.length}</span>
+                  </div>
+                  {waterBodiesInLand.length === 0 ? (
+                    <div className="px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-[#1B1F2B] text-[11px] text-slate-500 dark:text-[#8E96AB]">
+                      No water bodies yet. Use + Water above to paint lakes or rivers.
+                    </div>
+                  ) : (
+                    <div className="space-y-1">
+                      {waterBodiesInLand.map((wb) => {
+                        const active =
+                          store.selectedWaterBodyId === wb.id && store.activeWorldDomain === 'water';
+                        return (
+                          <button
+                            key={wb.id}
+                            type="button"
+                            onClick={() => {
+                              store.setSelectedEntityID(null);
+                              store.setSelectedWaterBodyId(wb.id);
+                              onSelectDomain('water');
+                              store.focusCameraOnWorldPoint({
+                                id: wb.id,
+                                x: wb.center[0],
+                                y: 0,
+                                z: wb.center[1],
+                                distance: 26,
+                              });
+                            }}
+                            className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-xl border text-left text-xs font-semibold transition-colors ${
+                              active
+                                ? 'bg-[#0EA5E9]/15 border-[#0EA5E9] text-[#0284C7] dark:text-[#38BDF8]'
+                                : 'bg-slate-50 dark:bg-[#1B1F2B] border-slate-200/70 dark:border-white/[0.06] hover:border-[#0EA5E9]/50'
+                            }`}
+                          >
+                            <span
+                              className="w-3.5 h-3.5 rounded-full shrink-0 border border-black/20"
+                              style={{ backgroundColor: wb.waterColor }}
+                            />
+                            <span className="truncate flex-1">{wb.name}</span>
+                            <span className="text-[10px] uppercase opacity-70">{wb.kind}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Caves */}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[10px] font-extrabold uppercase tracking-wider text-slate-400 dark:text-[#7D859B] px-1">
+                    <span>Caves &amp; Grottos</span>
+                    <span className="tabular-nums">{cavesInLand.length}</span>
+                  </div>
+                  {cavesInLand.length === 0 ? (
+                    <div className="px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-[#1B1F2B] text-[11px] text-slate-500 dark:text-[#8E96AB]">
+                      No caves carved yet. Use + Cave above to carve walk-in grottos.
+                    </div>
+                  ) : (
+                    <div className="space-y-1">
+                      {cavesInLand.map((c, idx) => {
+                        const active =
+                          store.selectedCaveId === c.id && store.activeWorldDomain === 'caves';
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onClick={() => {
+                              store.setSelectedEntityID(null);
+                              store.setSelectedCaveId(c.id);
+                              onSelectDomain('caves');
+                              store.focusCameraOnWorldPoint({
+                                id: c.id,
+                                x: c.x,
+                                y: sampleTerrainHeight(terrain, c.x, c.z) + 1.5,
+                                z: c.z,
+                                distance: 20,
+                              });
+                            }}
+                            className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-xl border text-left text-xs font-semibold transition-colors ${
+                              active
+                                ? 'bg-[#A855F7]/15 border-[#A855F7] text-[#A855F7]'
+                                : 'bg-slate-50 dark:bg-[#1B1F2B] border-slate-200/70 dark:border-white/[0.06] hover:border-[#A855F7]/50'
+                            }`}
+                          >
+                            <Mountain size={14} className="text-[#A855F7] shrink-0" />
+                            <span className="truncate flex-1">{c.name || `Cave Grotto ${idx + 1}`}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Trails & Roads */}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[10px] font-extrabold uppercase tracking-wider text-slate-400 dark:text-[#7D859B] px-1">
+                    <span>Trails &amp; Roads</span>
+                    <span className="tabular-nums">{roadsInLand.length}</span>
+                  </div>
+                  {roadsInLand.length === 0 ? (
+                    <div className="px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-[#1B1F2B] text-[11px] text-slate-500 dark:text-[#8E96AB]">
+                      No trails painted yet. Use + Trail above to draw roads or paths.
+                    </div>
+                  ) : (
+                    <div className="space-y-1">
+                      {roadsInLand.map((r) => {
+                        const active =
+                          store.selectedRoadId === r.id && store.activeWorldDomain === 'dirtRoads';
+                        const midPt = r.points[Math.floor(r.points.length / 2)] ?? [0, 0];
+                        return (
+                          <button
+                            key={r.id}
+                            type="button"
+                            onClick={() => {
+                              store.setSelectedEntityID(null);
+                              store.setSelectedRoadId(r.id);
+                              onSelectDomain('dirtRoads');
+                              store.focusCameraOnWorldPoint({
+                                id: r.id,
+                                x: midPt[0],
+                                y: sampleTerrainHeight(terrain, midPt[0], midPt[1]) + 1.5,
+                                z: midPt[1],
+                                distance: 26,
+                              });
+                            }}
+                            className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-xl border text-left text-xs font-semibold transition-colors ${
+                              active
+                                ? 'bg-[#C2854E]/18 border-[#C2854E] text-[#C2854E]'
+                                : 'bg-slate-50 dark:bg-[#1B1F2B] border-slate-200/70 dark:border-white/[0.06] hover:border-[#C2854E]/50'
+                            }`}
+                          >
+                            <Route size={14} className="text-[#C2854E] shrink-0" />
+                            <span className="truncate flex-1">{r.name}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        </div>
       ) : (
         /* TAB 2: PROPS & CAST (Asset Library + In Scene Contents) */
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
@@ -1108,7 +1396,7 @@ export const WorldLeftCreationPanel: React.FC<WorldLeftCreationPanelProps> = ({
                 publishGuidanceHint({
                   badge: 'Props & Cast',
                   title: 'Asset Vault',
-                  detail: 'Drag any prop, character, tree, or creature straight into the 3D scene and drop it anywhere.',
+                  detail: 'Drag any character, prop, or building straight onto the 3D or 2D map, or click placed characters to magnify.',
                 });
               }}
               className={`flex-1 py-1 px-2 rounded-lg text-[11px] font-bold transition-colors ${
@@ -1126,7 +1414,7 @@ export const WorldLeftCreationPanel: React.FC<WorldLeftCreationPanelProps> = ({
                 publishGuidanceHint({
                   badge: 'Props & Cast',
                   title: 'In This Land',
-                  detail: 'Click any placed hero, NPC, lake, or object below to jump the camera straight to it and edit its rules.',
+                  detail: 'Click any placed hero, NPC, prop, or building below to magnify the map right to it.',
                 });
               }}
               className={`flex-1 py-1 px-2 rounded-lg text-[11px] font-bold transition-colors ${
@@ -1144,15 +1432,15 @@ export const WorldLeftCreationPanel: React.FC<WorldLeftCreationPanelProps> = ({
               store={store}
               embedded
               activePlacementAssetId={activePlacementAssetId}
-              hideBuildingsSection={is2DView}
               onSelectPlacementAsset={(asset) => {
                 onSelectPlacementAsset(asset.id);
                 publishGuidanceHint({
                   badge: 'Props & Cast',
                   title: `Placing ${asset.name}`,
-                  detail: 'Drag onto the 3D world and drop anywhere, or click directly on the ground to place a copy.',
+                  detail: 'Drag onto the 3D or 2D map and drop anywhere, or click directly on the ground to place a copy.',
                 });
               }}
+              onFocusPlacedEntity={onFocusPlacedEntity}
               onEditAssetInObjectMaker={(assetId) => store.openObjectMaker(assetId)}
               onEditAssetInPlantMaker={(assetId) => store.openPlantMaker(assetId)}
               onEditAssetInCharacterMaker={(assetId) => store.openCharacterMaker(assetId)}

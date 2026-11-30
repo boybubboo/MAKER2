@@ -116,6 +116,7 @@ import type {
   DrivingPhysicsId,
   EntityKind,
   GameInventoryConfig,
+  HeldHandKind,
   HeroEquipment,
   HeroStatusEffectKind,
   HUDState,
@@ -149,6 +150,7 @@ import {
   MountainCave,
   PlatformMotion,
   resolveHorizontalCollision,
+  sampleFrozenWaterIceSurfaceY,
   sampleLevelHeight,
   sampleSideScrollerSurfaceAtY,
   sampleTerrainLayer,
@@ -195,10 +197,12 @@ import {
   buildStrollWorldIndex,
   computeAutoHeadFocus,
   createStrollRuntimeState,
+  resolveActiveVillageSeason,
   stepStrollSkill,
   type StrollActorSample,
   type StrollStepResult,
   type StrollWorldIndex,
+  type VillagerHomeArchetype,
 } from '../../three/strollSkillEngine';
 import {
   buildSingleCanopyTreeGroup,
@@ -247,6 +251,139 @@ import {
   updateTreasureChestRig,
   type TreasureChestAnimRig,
 } from '../../three/mechanismController';
+
+const RIGHT_HAND_HELD_SLOTS = new Set<CustomClipSlot>([
+  'drink',
+  'eat',
+  'pickFruit',
+  'chopWood',
+  'gatherWood',
+  'waterGarden',
+  'sweep',
+  'rake',
+  'hoe',
+  'throwSnowball',
+  'attack',
+  'swing',
+  'throw',
+  'fishing',
+  'stab',
+  'punch',
+]);
+
+const BOTH_HANDS_HELD_SLOTS = new Set<CustomClipSlot>([
+  'push',
+  'pull',
+  'lift',
+  'dig',
+  'bowPull',
+  'climbVertical',
+]);
+
+function evalSimpleDrinkPose(
+  elapsedSec: number,
+  episodeDur: number
+): {
+  armRX: number;
+  armRY: number;
+  armRZ: number;
+  foreRX: number;
+  headX: number;
+  headY: number;
+  cupVisible: boolean;
+} {
+  const smooth01 = (v: number) => {
+    const c = Math.max(0, Math.min(1, v));
+    return c * c * (3 - 2 * c);
+  };
+  const dur = Math.max(6.0, episodeDur);
+  const t = Math.max(0, Math.min(dur, elapsedSec));
+  const reachEnd = 0.85;
+  const retrieveEnd = 1.62;
+  const stowStart = Math.max(retrieveEnd + 0.8, dur - 1.62);
+  const holdDur = Math.max(0.8, stowStart - retrieveEnd);
+
+  const holdArmX = -0.26;
+  const holdArmY = 0.2;
+  const holdArmZ = -0.09;
+  const holdForeX = -1.3;
+
+  const backArmX = -2.52;
+  const backArmY = -0.18;
+  const backArmZ = -0.36;
+  const backForeX = -1.96;
+
+  if (t < reachEnd) {
+    const up = smooth01(t / 0.46);
+    const back = smooth01((t - 0.36) / (reachEnd - 0.36));
+    return {
+      armRX: THREE.MathUtils.lerp(0, backArmX, up),
+      armRY: THREE.MathUtils.lerp(0, backArmY, up),
+      armRZ: THREE.MathUtils.lerp(-0.1, backArmZ, up),
+      foreRX: THREE.MathUtils.lerp(-0.15, -0.58, up) + (-1.96 + 0.58) * back,
+      headX: 0.06 * up,
+      headY: -0.14 * up,
+      cupVisible: t >= 0.68,
+    };
+  }
+  if (t < retrieveEnd) {
+    const p = smooth01((t - reachEnd) / (retrieveEnd - reachEnd));
+    return {
+      armRX: THREE.MathUtils.lerp(backArmX, holdArmX, p),
+      armRY: THREE.MathUtils.lerp(backArmY, holdArmY, p),
+      armRZ: THREE.MathUtils.lerp(backArmZ, holdArmZ, p),
+      foreRX: THREE.MathUtils.lerp(backForeX, holdForeX, p),
+      headX: 0,
+      headY: THREE.MathUtils.lerp(-0.14, 0.06, p),
+      cupVisible: true,
+    };
+  }
+  if (t < stowStart) {
+    const h = t - retrieveEnd;
+    let sip = 0;
+    const evalSip = (center: number) => {
+      const d = Math.abs(h - center);
+      return d < 0.78 ? smooth01((1 - d / 0.78) * 1.15) : 0;
+    };
+    if (holdDur >= 2.2) sip = Math.max(sip, evalSip(holdDur * 0.42));
+    if (holdDur >= 7.8) sip = Math.max(sip, evalSip(holdDur * 0.82));
+    const lookFade = 1 - 0.78 * sip;
+    return {
+      armRX: THREE.MathUtils.lerp(holdArmX, -0.82, sip),
+      armRY: THREE.MathUtils.lerp(holdArmY, 0.24, sip),
+      armRZ: holdArmZ,
+      foreRX: THREE.MathUtils.lerp(holdForeX, -1.52, sip),
+      headX: -0.16 * sip + Math.sin(h * 0.55) * 0.06 * lookFade,
+      headY: Math.sin(h * 0.72) * 0.32 * lookFade,
+      cupVisible: true,
+    };
+  }
+  const stowDur = Math.max(0.9, dur - stowStart);
+  const sp = Math.max(0, Math.min(1, (t - stowStart) / stowDur));
+  if (sp < 0.44) {
+    const up = smooth01(sp / 0.28);
+    const back = smooth01((sp - 0.16) / 0.28);
+    return {
+      armRX: THREE.MathUtils.lerp(holdArmX, backArmX, up),
+      armRY: THREE.MathUtils.lerp(holdArmY, backArmY, up),
+      armRZ: THREE.MathUtils.lerp(holdArmZ, backArmZ, up),
+      foreRX: THREE.MathUtils.lerp(holdForeX, backForeX, back),
+      headX: 0,
+      headY: -0.12 * up,
+      cupVisible: true,
+    };
+  }
+  const lower = smooth01((sp - 0.44) / 0.56);
+  return {
+    armRX: THREE.MathUtils.lerp(backArmX, 0, lower),
+    armRY: THREE.MathUtils.lerp(backArmY, 0, lower),
+    armRZ: THREE.MathUtils.lerp(backArmZ, -0.1, lower),
+    foreRX: THREE.MathUtils.lerp(backForeX, -0.15, lower),
+    headX: 0,
+    headY: THREE.MathUtils.lerp(-0.12, 0, lower),
+    cupVisible: false,
+  };
+}
 import {
   buildDucklingCompanionMesh,
   buildEntityMesh,
@@ -353,6 +490,7 @@ import { PlayCutawayOverlay } from '../../features/play/components/PlayCutawayOv
 import {
   animateCreatureRig,
   splitDialogueLines,
+  syncVillagerHandPropForSlot,
   type ActiveCharacterSpeech,
   type BaddieAIState,
   type RuntimeEntity,
@@ -2498,7 +2636,11 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       );
       let heroX = startX;
       let heroZ = startZ;
-      let heroY = Math.max(0.2, sampleLevelHeight(activeLevel, heroX, heroZ));
+      const initIceY = sampleFrozenWaterIceSurfaceY(activeLevel, heroX, heroZ, 1);
+      let heroY = Math.max(
+        initIceY ?? 0.2,
+        sampleLevelHeight(activeLevel, heroX, heroZ)
+      );
       let heroVelY = 0;
 
       const effectiveMapInfo = getEffectiveMapInfo(activeProject, activeLevel);
@@ -2550,6 +2692,11 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       let airborneTimer = 0;
       let jumpBufferTimer = 0;
       let isSwimming = false;
+      let onFrozenIce = false;
+      let iceSlideVX = 0;
+      let iceSlideVZ = 0;
+      let iceSparkTimer = 0;
+      let shownIceSlideTip = false;
       let swimReenterCooldown = 0;
       let swimExitCooldown = 0;
       let swimTiltX = 0;
@@ -4552,8 +4699,51 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       const skitNearState = new Map<string, boolean>();
       const firedCardIds = new Set<string>();
       const cardNearState = new Map<string, boolean>();
+      const cardTimerNextAt = new Map<string, number>();
       let levelStartSkitsChecked = false;
       let pendingRehearseSkitId = rehearseSkitIdRef.current;
+
+      interface ActiveVillagerSnowball {
+        mesh: THREE.Mesh;
+        fromX: number;
+        fromY: number;
+        fromZ: number;
+        toX: number;
+        toY: number;
+        toZ: number;
+        elapsed: number;
+        duration: number;
+      }
+      const activeVillagerSnowballs: ActiveVillagerSnowball[] = [];
+      const snowballSharedGeo = new THREE.SphereGeometry(0.11, 10, 10);
+      const snowballSharedMat = new THREE.MeshStandardMaterial({
+        color: '#F5FAFF',
+        roughness: 0.55,
+      });
+      const spawnVillagerSnowball = (
+        fromX: number,
+        fromY: number,
+        fromZ: number,
+        toX: number,
+        toY: number,
+        toZ: number
+      ) => {
+        const sbMesh = new THREE.Mesh(snowballSharedGeo, snowballSharedMat);
+        sbMesh.position.set(fromX, fromY, fromZ);
+        scene.add(sbMesh);
+        const horizDist = Math.hypot(toX - fromX, toZ - fromZ);
+        activeVillagerSnowballs.push({
+          mesh: sbMesh,
+          fromX,
+          fromY,
+          fromZ,
+          toX,
+          toY,
+          toZ,
+          elapsed: 0,
+          duration: THREE.MathUtils.clamp(horizDist * 0.085, 0.42, 0.95),
+        });
+      };
 
       const getTransitionSeconds = (t?: CameraCutawayTransition): number => {
         if (t === 'snapCut') return 0.02;
@@ -5656,8 +5846,20 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             return { y, onRamp, nearLip };
           };
 
+          const sampleGroundOrFrozenIceY = (sx: number, sz: number): number => {
+            const baseH = sampleLevelHeight(activeLevel, sx, sz);
+            if (activeLevel.weather !== 'snow') return baseH;
+            const iceH = sampleFrozenWaterIceSurfaceY(
+              activeLevel,
+              sx,
+              sz,
+              Math.max(0.25, snowAccum.coverage)
+            );
+            return iceH !== null && baseH <= iceH + 0.08 ? Math.max(baseH, iceH) : baseH;
+          };
+
           // Movement & Vehicle Physics Branch
-          let floorY = sampleLevelHeight(activeLevel, heroX, heroZ);
+          let floorY = sampleGroundOrFrozenIceY(heroX, heroZ);
           let mag = 0;
           let isRunning = false;
           let moveX = 0;
@@ -6026,6 +6228,8 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             }
           }
           const canSwim = env === 'openWorld' && activeLevel.canSwim !== false;
+          const canTraverseWaterOrIce =
+            canSwim || (env === 'openWorld' && activeLevel.weather === 'snow');
 
           // Stamina recovery threshold: once exhausted, must wait until >= 30 before running or hitting again
           if (staminaExhausted && stamina >= 30) {
@@ -6307,7 +6511,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             jumpsUsed = 0;
             isSwimming = false;
             isClimbingStairs = false;
-            floorY = sampleLevelHeight(activeLevel, heroX, heroZ);
+            floorY = sampleGroundOrFrozenIceY(heroX, heroZ);
             energy = Math.min(100, energy + dt * 16);
             stamina = Math.min(maxStamina, stamina + dt * 32 * staminaRegenMult);
           } else if (isClimbing) {
@@ -6485,7 +6689,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               heroX + glideDX * glideAirSpeed * heroSpeedMult * (heroSkillSet.has('acrobat') ? 1.18 : 1) * dt,
               heroZ + glideDZ * glideAirSpeed * heroSpeedMult * (heroSkillSet.has('acrobat') ? 1.18 : 1) * dt,
               0.62,
-              canSwim,
+              canTraverseWaterOrIce,
               collisionCtx
             );
             heroX = resolvedX;
@@ -6515,7 +6719,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 rawNextX,
                 rawNextZ,
                 0.62,
-                canSwim,
+                canTraverseWaterOrIce,
                 collisionCtx
               );
               heroX = resolvedX;
@@ -6612,7 +6816,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               rawNextX,
               rawNextZ,
               0.62,
-              canSwim,
+              canTraverseWaterOrIce,
               collisionCtx
             );
             heroX = resolvedX;
@@ -6651,6 +6855,64 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             stamina = Math.min(maxStamina, stamina + dt * 26 * staminaRegenMult);
           }
 
+          // 3D Frozen River & Stream Ice Sliding Physics (when snowing, water freezes into slippery walkable ice)
+          const invMoveDt = 1 / Math.max(0.004, dt);
+          const wishMoveVX = (heroX - prevHeroX) * invMoveDt;
+          const wishMoveVZ = (heroZ - prevHeroZ) * invMoveDt;
+          const curIceCheckY =
+            activeLevel.weather === 'snow'
+              ? sampleFrozenWaterIceSurfaceY(
+                  activeLevel,
+                  prevHeroX,
+                  prevHeroZ,
+                  Math.max(0.25, snowAccum.coverage)
+                )
+              : null;
+          const isGroundedOnFrozenIce =
+            curIceCheckY !== null &&
+            !isClimbing &&
+            !isSitting &&
+            !isGliding &&
+            !isSwimming &&
+            heroY <= curIceCheckY + 0.34 &&
+            floorY <= curIceCheckY + 0.08;
+
+          if (isGroundedOnFrozenIce && canWalk) {
+            const hasIceMoveInput = Math.hypot(wishMoveVX, wishMoveVZ) > 0.15;
+            const iceTraction = hasIceMoveInput ? 2.45 : 1.05;
+            iceSlideVX = THREE.MathUtils.damp(iceSlideVX, wishMoveVX * 1.16, iceTraction, dt);
+            iceSlideVZ = THREE.MathUtils.damp(iceSlideVZ, wishMoveVZ * 1.16, iceTraction, dt);
+            const slideSpeed = Math.hypot(iceSlideVX, iceSlideVZ);
+            if (slideSpeed > 0.03) {
+              collisionCtx.actorY = heroY;
+              const [ix, iz] = resolveHorizontalCollision(
+                activeLevel,
+                prevHeroX + iceSlideVX * dt,
+                prevHeroZ + iceSlideVZ * dt,
+                0.62,
+                canTraverseWaterOrIce,
+                collisionCtx
+              );
+              heroX = ix;
+              heroZ = iz;
+              // Subtle frost crystal spray when gliding/coasting on river ice
+              if (slideSpeed > 0.65) {
+                iceSparkTimer += dt;
+                if (iceSparkTimer > 0.11) {
+                  iceSparkTimer = 0;
+                  spawnCombatSparks(heroX, heroY + 0.06, heroZ, '#E0F2FE', 1, 1.5);
+                }
+              }
+            } else {
+              heroX = prevHeroX;
+              heroZ = prevHeroZ;
+            }
+          } else {
+            // Track walking momentum on dry land so stepping onto ice carries entry speed seamlessly
+            iceSlideVX = THREE.MathUtils.damp(iceSlideVX, wishMoveVX, 14, dt);
+            iceSlideVZ = THREE.MathUtils.damp(iceSlideVZ, wishMoveVZ, 14, dt);
+          }
+
           // Apply physical knockback impulse on hero when bumped by an enemy attack
           if (Math.abs(heroKnockVX) > 0.04 || Math.abs(heroKnockVZ) > 0.04) {
             collisionCtx.actorY = heroY;
@@ -6659,7 +6921,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               heroX + heroKnockVX * simDt,
               heroZ + heroKnockVZ * simDt,
               0.62,
-              canSwim,
+              canTraverseWaterOrIce,
               collisionCtx
             );
             heroX = kx;
@@ -6934,6 +7196,28 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             }
           }
 
+          // Solid walkable frozen river & stream ice sheet when snowing (bridges above the river take priority)
+          const postMoveIceY =
+            activeLevel.weather === 'snow'
+              ? sampleFrozenWaterIceSurfaceY(
+                  activeLevel,
+                  heroX,
+                  heroZ,
+                  Math.max(0.25, snowAccum.coverage)
+                )
+              : null;
+          if (postMoveIceY !== null && floorY <= postMoveIceY + 0.08) {
+            floorY = Math.max(floorY, postMoveIceY);
+            onFrozenIce = true;
+            isSwimming = false;
+            if (!shownIceSlideTip && heroY <= postMoveIceY + 0.25) {
+              shownIceSlideTip = true;
+              showToast('The river is frozen solid — watch your slide on the ice!');
+            }
+          } else {
+            onFrozenIce = false;
+          }
+
           isClimbingStairs =
             nearStairSurface &&
             effectiveMoveMag > 0.08 &&
@@ -6942,8 +7226,8 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           prevHeroFloorY = floorY;
 
           // Water detection & Auto-Swim state transitions (wide hysteresis prevents shore chatter)
-          waterDepth = env === 'openWorld' ? waterSurfaceY - floorY : 0;
-          if (canSwim) {
+          waterDepth = env === 'openWorld' && !onFrozenIce ? waterSurfaceY - floorY : 0;
+          if (canSwim && !onFrozenIce) {
             if (!isSwimming) {
               if (
                 swimReenterCooldown <= 0 &&
@@ -7426,7 +7710,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             dt,
             elapsedTime: gameElapsed,
             impactImpulse: heroRecoilTimer > 0.2 ? 0.55 : 0,
-            sampleGroundY: (sx, sz) => sampleLevelHeight(activeLevel, sx, sz),
+            sampleGroundY: sampleGroundOrFrozenIceY,
           });
 
           const recoilWave = heroRecoilTimer > 0 ? Math.sin((heroRecoilTimer / 0.28) * Math.PI) : 0;
@@ -7495,36 +7779,60 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   project: activeProject,
                 })
               : null;
+            const heroRightBusy =
+              Boolean(heldDefNow) ||
+              attackAnimTimer > 0 ||
+              fishingState.phase !== 'idle' ||
+              Boolean(worldInteract?.carriedRock) ||
+              Boolean(heroLogicResolved && RIGHT_HAND_HELD_SLOTS.has(heroLogicResolved.slot));
+            const heroLeftBusy =
+              Boolean(activeOffhandDefNow) ||
+              isShieldBlockingNow ||
+              worldInteract?.carriedRock?.kind === 'boulder' ||
+              Boolean(worldInteract?.isPushingStone) ||
+              Boolean(heroLogicResolved && BOTH_HANDS_HELD_SLOTS.has(heroLogicResolved.slot));
+            const heroHeldHand: HeldHandKind =
+              heroRightBusy && heroLeftBusy
+                ? 'both'
+                : heroRightBusy
+                ? 'right'
+                : heroLeftBusy
+                ? 'left'
+                : 'none';
+            heroCustom.setHeldHand(heroHeldHand);
+            if (heroLogicResolved?.slot === 'drink') {
+              heroCustom.setDrinkEpisodeDuration(Math.max(12.0, heroLogicAnimDuration));
+            }
             if (heroLogicResolved?.preset) {
-              const dur = Math.max(0.1, heroLogicResolved.preset.duration);
-              const tNorm = ((heroLogicAnimDuration - heroLogicAnimTimer) / dur) % 1;
-              heroCustom.setTestOverride({
-                kind: 'presetPreview',
+              heroCustom.setRuntimeLogicPreset({
                 preset: heroLogicResolved.preset,
-                timeNorm: tNorm,
-                playing: false,
+                elapsed: Math.max(0, heroLogicAnimDuration - heroLogicAnimTimer),
               });
-              wasGlidingCustom = false;
-              wasBlockingCustom = false;
-            } else if (isGliding) {
-              heroCustom.setTestOverride({
-                kind: 'glide',
-                sway: Math.sin(gameElapsed * 2.9),
-                steerBank: glideBankRoll,
-              });
-              wasGlidingCustom = true;
-              wasBlockingCustom = false;
-            } else if (isShieldBlockingNow && !customBlockPreset) {
-              heroCustom.setTestOverride({
-                kind: 'block',
-                speedNorm: moving ? locoVelocityRatio : 0,
-              });
-              wasBlockingCustom = true;
-              wasGlidingCustom = false;
-            } else {
               heroCustom.setTestOverride(null);
               wasGlidingCustom = false;
               wasBlockingCustom = false;
+            } else {
+              heroCustom.setRuntimeLogicPreset(null);
+              if (isGliding) {
+                heroCustom.setTestOverride({
+                  kind: 'glide',
+                  sway: Math.sin(gameElapsed * 2.9),
+                  steerBank: glideBankRoll,
+                });
+                wasGlidingCustom = true;
+                wasBlockingCustom = false;
+              } else if (isShieldBlockingNow && !customBlockPreset) {
+                heroCustom.setTestOverride({
+                  kind: 'block',
+                  speedNorm: moving ? locoVelocityRatio : 0,
+                });
+                wasBlockingCustom = true;
+                wasGlidingCustom = false;
+              } else {
+                heroCustom.setTestOverride(null);
+                wasGlidingCustom = false;
+                wasBlockingCustom = false;
+              }
             }
             if (heroLogicResolved) heroCustom.setAction(heroLogicResolved.slot, 0.1);
             else if (heroKnockdownPhase !== 'none') {
@@ -7610,9 +7918,12 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             heroCustom.update(simDt, spd);
             // Apply subtle pelvis slope drop, landing squash, breathing & turn banking additive to heroY
             const customGrounded = heroKnockdownPhase === 'none' && !isSwimming && !isClimbing;
+            const effectivePelvisDropY = onFrozenIce
+              ? Math.max(0, heroIKTargets.pelvisDropY)
+              : heroIKTargets.pelvisDropY;
             const customIkDropY =
               customGrounded && ikGroundedNow
-                ? heroIKTargets.pelvisDropY + heroIKTargets.breathLift * 0.4
+                ? effectivePelvisDropY + heroIKTargets.breathLift * 0.4
                 : 0;
             heroCustom.group.position.y = heroY + customIkDropY;
             heroCustom.group.rotation.z =
@@ -7959,8 +8270,13 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 targetArmRZ = -0.16;
                 targetForearmRX = -0.58;
               } else if (inp.emoteType === 'wave') {
-                targetArmRZ = -2.4 - Math.sin(gameElapsed * 12) * 0.4;
-                targetArmRX = 0;
+                if (heldDefNow || heldTool) {
+                  targetArmLZ = 2.4 + Math.sin(gameElapsed * 12) * 0.4;
+                  targetArmLX = 0;
+                } else {
+                  targetArmRZ = -2.4 - Math.sin(gameElapsed * 12) * 0.4;
+                  targetArmRX = 0;
+                }
               } else if (inp.emoteType === 'dance') {
                 heroRig.group.position.y += Math.abs(Math.sin(gameElapsed * 8)) * 0.25;
                 targetArmLZ = 1.2 - Math.sin(gameElapsed * 8) * 0.5;
@@ -11251,12 +11567,23 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   actors: strollActorsBuffer,
                   dynamicStumps: choppedStumps,
                   collisionCtx,
+                  homeArchetype: rt.homeArchetype,
                 });
                 rt.x = strollResult.x;
                 rt.z = strollResult.z;
                 rt.mesh.position.set(strollResult.x, strollResult.y, strollResult.z);
                 rt.mesh.rotation.y = strollResult.yaw;
                 npcWanderMoving = strollResult.moving;
+                if (strollResult.threwSnowball) {
+                  spawnVillagerSnowball(
+                    strollResult.x + Math.sin(strollResult.yaw) * 0.45,
+                    strollResult.y + Math.max(0.75, rt.headHeight * 0.72),
+                    strollResult.z + Math.cos(strollResult.yaw) * 0.45,
+                    strollResult.threwSnowball.targetX,
+                    strollResult.threwSnowball.targetY,
+                    strollResult.threwSnowball.targetZ
+                  );
+                }
               } else if (
                 !skitAnimating &&
                 rt.quadrupedRig &&
@@ -11440,6 +11767,39 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   npcSlot = buddyMoving ? 'run' : 'walk';
                 }
 
+                const npcDrinkDur =
+                  strollResult?.drinkEpisodeDuration ??
+                  (logicTarget?.slot === 'drink' ? Math.max(12.0, rt.logicAnimDuration) : 12.0);
+                const npcDrinkElapsed =
+                  logicTarget?.slot === 'drink' && rt.logicAnimTimer > 0
+                    ? Math.max(0, rt.logicAnimDuration - rt.logicAnimTimer)
+                    : rt.strollState
+                    ? Math.max(
+                        0,
+                        npcDrinkDur -
+                          (rt.strollState.mode === 'pausing'
+                            ? rt.strollState.pauseTimer
+                            : rt.strollState.mode === 'homeYardChore'
+                            ? rt.strollState.homeChoreTimer
+                            : rt.strollState.sitSubTimer)
+                      )
+                    : gameElapsed % npcDrinkDur;
+
+                const simpleDrinkPose =
+                  npcSlot === 'drink' && (rt.npcRig || rt.creatureHeroRig)
+                    ? evalSimpleDrinkPose(npcDrinkElapsed, npcDrinkDur)
+                    : null;
+
+                syncVillagerHandPropForSlot(
+                  rt,
+                  npcSlot,
+                  npcSlot === 'drink'
+                    ? rt.customInst?.proceduralRig
+                      ? rt.customInst.isDrinkPropVisible()
+                      : simpleDrinkPose?.cupVisible
+                    : undefined
+                );
+
                 const customNpcPreset = logicTarget
                   ? logicTarget.preset
                   : resolveMotionPresetForRuntime({
@@ -11457,6 +11817,9 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   const walkStride = isMovingNpc ? Math.sin(phase * 7.5) * 0.45 : 0;
                   const talkWave = isNpcSpeaking ? Math.sin(phase * 6.5) * 0.35 : 0;
                   const breath = Math.sin(phase * 2.1);
+                  const wavingNow =
+                    npcSlot === 'wave' || Boolean(strollResult?.seatedWave || strollResult?.overlayWave);
+                  const useLeftWave = RIGHT_HAND_HELD_SLOTS.has(npcSlot);
                   const dN = (cur: number, target: number, lmb = 12) => THREE.MathUtils.damp(cur, target, lmb, dt);
                   nRig.bodyPivot.position.y = dN(
                     nRig.bodyPivot.position.y,
@@ -11471,14 +11834,79 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                     nRig.spinePivot.rotation.y = dN(nRig.spinePivot.rotation.y, isNpcSpeaking ? Math.sin(phase * 2.4) * 0.08 : 0, 12);
                     nRig.spinePivot.rotation.z = dN(nRig.spinePivot.rotation.z, 0, 12);
                   }
-                  nRig.head.rotation.x = dN(nRig.head.rotation.x, isNpcSpeaking ? Math.sin(phase * 5.2) * 0.1 : breath * 0.03, 12);
-                  nRig.head.rotation.y = dN(nRig.head.rotation.y, isNpcSpeaking ? Math.sin(phase * 2.8) * 0.14 : 0, 12);
-                  nRig.armL.rotation.x = dN(nRig.armL.rotation.x, isNpcSpeaking ? -0.35 + talkWave * 0.4 : -walkStride * 0.65, 12);
-                  nRig.armL.rotation.z = dN(nRig.armL.rotation.z, isNpcSpeaking ? 0.25 : 0.08, 12);
-                  nRig.armR.rotation.x = dN(nRig.armR.rotation.x, isNpcSpeaking ? -0.45 - talkWave * 0.5 : walkStride * 0.65, 12);
-                  nRig.armR.rotation.z = dN(nRig.armR.rotation.z, isNpcSpeaking ? -0.28 : -0.08, 12);
-                  if (nRig.forearmL) nRig.forearmL.rotation.x = dN(nRig.forearmL.rotation.x, isNpcSpeaking ? -0.55 : -0.15, 12);
-                  if (nRig.forearmR) nRig.forearmR.rotation.x = dN(nRig.forearmR.rotation.x, isNpcSpeaking ? -0.65 : -0.15, 12);
+                  nRig.head.rotation.x = dN(
+                    nRig.head.rotation.x,
+                    simpleDrinkPose ? simpleDrinkPose.headX : isNpcSpeaking ? Math.sin(phase * 5.2) * 0.1 : breath * 0.03,
+                    12
+                  );
+                  nRig.head.rotation.y = dN(
+                    nRig.head.rotation.y,
+                    simpleDrinkPose ? simpleDrinkPose.headY : isNpcSpeaking ? Math.sin(phase * 2.8) * 0.14 : 0,
+                    12
+                  );
+                  const targetNArmLX =
+                    wavingNow && useLeftWave
+                      ? -2.05
+                      : isNpcSpeaking
+                      ? -0.35 + talkWave * 0.4
+                      : -walkStride * 0.65;
+                  const targetNArmLZ =
+                    wavingNow && useLeftWave
+                      ? 0.48 + Math.sin(phase * 7.4) * 0.16
+                      : isNpcSpeaking
+                      ? 0.25
+                      : 0.08;
+                  const targetNArmRX =
+                    simpleDrinkPose
+                      ? simpleDrinkPose.armRX
+                      : wavingNow && !useLeftWave
+                      ? -2.05
+                      : isNpcSpeaking
+                      ? -0.45 - talkWave * 0.5
+                      : walkStride * 0.65;
+                  const targetNArmRZ =
+                    simpleDrinkPose
+                      ? simpleDrinkPose.armRZ
+                      : wavingNow && !useLeftWave
+                      ? -0.48 - Math.sin(phase * 7.4) * 0.16
+                      : isNpcSpeaking
+                      ? -0.28
+                      : -0.08;
+                  nRig.armL.rotation.x = dN(nRig.armL.rotation.x, targetNArmLX, 12);
+                  nRig.armL.rotation.z = dN(nRig.armL.rotation.z, targetNArmLZ, 12);
+                  nRig.armR.rotation.x = dN(nRig.armR.rotation.x, targetNArmRX, 12);
+                  nRig.armR.rotation.y = dN(nRig.armR.rotation.y, simpleDrinkPose ? simpleDrinkPose.armRY : 0, 12);
+                  nRig.armR.rotation.z = dN(nRig.armR.rotation.z, targetNArmRZ, 12);
+                  if (nRig.forearmL) {
+                    nRig.forearmL.rotation.x = dN(
+                      nRig.forearmL.rotation.x,
+                      wavingNow && useLeftWave ? -0.55 : isNpcSpeaking ? -0.55 : -0.15,
+                      12
+                    );
+                    nRig.forearmL.rotation.z = dN(
+                      nRig.forearmL.rotation.z,
+                      wavingNow && useLeftWave ? Math.sin(phase * 7.4) * 0.4 : 0,
+                      12
+                    );
+                  }
+                  if (nRig.forearmR) {
+                    nRig.forearmR.rotation.x = dN(
+                      nRig.forearmR.rotation.x,
+                      simpleDrinkPose
+                        ? simpleDrinkPose.foreRX
+                        : wavingNow && !useLeftWave
+                        ? -0.55
+                        : isNpcSpeaking
+                        ? -0.65
+                        : -0.15,
+                      12
+                    );
+                    nRig.forearmR.rotation.z = dN(
+                      nRig.forearmR.rotation.z,
+                      wavingNow && !useLeftWave ? -Math.sin(phase * 7.4) * 0.4 : 0,
+                      12
+                    );
+                  }
                   nRig.legL.rotation.x = dN(nRig.legL.rotation.x, walkStride, 12);
                   nRig.legR.rotation.x = dN(nRig.legR.rotation.x, -walkStride, 12);
 
@@ -11520,6 +11948,9 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   const celebratingNow = npcSlot === 'cheer' || npcSlot === 'celebrate';
                   const shyNow = npcSlot === 'shy';
                   const grumpyNow = npcSlot === 'grumpy';
+                  const wavingNow =
+                    npcSlot === 'wave' || Boolean(strollResult?.seatedWave || strollResult?.overlayWave);
+                  const useLeftWave = RIGHT_HAND_HELD_SLOTS.has(npcSlot);
 
                   cRig.bodyPivot.position.y = dC(
                     cRig.bodyPivot.position.y,
@@ -11544,7 +11975,9 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   }
                   cRig.head.rotation.x = dC(
                     cRig.head.rotation.x,
-                    celebratingNow
+                    simpleDrinkPose
+                      ? simpleDrinkPose.headX
+                      : celebratingNow
                       ? -0.22 + Math.sin(phase * 9) * 0.08
                       : shyNow
                       ? 0.32
@@ -11559,7 +11992,9 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   );
                   cRig.head.rotation.y = dC(
                     cRig.head.rotation.y,
-                    isMovingNpc
+                    simpleDrinkPose
+                      ? simpleDrinkPose.headY
+                      : isMovingNpc
                       ? -walkStride * 0.22
                       : shyNow
                       ? Math.sin(phase * 2.6) * 0.38
@@ -11569,44 +12004,107 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                     12
                   );
 
-                  const targetArmLX = celebratingNow
-                    ? -2.35 + Math.sin(phase * 9) * 0.2
-                    : shyNow
-                    ? -0.45
-                    : grumpyNow
-                    ? -0.78
-                    : isMovingNpc
-                    ? -walkStride * 0.72
-                    : isNpcSpeaking
-                    ? -0.38 + Math.sin(phase * 6.5) * 0.28
-                    : breath * 0.05;
-                  const targetArmRX = celebratingNow
-                    ? -2.35 - Math.sin(phase * 9) * 0.2
-                    : shyNow
-                    ? -0.45
-                    : grumpyNow
-                    ? -0.78
-                    : isMovingNpc
-                    ? walkStride * 0.72
-                    : isNpcSpeaking
-                    ? -0.48 - Math.sin(phase * 6.5) * 0.32
-                    : -breath * 0.05;
+                  const targetArmLX =
+                    wavingNow && useLeftWave
+                      ? -2.05
+                      : celebratingNow
+                      ? -2.35 + Math.sin(phase * 9) * 0.2
+                      : shyNow
+                      ? -0.45
+                      : grumpyNow
+                      ? -0.78
+                      : isMovingNpc
+                      ? -walkStride * 0.72
+                      : isNpcSpeaking
+                      ? -0.38 + Math.sin(phase * 6.5) * 0.28
+                      : breath * 0.04;
+                  const targetArmRX =
+                    simpleDrinkPose
+                      ? simpleDrinkPose.armRX
+                      : wavingNow && !useLeftWave
+                      ? -2.05
+                      : celebratingNow
+                      ? -2.35 - Math.sin(phase * 9) * 0.2
+                      : shyNow
+                      ? -0.45
+                      : grumpyNow
+                      ? -0.78
+                      : isMovingNpc
+                      ? walkStride * 0.72
+                      : isNpcSpeaking
+                      ? -0.48 - Math.sin(phase * 6.5) * 0.32
+                      : -breath * 0.04;
 
                   cRig.armL.rotation.x = dC(cRig.armL.rotation.x, targetArmLX, 12);
-                  cRig.armL.rotation.z = dC(cRig.armL.rotation.z, celebratingNow ? 0.38 : grumpyNow ? -0.18 : 0.14, 12);
+                  cRig.armL.rotation.z = dC(
+                    cRig.armL.rotation.z,
+                    wavingNow && useLeftWave
+                      ? 0.48 + Math.sin(phase * 7.4) * 0.16
+                      : celebratingNow
+                      ? 0.38
+                      : grumpyNow
+                      ? -0.18
+                      : 0.1,
+                    12
+                  );
                   cRig.armR.rotation.x = dC(cRig.armR.rotation.x, targetArmRX, 12);
-                  cRig.armR.rotation.z = dC(cRig.armR.rotation.z, celebratingNow ? -0.38 : grumpyNow ? 0.18 : -0.14, 12);
+                  cRig.armR.rotation.y = dC(cRig.armR.rotation.y, simpleDrinkPose ? simpleDrinkPose.armRY : 0, 12);
+                  cRig.armR.rotation.z = dC(
+                    cRig.armR.rotation.z,
+                    simpleDrinkPose
+                      ? simpleDrinkPose.armRZ
+                      : wavingNow && !useLeftWave
+                      ? -0.48 - Math.sin(phase * 7.4) * 0.16
+                      : celebratingNow
+                      ? -0.38
+                      : grumpyNow
+                      ? 0.18
+                      : -0.1,
+                    12
+                  );
                   if (cRig.forearmL) {
                     cRig.forearmL.rotation.x = dC(
                       cRig.forearmL.rotation.x,
-                      grumpyNow ? -1.4 : shyNow ? -1.1 : isMovingNpc ? (isBuddyRun ? -0.75 : -0.36) : -0.22,
+                      wavingNow && useLeftWave
+                        ? -0.52
+                        : grumpyNow
+                        ? -1.4
+                        : shyNow
+                        ? -1.1
+                        : isMovingNpc
+                        ? isBuddyRun
+                          ? -0.75
+                          : -0.36
+                        : -0.22,
+                      12
+                    );
+                    cRig.forearmL.rotation.z = dC(
+                      cRig.forearmL.rotation.z,
+                      wavingNow && useLeftWave ? Math.sin(phase * 7.4) * 0.42 : 0,
                       12
                     );
                   }
                   if (cRig.forearmR) {
                     cRig.forearmR.rotation.x = dC(
                       cRig.forearmR.rotation.x,
-                      grumpyNow ? -1.4 : shyNow ? -1.1 : isMovingNpc ? (isBuddyRun ? -0.75 : -0.36) : -0.22,
+                      simpleDrinkPose
+                        ? simpleDrinkPose.foreRX
+                        : wavingNow && !useLeftWave
+                        ? -0.52
+                        : grumpyNow
+                        ? -1.4
+                        : shyNow
+                        ? -1.1
+                        : isMovingNpc
+                        ? isBuddyRun
+                          ? -0.75
+                          : -0.36
+                        : -0.22,
+                      12
+                    );
+                    cRig.forearmR.rotation.z = dC(
+                      cRig.forearmR.rotation.z,
+                      wavingNow && !useLeftWave ? -Math.sin(phase * 7.4) * 0.42 : 0,
                       12
                     );
                   }
@@ -11660,20 +12158,28 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                     dt
                   );
                 } else if (rt.customInst) {
+                  const npcHeldHand: HeldHandKind =
+                    BOTH_HANDS_HELD_SLOTS.has(npcSlot)
+                      ? 'both'
+                      : RIGHT_HAND_HELD_SLOTS.has(npcSlot)
+                      ? 'right'
+                      : 'none';
+                  rt.customInst.setHeldHand(npcHeldHand);
+                  rt.customInst.setWaveOverlay(Boolean(strollResult?.seatedWave || strollResult?.overlayWave));
+                  if (npcSlot === 'drink') {
+                    rt.customInst.setDrinkEpisodeDuration(npcDrinkDur);
+                  }
                   if (logicTarget?.preset) {
-                    const dur = Math.max(0.1, logicTarget.preset.duration);
-                    const tNorm = ((rt.logicAnimDuration - rt.logicAnimTimer) / dur) % 1;
-                    rt.customInst.setTestOverride({
-                      kind: 'presetPreview',
+                    rt.customInst.setTestOverride(null);
+                    rt.customInst.setRuntimeLogicPreset({
                       preset: logicTarget.preset,
-                      timeNorm: tNorm,
-                      playing: false,
+                      elapsed: Math.max(0, rt.logicAnimDuration - rt.logicAnimTimer),
                     });
                   } else {
+                    rt.customInst.setRuntimeLogicPreset(null);
                     rt.customInst.setTestOverride(null);
                   }
                   rt.customInst.setAction(npcSlot, 0.14);
-                  rt.customInst.setSeatedWave(Boolean(strollResult?.seatedWave));
                   if (rt.autoHeadFocus && !skitAnimating) {
                     const focus = computeAutoHeadFocus({
                       selfId: rt.id,
@@ -11723,19 +12229,21 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                     radius: 13.5,
                   });
                   const headNode = rt.npcRig?.head ?? rt.creatureHeroRig?.head;
-                  if (headNode && focus.weight > 0.01) {
-                    headNode.rotation.y = THREE.MathUtils.damp(
-                      headNode.rotation.y,
-                      focus.yaw * focus.weight,
-                      7,
-                      dt
-                    );
-                    headNode.rotation.x = THREE.MathUtils.damp(
-                      headNode.rotation.x,
-                      focus.pitch * focus.weight,
-                      7,
-                      dt
-                    );
+                  if (headNode && !simpleDrinkPose) {
+                    const targetYaw =
+                      focus.weight > 0.01
+                        ? focus.yaw * focus.weight
+                        : strollResult && strollResult.ambientGazeWeight > 0.01
+                        ? strollResult.ambientGazeYaw * strollResult.ambientGazeWeight
+                        : 0;
+                    const targetPitch =
+                      focus.weight > 0.01
+                        ? focus.pitch * focus.weight
+                        : strollResult && strollResult.ambientGazeWeight > 0.01
+                        ? strollResult.ambientGazePitch * strollResult.ambientGazeWeight
+                        : 0;
+                    headNode.rotation.y = THREE.MathUtils.damp(headNode.rotation.y, targetYaw, 7, dt);
+                    headNode.rotation.x = THREE.MathUtils.damp(headNode.rotation.x, targetPitch, 7, dt);
                   }
                 }
               }
@@ -13182,16 +13690,14 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                         })
                       : null;
                   if (bLogicTarget?.preset) {
-                    const dur = Math.max(0.1, bLogicTarget.preset.duration);
-                    const tNorm = ((rt.logicAnimDuration - rt.logicAnimTimer) / dur) % 1;
-                    rt.customInst.setTestOverride({
-                      kind: 'presetPreview',
+                    rt.customInst.setTestOverride(null);
+                    rt.customInst.setRuntimeLogicPreset({
                       preset: bLogicTarget.preset,
-                      timeNorm: tNorm,
-                      playing: false,
+                      elapsed: Math.max(0, rt.logicAnimDuration - rt.logicAnimTimer),
                     });
                     rt.customInst.setAction(bLogicTarget.slot, 0.1);
                   } else {
+                    rt.customInst.setRuntimeLogicPreset(null);
                     rt.customInst.setTestOverride(null);
                     if (rt.aiState === 'dying') {
                       rt.customInst.setAction('dying', 0.08);
@@ -13321,6 +13827,9 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   : 1;
                 rt.customInst.update(stepDt, rtSpd);
               }
+              if (rt.villagerPropLastSlot === 'drink' && rt.villagerPropGroup && rt.customInst.proceduralRig) {
+                rt.villagerPropGroup.visible = rt.customInst.isDrinkPropVisible();
+              }
             }
           }
           mechLevelStartsFired = true;
@@ -13391,9 +13900,72 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             if (gameElapsed > 0.25) levelStartSkitsChecked = true;
           }
 
-          // 2. Evaluate Entity BehaviorCards (playSkit, cutawayCamera, setFlag, shakeCamera, showMessage, say)
+          // Step active villager snowballs
+          for (let sbi = activeVillagerSnowballs.length - 1; sbi >= 0; sbi--) {
+            const sb = activeVillagerSnowballs[sbi];
+            sb.elapsed += dt;
+            const u = Math.min(1, sb.elapsed / Math.max(0.1, sb.duration));
+            const arcY = Math.sin(u * Math.PI) * 1.15;
+            sb.mesh.position.set(
+              THREE.MathUtils.lerp(sb.fromX, sb.toX, u),
+              THREE.MathUtils.lerp(sb.fromY, sb.toY, u) + arcY,
+              THREE.MathUtils.lerp(sb.fromZ, sb.toZ, u)
+            );
+            if (u >= 1) {
+              scene.remove(sb.mesh);
+              activeVillagerSnowballs.splice(sbi, 1);
+            }
+          }
+
+          // 2. Evaluate Entity BehaviorCards (playSkit, cutawayCamera, setFlag, shakeCamera, showMessage, say, village & seasonal routines)
           if (!activeCutaway) {
             const baddiesAllGone = !runtimeEntities.some((r) => r.kind === 'baddie' && r.alive);
+            const activeSeasonNow = resolveActiveVillageSeason(activeLevel, gameElapsed);
+            const isNightNow = activeLevel.sky === 'night' || activeLevel.biome === 'night';
+
+            const triggerEntityMotionSlot = (targetRt: RuntimeEntity, slotOrQuery: string) => {
+              const animQuery = slotOrQuery.trim();
+              if (!animQuery) return;
+              const actorCategory: 'hero' | 'npc' | 'buddy' | 'enemy' =
+                targetRt.kind === 'player'
+                  ? 'hero'
+                  : targetRt.kind === 'baddie'
+                  ? 'enemy'
+                  : targetRt.isBuddy || targetRt.sourceEntity?.creatureType
+                  ? 'buddy'
+                  : 'npc';
+              const resolvedAnim = resolveLogicPlayAnimationTarget({
+                detail: animQuery,
+                actorCategory,
+                project: activeProject,
+                entity: targetRt.sourceEntity,
+                monsterBp: targetRt.resolvedMonster,
+              });
+              const dur =
+                resolvedAnim.slot === 'drink'
+                  ? Math.max(12.0, resolvedAnim.preset?.duration ?? 12.0)
+                  : Math.max(2.2, resolvedAnim.preset?.duration ?? 2.4);
+              if (targetRt.kind === 'player') {
+                heroLogicAnimName = animQuery;
+                heroLogicAnimDuration = dur;
+                heroLogicAnimTimer = dur;
+              } else {
+                targetRt.logicAnimName = animQuery;
+                targetRt.logicAnimDuration = dur;
+                targetRt.logicAnimTimer = dur;
+                if (resolvedAnim.slot === 'throwSnowball') {
+                  spawnVillagerSnowball(
+                    targetRt.x + Math.sin(targetRt.mesh.rotation.y) * 0.45,
+                    targetRt.mesh.position.y + Math.max(0.75, targetRt.headHeight * 0.72),
+                    targetRt.z + Math.cos(targetRt.mesh.rotation.y) * 0.45,
+                    heroX,
+                    heroY + 0.95,
+                    heroZ
+                  );
+                }
+              }
+            };
+
             for (const rt of runtimeEntities) {
               if (!rt.alive || !rt.cards || rt.cards.length === 0) continue;
               const dHero = Math.hypot(rt.x - heroX, rt.z - heroZ);
@@ -13405,8 +13977,10 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 const wk = card.when?.key;
                 if (wk === 'levelStarts') {
                   whenMatched = !levelStartSkitsChecked && gameElapsed > 0.25;
-                } else if (wk === 'playerNear') {
-                  const inside = dHero <= 5.5;
+                } else if (wk === 'playerNear' || wk === 'seesPlayer') {
+                  const customRange = parseFloat(card.when?.detail || '');
+                  const rad = Number.isFinite(customRange) && customRange > 0.5 ? customRange : 5.5;
+                  const inside = dHero <= rad;
                   const wasIn = cardNearState.get(card.id) ?? false;
                   cardNearState.set(card.id, inside);
                   whenMatched = inside && !wasIn;
@@ -13426,17 +14000,46 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   );
                 } else if (wk === 'puzzleSolved') {
                   whenMatched = recentSolvedPuzzleIds.has(rt.id);
+                } else if (wk === 'timer') {
+                  const rawSec = parseFloat((card.when?.detail || '').replace(/[^0-9.]/g, ''));
+                  const intervalSec = Number.isFinite(rawSec) && rawSec >= 1.5 ? rawSec : 12;
+                  const nextAt = cardTimerNextAt.get(card.id) ?? (gameElapsed + intervalSec * 0.35);
+                  if (gameElapsed >= nextAt) {
+                    whenMatched = true;
+                    cardTimerNextAt.set(card.id, gameElapsed + intervalSec);
+                  } else if (!cardTimerNextAt.has(card.id)) {
+                    cardTimerNextAt.set(card.id, nextAt);
+                  }
                 }
                 if (!whenMatched) continue;
 
                 let condsOk = true;
                 for (const cond of card.conditions ?? []) {
                   if (cond.key === 'hasKey') condsOk = keys > 0;
+                  else if (cond.key === 'playerClose') condsOk = dHero <= 5.5;
                   else if (cond.key === 'baddiesGone') condsOk = baddiesAllGone;
                   else if (cond.key === 'flagSet') {
                     condsOk = Boolean(cond.detail?.trim() && gameFlags.has(cond.detail.trim()));
                   } else if (cond.key === 'hasCoins') {
                     condsOk = coins >= (Number(cond.detail) || 1);
+                  } else if (cond.key === 'isWinterSnow') {
+                    condsOk = activeSeasonNow === 'winter';
+                  } else if (cond.key === 'isAutumn') {
+                    condsOk = activeSeasonNow === 'autumn';
+                  } else if (cond.key === 'isSpring') {
+                    condsOk = activeSeasonNow === 'spring';
+                  } else if (cond.key === 'isSummer') {
+                    condsOk = activeSeasonNow === 'summer';
+                  } else if (cond.key === 'isNightTime') {
+                    condsOk = isNightNow;
+                  } else if (cond.key === 'neighborNear') {
+                    condsOk = runtimeEntities.some(
+                      (other) =>
+                        other.id !== rt.id &&
+                        other.alive &&
+                        other.kind === 'npc' &&
+                        Math.hypot(other.x - rt.x, other.z - rt.z) <= 5.5
+                    );
                   }
                   if (!condsOk) break;
                 }
@@ -13483,32 +14086,59 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                       true
                     );
                   } else if (act.key === 'playAnimation' && act.detail?.trim()) {
-                    const animQuery = act.detail.trim();
-                    const actorCategory: 'hero' | 'npc' | 'buddy' | 'enemy' =
-                      rt.kind === 'player'
-                        ? 'hero'
-                        : rt.kind === 'baddie'
-                        ? 'enemy'
-                        : rt.isBuddy || rt.sourceEntity?.creatureType
-                        ? 'buddy'
-                        : 'npc';
-                    const resolvedAnim = resolveLogicPlayAnimationTarget({
-                      detail: animQuery,
-                      actorCategory,
-                      project: activeProject,
-                      entity: rt.sourceEntity,
-                      monsterBp: rt.resolvedMonster,
-                    });
-                    const dur = Math.max(1.8, resolvedAnim.preset?.duration ?? 1.8);
-                    if (rt.kind === 'player') {
-                      heroLogicAnimName = animQuery;
-                      heroLogicAnimDuration = dur;
-                      heroLogicAnimTimer = dur;
-                    } else {
-                      rt.logicAnimName = animQuery;
-                      rt.logicAnimDuration = dur;
-                      rt.logicAnimTimer = dur;
+                    triggerEntityMotionSlot(rt, act.detail);
+                  } else if (act.key === 'liveVillageRoutine') {
+                    rt.strollSkillEnabled = true;
+                    if (!rt.strollState) {
+                      rt.strollState = createStrollRuntimeState();
                     }
+                    const rawHome = (act.detail || '').trim().toLowerCase();
+                    if (
+                      rawHome === 'cave' ||
+                      rawHome === 'hollow' ||
+                      rawHome === 'nest' ||
+                      rawHome === 'cabin' ||
+                      rawHome === 'rock'
+                    ) {
+                      rt.homeArchetype = rawHome as VillagerHomeArchetype;
+                    } else {
+                      rt.homeArchetype = 'auto';
+                    }
+                  } else if (act.key === 'doYardChore') {
+                    const pool = ['sweep', 'rake', 'hoe', 'waterGarden', 'forage', 'tinker'];
+                    const chosen =
+                      act.detail?.trim() || pool[Math.floor(Math.random() * pool.length)];
+                    triggerEntityMotionSlot(rt, chosen);
+                  } else if (act.key === 'doSeasonalActivity') {
+                    let chosen = act.detail?.trim();
+                    if (!chosen) {
+                      if (activeSeasonNow === 'winter') {
+                        chosen = Math.random() < 0.45 ? 'throwSnowball' : Math.random() < 0.5 ? 'chopWood' : 'warmUp';
+                      } else if (activeSeasonNow === 'autumn') {
+                        chosen = Math.random() < 0.5 ? 'chopWood' : 'gatherWood';
+                      } else if (activeSeasonNow === 'spring') {
+                        chosen = 'pickFruit';
+                      } else {
+                        chosen = 'swim';
+                      }
+                    }
+                    if (chosen === 'iceSkate' && rt.strollState) {
+                      rt.strollState.seasonalCooldown = 0;
+                    }
+                    triggerEntityMotionSlot(rt, chosen);
+                  } else if (act.key === 'eatOrDrink') {
+                    const chosen = act.detail?.trim() || (Math.random() < 0.5 ? 'eat' : 'drink');
+                    triggerEntityMotionSlot(rt, chosen);
+                  } else if (act.key === 'restAtHome') {
+                    const chosen =
+                      act.detail?.trim() ||
+                      (isNightNow ? 'sleep' : activeSeasonNow === 'winter' ? 'sitObserve' : 'bask');
+                    triggerEntityMotionSlot(rt, chosen);
+                  } else if (act.key === 'chatWithNeighbor') {
+                    const pool = ['wave', 'greetBow', 'talk', 'listenNod', 'laugh'];
+                    const chosen =
+                      act.detail?.trim() || pool[Math.floor(Math.random() * pool.length)];
+                    triggerEntityMotionSlot(rt, chosen);
                   }
                 }
               }
@@ -14132,9 +14762,10 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                     py -= wDt * (isStorm ? 26 : 18);
                     px += isStorm ? wDt * 7.5 : wDt * 1.4;
                   } else {
-                    py -= wDt * (2.6 + levelWind * 0.45);
-                    px += wDt * (snowWindPush * 0.84 + Math.sin(gameElapsed * 1.15 + i) * 0.9);
-                    pz += wDt * (snowWindPush * 0.54 + Math.cos(gameElapsed * 0.95 + i * 0.7) * 0.6);
+                    const floatFlutter = 0.72 + (i % 5) * 0.13;
+                    py -= wDt * (1.75 + levelWind * 0.32) * floatFlutter;
+                    px += wDt * (snowWindPush * 0.68 + Math.sin(gameElapsed * 1.35 + i * 0.9) * 1.15);
+                    pz += wDt * (snowWindPush * 0.44 + Math.cos(gameElapsed * 1.12 + i * 0.7) * 0.85);
                   }
                   if (py < -2) {
                     py = 24;

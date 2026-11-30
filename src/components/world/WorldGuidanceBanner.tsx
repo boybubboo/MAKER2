@@ -149,16 +149,21 @@ export const WorldGuidanceBanner: React.FC<WorldGuidanceBannerProps> = ({
       showScopeArrow = true;
       ctaLabel = landCount > 0 ? `Open ${firstLandName || 'Land 1'}` : 'Create Land 1';
     }
-  } else if (leftActiveTab === 'atmosphere' || activeWorldDomain === 'atmosphere') {
+  } else if (activeWorldDomain === 'atmosphere') {
     const info = ATMOSPHERE_OVERVIEW[atmosphereSection];
     badge = 'Atmosphere';
     title = info.title;
     detail = info.detail;
+  } else if (leftActiveTab === 'landmarks') {
+    badge = 'Landmarks';
+    title = `Shaping ${currentLandName}`;
+    detail =
+      'Add or inspect Water Bodies, Caves, and Trails & Roads here — click any landmark to jump straight to it on the map.';
   } else if (leftActiveTab === 'props') {
     badge = 'Props & Cast';
     title = `Populating ${currentLandName}`;
     detail =
-      'Drag any character, creature, tree, or prop from the left and drop it anywhere in the 3D scene — or inspect Scene Contents.';
+      'Drag any character, prop, or building onto the 3D or 2D map, or click placed items to magnify right to them.';
   } else if (activeWorldDomain !== 'select' && DOMAIN_OVERVIEW[activeWorldDomain]) {
     const info = DOMAIN_OVERVIEW[activeWorldDomain]!;
     badge = info.badge;
@@ -183,7 +188,7 @@ export const WorldGuidanceBanner: React.FC<WorldGuidanceBannerProps> = ({
     badge = 'Level Kit';
     title = `Building ${currentLandName}`;
     detail =
-      'Choose structural pieces, Props & Cast, or Atmosphere on the left, and adjust any selected item on the right.';
+      'Choose structural pieces, Props & Cast, or Landmarks on the left, open Atmosphere top-right, and adjust selected items on the right.';
   }
 
   return (
@@ -196,7 +201,7 @@ export const WorldGuidanceBanner: React.FC<WorldGuidanceBannerProps> = ({
         <span className="w-7 h-7 rounded-lg bg-[#6366F1]/12 text-[#4F46E5] dark:text-[#A5B4FC] flex items-center justify-center shrink-0">
           {showScopeArrow ? (
             <Compass size={15} />
-          ) : leftActiveTab === 'atmosphere' || activeWorldDomain === 'atmosphere' ? (
+          ) : activeWorldDomain === 'atmosphere' ? (
             <CloudSun size={15} />
           ) : (
             <Lightbulb size={15} />

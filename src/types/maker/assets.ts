@@ -630,7 +630,7 @@ export type StageTab =
   | 'logic'
   | 'interface';
 
-export type MotionStudioSection = 'gait' | 'pose' | 'actions';
+export type MotionStudioSection = 'gait' | 'pose' | 'chain' | 'actions';
 export type LogicWorkspaceMode = 'rules' | 'flow';
 
 export type BiomeId =

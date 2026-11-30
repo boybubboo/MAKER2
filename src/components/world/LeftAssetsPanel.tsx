@@ -23,8 +23,16 @@ import {
   X,
 } from 'lucide-react';
 import type { MakerStore } from '../../store/useMakerStore';
-import type { CustomAssetMeta } from '../../types/maker';
+import type { CustomAssetMeta, LevelEntity } from '../../types/maker';
 import { AssetThumbnail } from '../shared/AssetThumbnail';
+import {
+  BUILDING_GRAY,
+  BuildingHouseIcon,
+  CharacterShapeIcon,
+  PROP_BROWN,
+  PropChairIcon,
+  getCharacterSymbol,
+} from './castSymbolUtils';
 
 export const MAKER_ASSET_DRAG_MIME = 'application/x-maker-asset-id';
 
@@ -37,6 +45,7 @@ export interface LeftAssetsPanelProps {
   activePlacementAssetId: string | null;
   hideBuildingsSection?: boolean;
   onSelectPlacementAsset: (asset: CustomAssetMeta) => void;
+  onFocusPlacedEntity?: (entity: LevelEntity) => void;
   onEditAssetInObjectMaker: (assetId: string) => void;
   onEditAssetInPlantMaker?: (assetId: string) => void;
   onEditAssetInCharacterMaker?: (assetId: string) => void;
@@ -73,11 +82,11 @@ const SECTIONS: SectionMeta[] = [
   },
   {
     id: 'objects',
-    label: 'Objects',
+    label: 'Objects & Props',
     makerLabel: 'Object Maker',
     makerTitle: 'New in Object Maker',
-    accentHex: '#7C5CFF',
-    Icon: Box,
+    accentHex: PROP_BROWN,
+    Icon: PropChairIcon,
     matches: (a) => a.category === 'prop' || a.category === 'scenery',
   },
   {
@@ -112,8 +121,8 @@ const SECTIONS: SectionMeta[] = [
     label: 'Buildings',
     makerLabel: 'Building Maker',
     makerTitle: 'New in Building Maker',
-    accentHex: '#F59E0B',
-    Icon: Building2,
+    accentHex: BUILDING_GRAY,
+    Icon: BuildingHouseIcon,
     matches: (a) => a.category === 'building',
   },
 ];
@@ -132,6 +141,7 @@ export const LeftAssetsPanel: React.FC<LeftAssetsPanelProps> = ({
   activePlacementAssetId,
   hideBuildingsSection = false,
   onSelectPlacementAsset,
+  onFocusPlacedEntity,
   onEditAssetInObjectMaker,
   onEditAssetInPlantMaker,
   onEditAssetInCharacterMaker,
@@ -150,12 +160,28 @@ export const LeftAssetsPanel: React.FC<LeftAssetsPanelProps> = ({
   const [search, setSearch] = useState('');
   const [sourceFilter, setSourceFilter] = useState<AssetsSourceFilter>('all');
   const [favoritesOnly, setFavoritesOnly] = useState(false);
-  const [viewMode, setViewMode] = useState<AssetsViewMode>('grid3');
+  const [viewMode, setViewMode] = useState<AssetsViewMode>('list');
   const [selectedAssetId, setSelectedAssetId] = useState<string | null>(
     activePlacementAssetId ?? store.customAssets[0]?.id ?? null
   );
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const dropdownContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const orderedCharacterAssetIds = useMemo(
+    () => store.customAssets.filter((a) => a.category === 'character').map((a) => a.id),
+    [store.customAssets]
+  );
+
+  const placedEntitiesByAssetId = useMemo(() => {
+    const map = new Map<string, LevelEntity[]>();
+    for (const ent of store.currentLevel?.entities ?? []) {
+      if (!ent.customAssetId) continue;
+      const list = map.get(ent.customAssetId);
+      if (list) list.push(ent);
+      else map.set(ent.customAssetId, [ent]);
+    }
+    return map;
+  }, [store.currentLevel?.entities]);
 
   const visibleSections = useMemo(
     () => (hideBuildingsSection ? SECTIONS.filter((s) => s.id !== 'buildings') : SECTIONS),
@@ -601,10 +627,55 @@ export const LeftAssetsPanel: React.FC<LeftAssetsPanelProps> = ({
         ) : viewMode === 'list' ? (
           <div className="space-y-1.5">
             {visibleAssets.map((asset) => {
-              const isSelected = selectedAsset?.id === asset.id;
-              const isArmed = activePlacementAssetId === asset.id;
+              const placedList = placedEntitiesByAssetId.get(asset.id) ?? [];
+              const isOnMap = placedList.length > 0;
+              const isSelectedOnMap = placedList.some((ent) => ent.id === store.selectedEntityID);
+              const isChar = asset.category === 'character';
+              const isBuilding = asset.category === 'building';
+              const isProp = asset.category === 'prop' || asset.category === 'scenery';
+              const charSym = isChar ? getCharacterSymbol(asset.id, orderedCharacterAssetIds) : null;
               const mechCount = asset.mechanisms?.length ?? 0;
               const proc = isProceduralAsset(asset);
+
+              const handleClickItem = () => {
+                setSelectedAssetId(asset.id);
+                setConfirmDeleteId(null);
+                if (isOnMap && onFocusPlacedEntity) {
+                  const curIdx = placedList.findIndex((ent) => ent.id === store.selectedEntityID);
+                  const nextTarget =
+                    curIdx >= 0 && placedList.length > 1
+                      ? placedList[(curIdx + 1) % placedList.length]
+                      : placedList[0];
+                  onFocusPlacedEntity(nextTarget);
+                } else {
+                  onSelectPlacementAsset(asset);
+                }
+              };
+
+              const cardStyle: React.CSSProperties | undefined = isSelectedOnMap
+                ? undefined
+                : isOnMap
+                ? isChar && charSym
+                  ? {
+                      borderColor: charSym.color,
+                      backgroundColor: `${charSym.color}16`,
+                    }
+                  : isProp
+                  ? {
+                      borderColor: `${PROP_BROWN}99`,
+                      backgroundColor: `${PROP_BROWN}14`,
+                    }
+                  : isBuilding
+                  ? {
+                      borderColor: `${BUILDING_GRAY}99`,
+                      backgroundColor: `${BUILDING_GRAY}18`,
+                    }
+                  : {
+                      borderColor: '#20B46A',
+                      backgroundColor: 'rgba(32, 180, 106, 0.1)',
+                    }
+                : undefined;
+
               return (
                 <div
                   key={asset.id}
@@ -614,34 +685,63 @@ export const LeftAssetsPanel: React.FC<LeftAssetsPanelProps> = ({
                     e.dataTransfer.setData('text/plain', asset.name);
                     e.dataTransfer.effectAllowed = 'copy';
                   }}
-                  onClick={() => {
-                    setSelectedAssetId(asset.id);
-                    setConfirmDeleteId(null);
-                    onSelectPlacementAsset(asset);
-                  }}
-                  title={`${asset.name} — Drag into 3D viewport or click to select`}
-                  className={`group flex items-center gap-2 p-1.5 rounded-xl border cursor-grab active:cursor-grabbing transition-all ${
-                    isSelected || isArmed
-                      ? 'border-[#7C5CFF] bg-[#7C5CFF]/12 ring-1 ring-[#7C5CFF]/30'
-                      : 'border-slate-200/70 dark:border-white/[0.07] bg-slate-50/70 dark:bg-[#131720] hover:border-[#7C5CFF]/50'
+                  onClick={handleClickItem}
+                  title={
+                    isOnMap
+                      ? `${asset.name} — Click to magnify map · Drag to drop another copy`
+                      : `${asset.name} — Drag onto the map to place`
+                  }
+                  style={cardStyle}
+                  className={`group flex items-center gap-2.5 p-2 rounded-xl border cursor-grab active:cursor-grabbing transition-all ${
+                    isSelectedOnMap
+                      ? 'border-[#7C5CFF] bg-[#7C5CFF]/15 ring-2 ring-[#7C5CFF]/35'
+                      : isOnMap
+                      ? 'shadow-xs'
+                      : 'border-slate-200/70 dark:border-white/[0.06] bg-transparent hover:border-slate-300 dark:hover:border-white/20 opacity-80 hover:opacity-100'
                   }`}
                 >
-                  <AssetThumbnail customAsset={asset} size={40} rounded="rounded-lg" />
+                  <div className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 bg-white/80 dark:bg-[#171B26] border border-slate-200/60 dark:border-white/[0.06]">
+                    {isChar ? (
+                      <CharacterShapeIcon
+                        seedId={asset.id}
+                        orderedIds={orderedCharacterAssetIds}
+                        size={22}
+                      />
+                    ) : isBuilding ? (
+                      <BuildingHouseIcon size={22} />
+                    ) : isProp ? (
+                      <PropChairIcon size={22} />
+                    ) : (
+                      <AssetThumbnail customAsset={asset} size={30} rounded="rounded-md" />
+                    )}
+                  </div>
+
                   <div className="min-w-0 flex-1">
                     <div className="text-[11px] font-extrabold truncate text-slate-900 dark:text-white">
                       {asset.name}
                     </div>
                     <div className="text-[10px] font-semibold text-slate-500 dark:text-[#8E96AB] flex items-center gap-1 truncate tabular-nums">
-                      <span className="capitalize">{asset.category}</span>
-                      <span>·</span>
-                      <span>{proc ? 'Proc' : 'GLB'}</span>
+                      <span className="capitalize">
+                        {isBuilding ? 'Building' : isProp ? 'Prop' : asset.category}
+                      </span>
+                      {isOnMap ? (
+                        <span
+                          className="font-extrabold"
+                          style={{
+                            color: isChar && charSym ? charSym.color : '#20B46A',
+                          }}
+                        >
+                          · On map{placedList.length > 1 ? ` ×${placedList.length}` : ''}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400 dark:text-[#6E768C]">
+                          · {proc ? 'Unplaced' : 'GLB'}
+                        </span>
+                      )}
                       {mechCount > 0 && (
                         <span className="inline-flex items-center gap-0.5 text-[#F59E0B]">
                           · <Wrench size={9} /> {mechCount}
                         </span>
-                      )}
-                      {(asset.vertexPaintStrokes?.length ?? 0) > 0 && (
-                        <span className="text-[#EC4899]">· Painted</span>
                       )}
                     </div>
                   </div>
@@ -666,15 +766,36 @@ export const LeftAssetsPanel: React.FC<LeftAssetsPanelProps> = ({
             })}
           </div>
         ) : (
-          /* Pure Thumbnails-Only Grid (3x or 4x per row) */
+          /* Grid View (3x or 4x per row): Characters use their unique shape+color, Props/Buildings/Botanical */
           <div
             className={`grid gap-1.5 ${
               viewMode === 'grid4' ? 'grid-cols-4' : 'grid-cols-3'
             }`}
           >
             {visibleAssets.map((asset) => {
-              const isSelected = selectedAsset?.id === asset.id;
-              const isArmed = activePlacementAssetId === asset.id;
+              const placedList = placedEntitiesByAssetId.get(asset.id) ?? [];
+              const isOnMap = placedList.length > 0;
+              const isSelectedOnMap = placedList.some((ent) => ent.id === store.selectedEntityID);
+              const isChar = asset.category === 'character';
+              const isBuilding = asset.category === 'building';
+              const isProp = asset.category === 'prop' || asset.category === 'scenery';
+              const charSym = isChar ? getCharacterSymbol(asset.id, orderedCharacterAssetIds) : null;
+
+              const handleClickGrid = () => {
+                setSelectedAssetId(asset.id);
+                setConfirmDeleteId(null);
+                if (isOnMap && onFocusPlacedEntity) {
+                  const curIdx = placedList.findIndex((ent) => ent.id === store.selectedEntityID);
+                  const nextTarget =
+                    curIdx >= 0 && placedList.length > 1
+                      ? placedList[(curIdx + 1) % placedList.length]
+                      : placedList[0];
+                  onFocusPlacedEntity(nextTarget);
+                } else {
+                  onSelectPlacementAsset(asset);
+                }
+              };
+
               return (
                 <div
                   key={asset.id}
@@ -684,26 +805,58 @@ export const LeftAssetsPanel: React.FC<LeftAssetsPanelProps> = ({
                     e.dataTransfer.setData('text/plain', asset.name);
                     e.dataTransfer.effectAllowed = 'copy';
                   }}
-                  onClick={() => {
-                    setSelectedAssetId(asset.id);
-                    setConfirmDeleteId(null);
-                    onSelectPlacementAsset(asset);
-                  }}
-                  title={`${asset.name} (${asset.category} · ${
-                    isProceduralAsset(asset) ? 'Procedural' : 'GLB'
-                  })`}
-                  className={`relative aspect-square rounded-xl cursor-grab active:cursor-grabbing transition-all overflow-hidden ${
-                    isSelected || isArmed
-                      ? 'ring-2 ring-[#7C5CFF] border border-[#7C5CFF]'
-                      : 'border border-slate-200/80 dark:border-white/[0.08] hover:border-[#7C5CFF]/65'
+                  onClick={handleClickGrid}
+                  title={
+                    isOnMap
+                      ? `${asset.name} (On map) — Click to magnify · Drag to drop another`
+                      : `${asset.name} — Drag onto map to place`
+                  }
+                  style={
+                    isOnMap && !isSelectedOnMap && isChar && charSym
+                      ? { borderColor: charSym.color, backgroundColor: `${charSym.color}1A` }
+                      : undefined
+                  }
+                  className={`relative aspect-square rounded-xl cursor-grab active:cursor-grabbing transition-all overflow-hidden flex flex-col items-center justify-center p-1 ${
+                    isSelectedOnMap
+                      ? 'ring-2 ring-[#7C5CFF] border border-[#7C5CFF] bg-[#7C5CFF]/15'
+                      : isOnMap
+                      ? 'border-2 border-[#20B46A] bg-[#20B46A]/10'
+                      : 'border border-slate-200/70 dark:border-white/[0.06] bg-transparent opacity-80 hover:opacity-100 hover:border-slate-300 dark:hover:border-white/25'
                   }`}
                 >
-                  <AssetThumbnail
-                    customAsset={asset}
-                    size={viewMode === 'grid4' ? 56 : 78}
-                    rounded="rounded-xl"
-                    className="!w-full !h-full !border-0"
-                  />
+                  {isChar ? (
+                    <>
+                      <CharacterShapeIcon
+                        seedId={asset.id}
+                        orderedIds={orderedCharacterAssetIds}
+                        size={viewMode === 'grid4' ? 24 : 32}
+                      />
+                      <span className="mt-1 w-full text-center text-[9px] font-bold truncate text-slate-800 dark:text-slate-100 px-0.5">
+                        {asset.name}
+                      </span>
+                    </>
+                  ) : isBuilding ? (
+                    <>
+                      <BuildingHouseIcon size={viewMode === 'grid4' ? 24 : 32} />
+                      <span className="mt-1 w-full text-center text-[9px] font-bold truncate text-slate-800 dark:text-slate-100 px-0.5">
+                        {asset.name}
+                      </span>
+                    </>
+                  ) : isProp ? (
+                    <>
+                      <PropChairIcon size={viewMode === 'grid4' ? 24 : 32} />
+                      <span className="mt-1 w-full text-center text-[9px] font-bold truncate text-slate-800 dark:text-slate-100 px-0.5">
+                        {asset.name}
+                      </span>
+                    </>
+                  ) : (
+                    <AssetThumbnail
+                      customAsset={asset}
+                      size={viewMode === 'grid4' ? 56 : 78}
+                      rounded="rounded-xl"
+                      className="!w-full !h-full !border-0"
+                    />
+                  )}
                   {asset.favorite && (
                     <span
                       className="absolute top-1 right-1 w-4 h-4 rounded-md bg-black/55 text-[#FBBF24] flex items-center justify-center pointer-events-none"
@@ -803,7 +956,7 @@ export const LeftAssetsPanel: React.FC<LeftAssetsPanelProps> = ({
 
       {/* Footer Tip */}
       <div className="shrink-0 px-2.5 py-1.5 border-t border-slate-200/80 dark:border-white/[0.08] bg-slate-50/70 dark:bg-[#131720] flex items-center justify-between gap-2 text-[10px] font-semibold text-slate-500 dark:text-[#8E96AB]">
-        <span>Drag onto 3D viewport</span>
+        <span>Drag onto 3D or 2D map</span>
         <button
           type="button"
           onClick={() => store.setShowingAssetVault(true)}

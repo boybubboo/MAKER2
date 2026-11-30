@@ -2262,6 +2262,71 @@ export function sampleLevelHeight(level: GameLevel, x: number, z: number): numbe
   return h;
 }
 
+/**
+ * Returns the walkable frozen ice sheet surface Y at (x, z) when the level weather is 'snow'
+ * and the point lies over a frozen river, stream, pond, or water channel; returns null on dry land.
+ */
+export function sampleFrozenWaterIceSurfaceY(
+  level: GameLevel,
+  x: number,
+  z: number,
+  snowCoverage = 1
+): number | null {
+  if (level.weather !== 'snow' || snowCoverage < 0.06) return null;
+  if (getEnvironmentType(level) !== 'openWorld') return null;
+  if (terrainHasMainMountainCave(level.terrain) && isInsideMountainCave(x, z)) return null;
+
+  let bestIceY = -9999;
+
+  // 1. Custom sculpted/placed water bodies (rivers, streams, ponds, lakes)
+  const bodies = level.terrain?.waterBodies;
+  if (bodies && bodies.length > 0) {
+    for (let b = 0; b < bodies.length; b++) {
+      const wb = bodies[b];
+      const wbIceY = IslandTerrain.waterLevel + (wb.waterLevelOffset ?? 0) + 0.05;
+      if ((wb.kind === 'river' || wb.kind === 'stream') && wb.points && wb.points.length >= 2) {
+        const halfW = Math.max(0.85, (wb.width ?? 4) * 0.54);
+        const halfWSq = halfW * halfW;
+        for (let i = 0; i < wb.points.length - 1; i++) {
+          const [ax, az] = wb.points[i];
+          const [bx, bz] = wb.points[i + 1];
+          const vx = bx - ax;
+          const vz = bz - az;
+          const lenSq = vx * vx + vz * vz;
+          const t =
+            lenSq > 0.0001
+              ? Math.max(0, Math.min(1, ((x - ax) * vx + (z - az) * vz) / lenSq))
+              : 0;
+          const px = ax + vx * t;
+          const pz = az + vz * t;
+          const dSq = (x - px) * (x - px) + (z - pz) * (z - pz);
+          if (dSq <= halfWSq) {
+            if (wbIceY > bestIceY) bestIceY = wbIceY;
+            break;
+          }
+        }
+      } else {
+        const rx = Math.max(0.5, wb.radiusX ?? 6);
+        const rz = Math.max(0.5, wb.radiusZ ?? 6);
+        const dx = (x - wb.center[0]) / rx;
+        const dz = (z - wb.center[1]) / rz;
+        if (dx * dx + dz * dz <= 1.04) {
+          if (wbIceY > bestIceY) bestIceY = wbIceY;
+        }
+      }
+    }
+  }
+
+  // 2. Main island river & any water channel below IslandTerrain.waterLevel
+  const bedY = sampleTerrainHeight(level.terrain, x, z);
+  if (bedY < IslandTerrain.waterLevel - 0.015) {
+    const mainIceY = IslandTerrain.waterLevel + 0.035;
+    if (mainIceY > bestIceY) bestIceY = mainIceY;
+  }
+
+  return bestIceY > -9000 ? bestIceY : null;
+}
+
 export interface TerrainWeatherSample {
   moss: number;
   cracks: number;

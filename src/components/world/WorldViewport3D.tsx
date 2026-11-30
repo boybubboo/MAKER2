@@ -128,6 +128,7 @@ import { isSavePlinthEntity } from '../../utils/worldMapFog';
 
 import { FX_DRAG_MIME } from './FxLibraryPanel';
 import { MAKER_ASSET_DRAG_MIME } from './LeftAssetsPanel';
+import { MAKER_HERO_DRAG_MIME } from './castSymbolUtils';
 import { PLATFORMER_MODULE_DRAG_MIME } from '../../data/platformerCatalog';
 
 export interface TerrainBrushStrokeMeta {
@@ -318,6 +319,7 @@ interface WorldViewport3DProps {
   onAddAtPoint: (pos: { x: number; y: number }, elevationY?: number) => void;
   onDropFxTemplate?: (templateId: string, pos: { x: number; y: number }) => void;
   onDropCustomAsset?: (assetId: string, pos: { x: number; y: number }, elevationY?: number) => void;
+  onDropHero?: (pos: { x: number; y: number }) => void;
   onDropPlatformerModule?: (moduleId: PlatformerModuleId, pos: { x: number; y: number }, elevationY?: number) => void;
   onPickBuildingCurvePoint?: (worldXZ: [number, number]) => void;
 }
@@ -370,6 +372,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
   onAddAtPoint,
   onDropFxTemplate,
   onDropCustomAsset,
+  onDropHero,
   onDropPlatformerModule,
   onPickBuildingCurvePoint,
 }) => {
@@ -458,6 +461,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     onAddAtPoint,
     onDropFxTemplate,
     onDropCustomAsset,
+    onDropHero,
     onDropPlatformerModule,
     onPickBuildingCurvePoint,
     buildingCurveGuide,
@@ -505,6 +509,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     onAddAtPoint,
     onDropFxTemplate,
     onDropCustomAsset,
+    onDropHero,
     onDropPlatformerModule,
     onPickBuildingCurvePoint,
     buildingCurveGuide,
@@ -2408,9 +2413,10 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
                   py -= wDt * (isStorm ? 26 : 18);
                   px += isStorm ? wDt * 7.5 : wDt * 1.4;
                 } else {
-                  py -= wDt * (2.6 + curWind * 0.45);
-                  px += wDt * (snowWindPush * 0.84 + Math.sin(t * 1.15 + i) * 0.9);
-                  pz += wDt * (snowWindPush * 0.54 + Math.cos(t * 0.95 + i * 0.7) * 0.6);
+                  const floatFlutter = 0.72 + (i % 5) * 0.13;
+                  py -= wDt * (1.75 + curWind * 0.32) * floatFlutter;
+                  px += wDt * (snowWindPush * 0.68 + Math.sin(t * 1.35 + i * 0.9) * 1.15);
+                  pz += wDt * (snowWindPush * 0.44 + Math.cos(t * 1.12 + i * 0.7) * 0.85);
                 }
                 if (py < -2) {
                   py = 26;
@@ -4288,13 +4294,14 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     const hasFxMime =
       e.dataTransfer.types.includes(FX_DRAG_MIME) || Boolean(propsRef.current.draggingFxTemplate);
     const hasAssetMime = e.dataTransfer.types.includes(MAKER_ASSET_DRAG_MIME);
+    const hasHeroMime = e.dataTransfer.types.includes(MAKER_HERO_DRAG_MIME);
     const hasPlatformerMime = e.dataTransfer.types.includes(PLATFORMER_MODULE_DRAG_MIME);
-    if (!hasFxMime && !hasAssetMime && !hasPlatformerMime) return;
+    if (!hasFxMime && !hasAssetMime && !hasHeroMime && !hasPlatformerMime) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = 'copy';
     const nextDragKind: 'fx' | 'asset' | 'platformer' = hasPlatformerMime
       ? 'platformer'
-      : hasAssetMime
+      : hasAssetMime || hasHeroMime
       ? 'asset'
       : 'fx';
     if (!isDragOver) setIsDragOver(true);
@@ -4304,6 +4311,8 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     if (refs) {
       const accent = hasPlatformerMime
         ? '#20B46A'
+        : hasHeroMime
+        ? '#7C5CFF'
         : hasAssetMime
         ? '#20B46A'
         : propsRef.current.draggingFxTemplate?.accentHex ?? '#7C5CFF';
@@ -4331,14 +4340,25 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
     const platformerModId = e.dataTransfer.getData(PLATFORMER_MODULE_DRAG_MIME) as PlatformerModuleId | '';
     const customAssetId = e.dataTransfer.getData(MAKER_ASSET_DRAG_MIME);
+    const hasHeroDrop = e.dataTransfer.types.includes(MAKER_HERO_DRAG_MIME);
     const templateId =
       e.dataTransfer.getData(FX_DRAG_MIME) ||
       propsRef.current.draggingFxTemplate?.id ||
-      (!customAssetId && !platformerModId ? e.dataTransfer.getData('text/plain') : '');
+      (!customAssetId && !platformerModId && !hasHeroDrop ? e.dataTransfer.getData('text/plain') : '');
     setIsDragOver(false);
     setDragKind(null);
     if (sceneRefs.current) {
       sceneRefs.current.dropPreviewGroup.visible = false;
+    }
+
+    if (hasHeroDrop && propsRef.current.onDropHero) {
+      e.preventDefault();
+      const hit = raycastClientToGround(e.clientX, e.clientY);
+      const boardPos = hit
+        ? levelWorldToBoard(propsRef.current.level, hit.x, hit.z)
+        : { x: 0.5, y: 0.5 };
+      propsRef.current.onDropHero(boardPos);
+      return;
     }
 
     if (platformerModId && propsRef.current.onDropPlatformerModule) {

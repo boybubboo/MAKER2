@@ -249,6 +249,29 @@ export const STANDARD_MOTION_SLOTS: StandardMotionSlotOption[] = [
   { slot: 'hug', label: 'Hug', group: 'character', hint: 'Warm two-armed embrace' },
   { slot: 'punch', label: 'Punch', group: 'character', hint: 'Quick right-hand punch' },
   { slot: 'kick', label: 'Kick', group: 'character', hint: 'Front snap kick' },
+  // Storybook Village Daily Life, Chores, Comforts & Seasonal Activities
+  { slot: 'sweep', label: 'Sweep Porch / Yard', group: 'object', hint: 'Two-handed rhythmic broom sweeping' },
+  { slot: 'rake', label: 'Rake Leaves / Yard', group: 'object', hint: 'Reach forward and pull back with a yard rake' },
+  { slot: 'hoe', label: 'Hoe / Tend Garden', group: 'object', hint: 'Two-handed garden tilling & brow wipe' },
+  { slot: 'waterGarden', label: 'Water Plants', group: 'object', hint: 'Tip watering can in a gentle side-to-side arc' },
+  { slot: 'forage', label: 'Forage & Gather', group: 'object', hint: 'Stoop to pick berries, herbs, or twigs into pouch' },
+  { slot: 'tinker', label: 'Tinker / Tidy Up', group: 'object', hint: 'Adjust and tidy small items at home' },
+  { slot: 'eat', label: 'Eat Snack / Meal', group: 'object', hint: 'Lift food/fruit to mouth and chew happily' },
+  { slot: 'drink', label: 'Sip Warm Drink', group: 'object', hint: 'Hold mug or teacup and take a relaxing sip' },
+  { slot: 'sitObserve', label: 'Sit & Enjoy the View', group: 'object', hint: 'Seated posture slowly admiring the scenery' },
+  { slot: 'bask', label: 'Bask / Sunbathe', group: 'object', hint: 'Lean back warmly with face tilted toward the sun' },
+  { slot: 'stretchYawn', label: 'Stretch & Yawn', group: 'character', hint: 'Arms high overhead with a big morning stretch' },
+  { slot: 'sitNodOff', label: 'Doze Off Sitting', group: 'object', hint: 'Head droops sleepily while seated then catches itself' },
+  { slot: 'wakeUp', label: 'Wake Up & Rub Eyes', group: 'character', hint: 'Rise from sleep, rub eye, and stretch awake' },
+  { slot: 'lookAround', label: 'Stop & Look Around', group: 'character', hint: 'Pause mid-stroll, shield eyes, and scan the woods' },
+  { slot: 'warmUp', label: 'Warm Hands / Shiver', group: 'character', hint: 'Rub hands near face and hug torso for winter warmth' },
+  { slot: 'listenNod', label: 'Listen & Nod', group: 'character', hint: 'Attentive head tilt and conversational nods' },
+  { slot: 'greetBow', label: 'Polite Bow / Tip Hat', group: 'character', hint: 'Charming storybook greeting bow on the trail' },
+  { slot: 'chopWood', label: 'Chop Firewood (Fall/Winter)', group: 'object', hint: 'Two-handed overhead woodcutter axe chop onto log' },
+  { slot: 'gatherWood', label: 'Gather Firewood (Fall/Winter)', group: 'object', hint: 'Scoop split firewood and cradle log bundle in arms' },
+  { slot: 'iceSkate', label: 'Ice Skate Glide (Winter)', group: 'core', hint: 'Graceful alternating skating push-glides on frozen rivers' },
+  { slot: 'throwSnowball', label: 'Throw Snowball (Winter)', group: 'character', hint: 'Scoop snow, pack snowball, and toss playfully' },
+  { slot: 'pickFruit', label: 'Pick Fruit (Spring)', group: 'object', hint: 'Reach high into tree branches to pluck ripe fruit' },
 ];
 
 export type MotionSlotRoleCategory = 'locomotion' | 'combat' | 'windup' | 'reaction' | 'social' | 'object';
@@ -336,6 +359,30 @@ export const MOTION_SLOT_METADATA: MotionSlotMetadata[] = [
   { slot: 'hug', label: 'Friendly Hug', roleCategory: 'social', categories: ['hero', 'npc'], recommendedDurationSec: [0.7, 2.0], defaultDuration: 1.2, loop: false, description: 'Warm embrace.' },
   { slot: 'punch', label: 'Quick Punch', roleCategory: 'combat', categories: ['hero', 'npc'], recommendedDurationSec: [0.3, 0.9], defaultDuration: 0.55, loop: false, description: 'Cross-body punch.' },
   { slot: 'kick', label: 'Snap Kick', roleCategory: 'combat', categories: ['hero', 'npc'], recommendedDurationSec: [0.35, 1.0], defaultDuration: 0.65, loop: false, description: 'Balanced front snap kick.' },
+
+  // Storybook Village Daily Life, Chores, Comforts & Seasonal Activities
+  { slot: 'sweep', label: 'Sweep Porch / Floor', roleCategory: 'object', categories: ['hero', 'npc', 'buddy'], recommendedDurationSec: [1.0, 2.4], defaultDuration: 1.5, loop: true, description: 'Two-handed rhythmic side-to-side broom sweeping.' },
+  { slot: 'rake', label: 'Rake Leaves / Yard', roleCategory: 'object', categories: ['hero', 'npc', 'buddy'], recommendedDurationSec: [1.1, 2.6], defaultDuration: 1.65, loop: true, description: 'Reaching forward and pulling back with a yard rake.' },
+  { slot: 'hoe', label: 'Hoe / Tend Garden', roleCategory: 'object', categories: ['hero', 'npc', 'buddy'], recommendedDurationSec: [1.0, 2.5], defaultDuration: 1.55, loop: true, description: 'Two-handed garden tilling chop at soil and brow wipe.' },
+  { slot: 'waterGarden', label: 'Water Plants', roleCategory: 'object', categories: ['hero', 'npc', 'buddy'], recommendedDurationSec: [1.2, 2.8], defaultDuration: 1.8, loop: true, description: 'Tipping a watering can forward in a gentle side-to-side arc.' },
+  { slot: 'forage', label: 'Forage / Gather Berries', roleCategory: 'object', categories: ['hero', 'npc', 'buddy'], recommendedDurationSec: [1.1, 2.6], defaultDuration: 1.7, loop: true, description: 'Crouching to pick berries, mushrooms, or herbs into a basket.' },
+  { slot: 'tinker', label: 'Tinker / Tidy Home', roleCategory: 'object', categories: ['hero', 'npc', 'buddy'], recommendedDurationSec: [1.0, 2.4], defaultDuration: 1.5, loop: true, description: 'Adjusting small items with both hands and nodding in satisfaction.' },
+  { slot: 'eat', label: 'Eat Snack / Fruit', roleCategory: 'social', categories: ['hero', 'npc', 'buddy'], recommendedDurationSec: [1.1, 2.6], defaultDuration: 1.65, loop: true, description: 'Lifting apple, berry, or snack to mouth and chewing happily.' },
+  { slot: 'drink', label: 'Sip Mug / Drink', roleCategory: 'social', categories: ['hero', 'npc', 'buddy'], recommendedDurationSec: [1.2, 2.8], defaultDuration: 1.8, loop: true, description: 'Holding a wooden mug or teacup, taking a slow sip, and exhaling.' },
+  { slot: 'sitObserve', label: 'Sit & Enjoy the View', roleCategory: 'object', categories: ['hero', 'npc', 'buddy'], recommendedDurationSec: [1.6, 3.8], defaultDuration: 2.4, loop: true, description: 'Relaxed seated posture slowly turning head to admire the scenery.' },
+  { slot: 'bask', label: 'Bask / Sunbathe', roleCategory: 'object', categories: ['hero', 'npc', 'buddy'], recommendedDurationSec: [1.6, 3.8], defaultDuration: 2.4, loop: true, description: 'Leaning back warmly on a rock with face tilted toward the sun.' },
+  { slot: 'stretchYawn', label: 'Morning Stretch & Yawn', roleCategory: 'social', categories: ['hero', 'npc', 'buddy'], recommendedDurationSec: [1.3, 3.0], defaultDuration: 2.0, loop: false, description: 'Reaching both arms high overhead, arching back, and yawning.' },
+  { slot: 'sitNodOff', label: 'Doze Off Sitting', roleCategory: 'object', categories: ['hero', 'npc', 'buddy'], recommendedDurationSec: [1.8, 4.0], defaultDuration: 2.6, loop: true, description: 'Seated head slowly droops forward, catches itself, and looks around.' },
+  { slot: 'wakeUp', label: 'Wake Up & Rub Eyes', roleCategory: 'social', categories: ['hero', 'npc', 'buddy'], recommendedDurationSec: [1.2, 2.8], defaultDuration: 1.85, loop: false, description: 'Rising from rest, rubbing eye with one hand, and stretching.' },
+  { slot: 'lookAround', label: 'Stop & Look Around', roleCategory: 'social', categories: ['hero', 'npc', 'buddy'], recommendedDurationSec: [1.4, 3.2], defaultDuration: 2.1, loop: true, description: 'Pausing mid-walk, shifting weight, shielding eyes, and scanning left/right.' },
+  { slot: 'warmUp', label: 'Warm Hands / Shiver', roleCategory: 'social', categories: ['hero', 'npc', 'buddy'], recommendedDurationSec: [1.1, 2.6], defaultDuration: 1.6, loop: true, description: 'Rubbing hands near face and hugging torso for warmth in winter.' },
+  { slot: 'listenNod', label: 'Listen & Nod', roleCategory: 'social', categories: ['hero', 'npc', 'buddy'], recommendedDurationSec: [1.1, 2.6], defaultDuration: 1.6, loop: true, description: 'Attentive head tilt with hands on hips, nodding while a neighbor speaks.' },
+  { slot: 'greetBow', label: 'Polite Bow / Tip Hat', roleCategory: 'social', categories: ['hero', 'npc', 'buddy'], recommendedDurationSec: [0.9, 2.2], defaultDuration: 1.35, loop: false, description: 'Charming storybook dip of the head and shoulders when meeting on a trail.' },
+  { slot: 'chopWood', label: 'Chop Firewood (Fall/Winter)', roleCategory: 'object', categories: ['hero', 'npc', 'buddy'], recommendedDurationSec: [0.9, 2.2], defaultDuration: 1.35, loop: true, description: 'Two-handed overhead axe raise and crisp downward firewood splitting chop.' },
+  { slot: 'gatherWood', label: 'Gather Firewood (Fall/Winter)', roleCategory: 'object', categories: ['hero', 'npc', 'buddy'], recommendedDurationSec: [1.2, 2.8], defaultDuration: 1.85, loop: true, description: 'Stooping to scoop split firewood and cradling a log bundle in both arms.' },
+  { slot: 'iceSkate', label: 'Ice Skate Glide (Winter)', roleCategory: 'locomotion', categories: ['hero', 'npc', 'buddy'], recommendedDurationSec: [0.9, 2.2], defaultDuration: 1.35, loop: true, description: 'Graceful alternating skating push-glides across frozen river and stream ice.' },
+  { slot: 'throwSnowball', label: 'Pack & Throw Snowball (Winter)', roleCategory: 'social', categories: ['hero', 'npc', 'buddy'], recommendedDurationSec: [1.0, 2.4], defaultDuration: 1.5, loop: false, description: 'Scooping snow, packing a snowball between both hands, and tossing it playfully.' },
+  { slot: 'pickFruit', label: 'Pick Fruit from Tree (Spring)', roleCategory: 'object', categories: ['hero', 'npc', 'buddy'], recommendedDurationSec: [1.2, 2.8], defaultDuration: 1.8, loop: true, description: 'Reaching high into branches, plucking ripe fruit, inspecting it, and stowing it.' },
 ];
 
 export const MOTION_SLOT_META_BY_SLOT: Record<CustomClipSlot, MotionSlotMetadata> =
@@ -1707,8 +1754,8 @@ export function buildStandardMotionPresetTemplate(
       duration = 2.0;
       loop = true;
       keyframes = [
-        mkFrame(0, { spine: [2, 0, 0], chest: [2, 0, 0], head: [2, 6, 2], leftUpperArm: [2, 0, -6], rightUpperArm: [-2, 0, 6], leftLowerArm: [-8, 0, 0], rightLowerArm: [-8, 0, 0] }, 0),
-        mkFrame(0.5, { spine: [4, 0, 0], chest: [4, 0, 0], head: [-2, -6, -2], leftUpperArm: [-2, 0, -8], rightUpperArm: [2, 0, 8], leftLowerArm: [-10, 0, 0], rightLowerArm: [-10, 0, 0] }, 0),
+        mkFrame(0, { spine: [2, 0, 0], chest: [2, 0, 0], head: [2, 6, 2], leftUpperArm: [2, 0, 0], rightUpperArm: [-2, 0, 0], leftLowerArm: [-8, 0, 0], rightLowerArm: [-8, 0, 0] }, 0),
+        mkFrame(0.5, { spine: [4, 0, 0], chest: [4, 0, 0], head: [-2, -6, -2], leftUpperArm: [-2, 0, 0], rightUpperArm: [2, 0, 0], leftLowerArm: [-10, 0, 0], rightLowerArm: [-10, 0, 0] }, 0),
       ];
       break;
 
@@ -2097,6 +2144,223 @@ export function buildStandardMotionPresetTemplate(
         mkFrame(1.0, { spine: [-16, 0, 0], head: [-18, 0, 0], leftUpperArm: [-80, 0, -28], rightUpperArm: [-80, 0, 28] }, 0.06),
       ];
       events = [{ id: uid(), time: 0.76, kind: 'windupLock', label: 'Strike Ready' }];
+      break;
+
+    case 'sweep':
+      duration = 1.5;
+      loop = true;
+      keyframes = [
+        mkFrame(0, { spine: [14, -18, -4], chest: [8, -14, 0], head: [14, -10, 0], leftUpperArm: [-54, 22, -10], leftLowerArm: [-52, 0, 0], rightUpperArm: [-64, -12, 16], rightLowerArm: [-62, 0, 0], leftUpperLeg: [-14, 0, 0], rightUpperLeg: [10, 0, 0] }, -0.02),
+        mkFrame(0.5, { spine: [14, 20, 4], chest: [8, 16, 0], head: [14, 12, 0], leftUpperArm: [-62, -16, -16], leftLowerArm: [-58, 0, 0], rightUpperArm: [-52, 26, 10], rightLowerArm: [-48, 0, 0], leftUpperLeg: [10, 0, 0], rightUpperLeg: [-14, 0, 0] }, -0.02),
+      ];
+      break;
+
+    case 'rake':
+      duration = 1.65;
+      loop = true;
+      keyframes = [
+        mkFrame(0, { spine: [22, -8, 0], chest: [10, -6, 0], head: [16, -4, 0], leftUpperArm: [-84, 14, -10], leftLowerArm: [-24, 0, 0], rightUpperArm: [-76, -14, 12], rightLowerArm: [-32, 0, 0], leftUpperLeg: [-28, 0, 0], leftLowerLeg: [34, 0, 0], rightUpperLeg: [18, 0, 0] }, -0.04),
+        mkFrame(0.52, { spine: [6, 10, 0], chest: [4, 8, 0], head: [12, 6, 0], leftUpperArm: [-38, 14, -12], leftLowerArm: [-74, 0, 0], rightUpperArm: [-32, -12, 14], rightLowerArm: [-78, 0, 0], leftUpperLeg: [-10, 0, 0], leftLowerLeg: [14, 0, 0], rightUpperLeg: [-18, 0, 0], rightLowerLeg: [24, 0, 0] }, 0.01),
+      ];
+      break;
+
+    case 'hoe':
+      duration = 1.55;
+      loop = true;
+      keyframes = [
+        mkFrame(0, { spine: [-6, -10, 0], chest: [-4, -8, 0], head: [8, 0, 0], leftUpperArm: [-96, 16, -12], leftLowerArm: [-46, 0, 0], rightUpperArm: [-92, -16, 12], rightLowerArm: [-48, 0, 0], leftUpperLeg: [-16, 0, 0], rightUpperLeg: [12, 0, 0] }, 0.02),
+        mkFrame(0.42, { spine: [28, 8, 0], chest: [14, 6, 0], head: [20, 0, 0], leftUpperArm: [-52, 14, -10], leftLowerArm: [-34, 0, 0], rightUpperArm: [-48, -14, 10], rightLowerArm: [-34, 0, 0], leftUpperLeg: [-28, 0, 0], leftLowerLeg: [36, 0, 0], rightUpperLeg: [16, 0, 0] }, -0.05, 'easeOut'),
+        mkFrame(0.75, { spine: [14, 4, 0], head: [14, 4, 0], leftUpperArm: [-58, 14, -10], leftLowerArm: [-54, 0, 0], rightUpperArm: [-54, -14, 10], rightLowerArm: [-54, 0, 0] }, -0.02),
+      ];
+      break;
+
+    case 'waterGarden':
+      duration = 1.8;
+      loop = true;
+      keyframes = [
+        mkFrame(0, { spine: [12, -14, 0], chest: [6, -10, 0], head: [14, -12, 4], rightUpperArm: [-68, -10, 14], rightLowerArm: [-46, 0, 0], leftUpperArm: [-54, 18, -12], leftLowerArm: [-52, 0, 0] }, 0),
+        mkFrame(0.5, { spine: [14, 14, 0], chest: [8, 10, 0], head: [16, 12, -4], rightUpperArm: [-72, 16, 12], rightLowerArm: [-42, 0, 0], leftUpperArm: [-58, -8, -14], leftLowerArm: [-48, 0, 0] }, -0.015),
+      ];
+      break;
+
+    case 'forage':
+      duration = 1.7;
+      loop = true;
+      keyframes = [
+        mkFrame(0, { spine: [28, -8, 0], head: [18, -10, 0], leftUpperLeg: [-48, 0, 0], rightUpperLeg: [-44, 0, 0], leftLowerLeg: [72, 0, 0], rightLowerLeg: [68, 0, 0], rightUpperArm: [-68, -8, 12], rightLowerArm: [-32, 0, 0], leftUpperArm: [-38, 14, -14], leftLowerArm: [-68, 0, 0] }, -0.18),
+        mkFrame(0.5, { spine: [10, 6, 0], head: [8, 8, 4], leftUpperLeg: [-20, 0, 0], rightUpperLeg: [-18, 0, 0], leftLowerLeg: [28, 0, 0], rightLowerLeg: [24, 0, 0], rightUpperArm: [-42, 22, 10], rightLowerArm: [-86, 0, 0], leftUpperArm: [-44, 18, -12], leftLowerArm: [-76, 0, 0] }, -0.05),
+      ];
+      break;
+
+    case 'tinker':
+      duration = 1.5;
+      loop = true;
+      keyframes = [
+        mkFrame(0, { spine: [8, -6, 0], head: [12, -8, -4], leftUpperArm: [-56, 22, -12], leftLowerArm: [-68, 0, 0], rightUpperArm: [-62, -18, 12], rightLowerArm: [-74, 0, 0] }, 0),
+        mkFrame(0.5, { spine: [10, 6, 0], head: [16, 8, 6], leftUpperArm: [-64, 16, -12], leftLowerArm: [-76, 0, 0], rightUpperArm: [-54, -24, 12], rightLowerArm: [-64, 0, 0] }, 0.01),
+      ];
+      break;
+
+    case 'eat':
+      duration = 1.65;
+      loop = true;
+      keyframes = [
+        mkFrame(0, { spine: [4, 0, 0], head: [8, 4, 0], rightUpperArm: [-56, 18, 12], rightLowerArm: [-74, 0, 0], leftUpperArm: [-24, 10, -14], leftLowerArm: [-44, 0, 0] }, 0),
+        mkFrame(0.38, { spine: [2, 0, 0], head: [12, 0, 4], rightUpperArm: [-88, 28, 8], rightLowerArm: [-112, 0, 0], leftUpperArm: [-28, 12, -14], leftLowerArm: [-48, 0, 0] }, 0.01),
+        mkFrame(0.68, { spine: [4, 0, 0], head: [4, -4, -4], rightUpperArm: [-76, 24, 10], rightLowerArm: [-96, 0, 0], leftUpperArm: [-26, 10, -14], leftLowerArm: [-46, 0, 0] }, 0),
+      ];
+      break;
+
+    case 'drink':
+      duration = 6.2;
+      loop = true;
+      keyframes = [
+        mkFrame(0, { spine: [2, 0, 0], head: [0, 0, 0], rightUpperArm: [0, 0, 0], rightLowerArm: [-10, 0, 0], leftUpperArm: [0, 0, 0], leftLowerArm: [-10, 0, 0] }, 0),
+        mkFrame(0.11, { spine: [4, -6, 0], head: [2, -8, 0], rightUpperArm: [-144, -12, -24], rightLowerArm: [-110, 0, 0], leftUpperArm: [0, 0, 0], leftLowerArm: [-10, 0, 0] }, 0),
+        mkFrame(0.24, { spine: [2, 0, 0], head: [0, 12, 0], rightUpperArm: [-18, 12, 0], rightLowerArm: [-78, 18, 4], leftUpperArm: [0, 0, 0], leftLowerArm: [-10, 0, 0] }, 0),
+        mkFrame(0.46, { spine: [-4, 0, 0], chest: [-3, 0, 0], head: [-10, 0, 0], rightUpperArm: [-46, 16, 4], rightLowerArm: [-92, 16, 4], leftUpperArm: [0, 0, 0], leftLowerArm: [-10, 0, 0] }, 0.008),
+        mkFrame(0.68, { spine: [2, 0, 0], head: [0, -16, 0], rightUpperArm: [-18, 12, 0], rightLowerArm: [-78, 18, 4], leftUpperArm: [0, 0, 0], leftLowerArm: [-10, 0, 0] }, 0),
+        mkFrame(0.84, { spine: [4, -6, 0], head: [2, -8, 0], rightUpperArm: [-144, -12, -24], rightLowerArm: [-110, 0, 0], leftUpperArm: [0, 0, 0], leftLowerArm: [-10, 0, 0] }, 0),
+      ];
+      break;
+
+    case 'sitObserve':
+      duration = 2.4;
+      loop = true;
+      keyframes = [
+        mkFrame(0, { spine: [4, -6, 0], chest: [4, -4, 0], head: [-4, -22, -4], leftUpperLeg: [-78, 0, -5], rightUpperLeg: [-78, 0, 5], leftLowerLeg: [82, 0, 0], rightLowerLeg: [82, 0, 0], leftUpperArm: [-24, 8, -12], rightUpperArm: [-24, -8, 12], leftLowerArm: [-42, 0, 0], rightLowerArm: [-42, 0, 0] }, -0.34),
+        mkFrame(0.5, { spine: [4, 6, 0], chest: [4, 4, 0], head: [-6, 22, 4], leftUpperLeg: [-78, 0, -5], rightUpperLeg: [-78, 0, 5], leftLowerLeg: [82, 0, 0], rightLowerLeg: [82, 0, 0], leftUpperArm: [-26, 8, -12], rightUpperArm: [-26, -8, 12], leftLowerArm: [-44, 0, 0], rightLowerArm: [-44, 0, 0] }, -0.34),
+      ];
+      break;
+
+    case 'bask':
+      duration = 2.4;
+      loop = true;
+      keyframes = [
+        mkFrame(0, { spine: [-12, 0, 0], chest: [-8, 0, 0], head: [-24, -8, 0], leftUpperLeg: [-72, 0, -8], rightUpperLeg: [-72, 0, 8], leftLowerLeg: [68, 0, 0], rightLowerLeg: [68, 0, 0], leftUpperArm: [14, 0, -22], rightUpperArm: [14, 0, 22], leftLowerArm: [-22, 0, 0], rightLowerArm: [-22, 0, 0] }, -0.33),
+        mkFrame(0.5, { spine: [-14, 0, 0], chest: [-10, 0, 0], head: [-28, 8, 0], leftUpperLeg: [-72, 0, -8], rightUpperLeg: [-72, 0, 8], leftLowerLeg: [68, 0, 0], rightLowerLeg: [68, 0, 0], leftUpperArm: [16, 0, -24], rightUpperArm: [16, 0, 24], leftLowerArm: [-20, 0, 0], rightLowerArm: [-20, 0, 0] }, -0.33),
+      ];
+      break;
+
+    case 'stretchYawn':
+      duration = 2.0;
+      loop = false;
+      keyframes = [
+        mkFrame(0, { spine: [4, 0, 0], head: [4, 0, 0] }, 0),
+        mkFrame(0.45, { spine: [-16, 0, 0], chest: [-12, 0, 0], head: [-24, 0, 6], leftUpperArm: [-148, 0, -26], rightUpperArm: [-148, 0, 26], leftLowerArm: [-18, 0, 0], rightLowerArm: [-18, 0, 0] }, 0.03),
+        mkFrame(0.72, { spine: [-12, 6, 0], chest: [-8, 4, 0], head: [-20, -6, -6], leftUpperArm: [-136, 0, -32], rightUpperArm: [-136, 0, 32], leftLowerArm: [-28, 0, 0], rightLowerArm: [-28, 0, 0] }, 0.02),
+        mkFrame(1.0, { spine: [0, 0, 0], head: [0, 0, 0] }, 0),
+      ];
+      break;
+
+    case 'sitNodOff':
+      duration = 2.6;
+      loop = true;
+      keyframes = [
+        mkFrame(0, { spine: [10, 0, 0], head: [14, 0, 4], leftUpperLeg: [-78, 0, -4], rightUpperLeg: [-78, 0, 4], leftLowerLeg: [82, 0, 0], rightLowerLeg: [82, 0, 0], leftUpperArm: [-24, 0, -10], rightUpperArm: [-24, 0, 10], leftLowerArm: [-46, 0, 0], rightLowerArm: [-46, 0, 0] }, -0.34),
+        mkFrame(0.58, { spine: [22, 0, 0], head: [38, 0, 8], leftUpperLeg: [-78, 0, -4], rightUpperLeg: [-78, 0, 4], leftLowerLeg: [82, 0, 0], rightLowerLeg: [82, 0, 0], leftUpperArm: [-20, 0, -8], rightUpperArm: [-20, 0, 8], leftLowerArm: [-42, 0, 0], rightLowerArm: [-42, 0, 0] }, -0.35),
+        mkFrame(0.72, { spine: [2, 0, 0], head: [-8, 14, -4], leftUpperLeg: [-78, 0, -4], rightUpperLeg: [-78, 0, 4], leftLowerLeg: [82, 0, 0], rightLowerLeg: [82, 0, 0], leftUpperArm: [-32, 0, -14], rightUpperArm: [-32, 0, 14], leftLowerArm: [-54, 0, 0], rightLowerArm: [-54, 0, 0] }, -0.33, 'easeOut'),
+      ];
+      break;
+
+    case 'wakeUp':
+      duration = 1.85;
+      loop = false;
+      keyframes = [
+        mkFrame(0, { spine: [18, 0, 0], head: [20, -8, 0], rightUpperArm: [-82, 24, 10], rightLowerArm: [-106, 0, 0], leftUpperArm: [-22, 0, -14] }, -0.08),
+        mkFrame(0.45, { spine: [6, 6, 0], head: [8, 10, 8], rightUpperArm: [-92, 28, 8], rightLowerArm: [-112, 0, 0], leftUpperArm: [-36, 0, -18] }, -0.02),
+        mkFrame(0.78, { spine: [-12, 0, 0], head: [-16, 0, 0], leftUpperArm: [-132, 0, -24], rightUpperArm: [-132, 0, 24] }, 0.02),
+        mkFrame(1.0, { spine: [0, 0, 0], head: [0, 0, 0] }, 0),
+      ];
+      break;
+
+    case 'lookAround':
+      duration = 2.4;
+      loop = true;
+      keyframes = [
+        mkFrame(0, { spine: [-2, -12, 0], chest: [-2, -8, 0], head: [-4, -26, -4], rightUpperArm: [0, 0, 0], rightLowerArm: [-10, 0, 0], leftUpperArm: [0, 0, 0], leftLowerArm: [-10, 0, 0] }, 0),
+        mkFrame(0.5, { spine: [-2, 12, 0], chest: [-2, 8, 0], head: [-4, 26, 4], rightUpperArm: [0, 0, 0], rightLowerArm: [-10, 0, 0], leftUpperArm: [0, 0, 0], leftLowerArm: [-10, 0, 0] }, 0.006),
+      ];
+      break;
+
+    case 'warmUp':
+      duration = 1.6;
+      loop = true;
+      keyframes = [
+        mkFrame(0, { spine: [14, -4, 0], chest: [8, 0, 0], head: [14, -6, 0], leftUpperArm: [-72, 34, -8], leftLowerArm: [-98, 0, 0], rightUpperArm: [-68, -34, 8], rightLowerArm: [-94, 0, 0], leftUpperLeg: [-10, 0, 0], rightUpperLeg: [-10, 0, 0] }, -0.02),
+        mkFrame(0.5, { spine: [16, 4, 0], chest: [10, 0, 0], head: [16, 6, 0], leftUpperArm: [-66, 36, -8], leftLowerArm: [-92, 0, 0], rightUpperArm: [-74, -36, 8], rightLowerArm: [-100, 0, 0], leftUpperLeg: [-12, 0, 0], rightUpperLeg: [-12, 0, 0] }, -0.03),
+      ];
+      break;
+
+    case 'listenNod':
+      duration = 1.6;
+      loop = true;
+      keyframes = [
+        mkFrame(0, { spine: [2, 6, 0], head: [-4, 8, 8], leftUpperArm: [-4, 0, 0], leftLowerArm: [-14, 0, 0], rightUpperArm: [-4, 0, 0], rightLowerArm: [-14, 0, 0] }, 0),
+        mkFrame(0.35, { spine: [6, 6, 0], head: [14, 8, 6], leftUpperArm: [-6, 0, 0], leftLowerArm: [-16, 0, 0], rightUpperArm: [-6, 0, 0], rightLowerArm: [-16, 0, 0] }, -0.008),
+        mkFrame(0.7, { spine: [2, -4, 0], head: [-2, -6, -6], leftUpperArm: [-4, 0, 0], leftLowerArm: [-14, 0, 0], rightUpperArm: [-4, 0, 0], rightLowerArm: [-14, 0, 0] }, 0.008),
+      ];
+      break;
+
+    case 'greetBow':
+      duration = 1.35;
+      loop = false;
+      keyframes = [
+        mkFrame(0, { spine: [0, 0, 0], head: [0, 0, 0] }, 0),
+        mkFrame(0.45, { spine: [28, 0, 0], chest: [14, 0, 0], head: [18, 0, 0], rightUpperArm: [-54, 28, 12], rightLowerArm: [-84, 0, 0], leftUpperArm: [16, 0, -18], leftLowerArm: [-24, 0, 0] }, -0.04),
+        mkFrame(1.0, { spine: [0, 0, 0], head: [0, 0, 0] }, 0),
+      ];
+      break;
+
+    case 'chopWood':
+      duration = 1.35;
+      loop = true;
+      keyframes = [
+        mkFrame(0, { spine: [-16, -12, 0], chest: [-10, -8, 0], head: [-10, -6, 0], leftUpperArm: [-138, 18, -10], leftLowerArm: [-44, 0, 0], rightUpperArm: [-142, -18, 10], rightLowerArm: [-46, 0, 0], leftUpperLeg: [-18, 0, 0], rightUpperLeg: [14, 0, 0] }, 0.03),
+        mkFrame(0.42, { spine: [32, 8, 0], chest: [16, 6, 0], head: [20, 4, 0], leftUpperArm: [-48, 16, -8], leftLowerArm: [-22, 0, 0], rightUpperArm: [-46, -16, 8], rightLowerArm: [-22, 0, 0], leftUpperLeg: [-32, 0, 0], leftLowerLeg: [40, 0, 0], rightUpperLeg: [20, 0, 0] }, -0.07, 'easeOut'),
+        mkFrame(0.75, { spine: [12, 2, 0], head: [12, 0, 0], leftUpperArm: [-68, 16, -10], leftLowerArm: [-46, 0, 0], rightUpperArm: [-66, -16, 10], rightLowerArm: [-46, 0, 0] }, -0.02),
+      ];
+      events = [{ id: uid(), time: 0.42, kind: 'impact', label: 'Wood Split' }];
+      break;
+
+    case 'gatherWood':
+      duration = 1.85;
+      loop = true;
+      keyframes = [
+        mkFrame(0, { spine: [32, -6, 0], head: [22, -6, 0], leftUpperLeg: [-48, 0, 0], rightUpperLeg: [-48, 0, 0], leftLowerLeg: [72, 0, 0], rightLowerLeg: [72, 0, 0], leftUpperArm: [-68, 14, -12], leftLowerArm: [-36, 0, 0], rightUpperArm: [-68, -14, 12], rightLowerArm: [-36, 0, 0] }, -0.18),
+        mkFrame(0.55, { spine: [4, 4, 0], head: [6, 4, 0], leftUpperLeg: [-14, 0, 0], rightUpperLeg: [-14, 0, 0], leftLowerLeg: [18, 0, 0], rightLowerLeg: [18, 0, 0], leftUpperArm: [-58, 26, -10], leftLowerArm: [-88, 0, 0], rightUpperArm: [-58, -26, 10], rightLowerArm: [-88, 0, 0] }, 0.01),
+      ];
+      break;
+
+    case 'iceSkate':
+      duration = 1.35;
+      loop = true;
+      keyframes = [
+        mkFrame(0, { spine: [18, -12, -8], chest: [10, -8, -4], head: [-8, 10, -4], leftUpperLeg: [-42, 0, -8], leftLowerLeg: [48, 0, 0], rightUpperLeg: [38, 0, 14], rightLowerLeg: [18, 0, 0], leftUpperArm: [28, 0, -24], leftLowerArm: [-32, 0, 0], rightUpperArm: [-48, 16, 18], rightLowerArm: [-48, 0, 0] }, -0.04),
+        mkFrame(0.5, { spine: [18, 12, 8], chest: [10, 8, 4], head: [-8, -10, 4], leftUpperLeg: [38, 0, -14], leftLowerLeg: [18, 0, 0], rightUpperLeg: [-42, 0, 8], rightLowerLeg: [48, 0, 0], leftUpperArm: [-48, -16, -18], leftLowerArm: [-48, 0, 0], rightUpperArm: [28, 0, 24], rightLowerArm: [-32, 0, 0] }, -0.04),
+      ];
+      break;
+
+    case 'throwSnowball':
+      duration = 1.5;
+      loop = false;
+      keyframes = [
+        mkFrame(0, { spine: [26, 0, 0], head: [20, 0, 0], leftUpperLeg: [-44, 0, 0], rightUpperLeg: [-44, 0, 0], leftLowerLeg: [66, 0, 0], rightLowerLeg: [66, 0, 0], leftUpperArm: [-64, 24, -10], leftLowerArm: [-68, 0, 0], rightUpperArm: [-64, -24, 10], rightLowerArm: [-68, 0, 0] }, -0.16),
+        mkFrame(0.36, { spine: [6, -16, 0], head: [4, -10, 0], leftUpperArm: [-58, 28, -10], leftLowerArm: [-84, 0, 0], rightUpperArm: [-112, -24, 26], rightLowerArm: [-92, 0, 0], leftUpperLeg: [-18, 0, 0], rightUpperLeg: [16, 0, 0] }, 0),
+        mkFrame(0.68, { spine: [18, 26, 0], chest: [10, 16, 0], head: [-4, 12, 0], rightUpperArm: [-88, 18, 10], rightLowerArm: [-14, 0, 0], leftUpperArm: [20, 0, -18], leftUpperLeg: [-28, 0, 0], rightUpperLeg: [24, 0, 0] }, 0.02, 'easeOut'),
+        mkFrame(1.0, { spine: [0, 0, 0], head: [0, 0, 0] }, 0),
+      ];
+      events = [{ id: uid(), time: 0.68, kind: 'impact', label: 'Snowball Toss' }];
+      break;
+
+    case 'pickFruit':
+      duration = 1.8;
+      loop = true;
+      keyframes = [
+        mkFrame(0, { spine: [-10, -8, 0], chest: [-8, -6, 0], head: [-24, -6, 0], rightUpperArm: [-146, -10, 16], rightLowerArm: [-22, 0, 0], leftUpperArm: [-46, 18, -14], leftLowerArm: [-72, 0, 0] }, 0.03),
+        mkFrame(0.45, { spine: [-14, -10, 0], chest: [-10, -8, 0], head: [-28, -8, 4], rightUpperArm: [-156, -12, 14], rightLowerArm: [-36, 0, 0], leftUpperArm: [-48, 20, -14], leftLowerArm: [-76, 0, 0] }, 0.045),
+        mkFrame(0.78, { spine: [6, 4, 0], head: [12, 6, 0], rightUpperArm: [-58, 22, 10], rightLowerArm: [-84, 0, 0], leftUpperArm: [-52, 22, -12], leftLowerArm: [-78, 0, 0] }, 0),
+      ];
       break;
 
     default:

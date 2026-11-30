@@ -28,25 +28,25 @@ export function computeCharacterMakerArmSpreadAngles(
     ) * Math.max(1, doc.belly.squashX ?? 1.12);
   const armR = Math.max(doc.upperArm.midRadius, doc.lowerArm.midRadius);
   const armDrop = Math.max(0.24, doc.upperArm.length + doc.lowerArm.length * 0.55);
-  const overhang = Math.max(0, bellyHalfW + armR * 0.55 - doc.shoulderWidth);
+  const overhang = Math.max(0, bellyHalfW + armR * 0.65 - doc.shoulderWidth);
   const torsoClearanceDeg =
     overhang > 0.005
-      ? THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(Math.atan2(overhang, armDrop)), 0, 26)
+      ? THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(Math.atan2(overhang, armDrop)), 0, 22)
       : 0;
 
-  const userSpreadDelta = 34 - clampedSpread;
+  // Arms always default to hanging naturally beside the hips (5-18 deg clearance, never touching torso and never splayed wide)
   const desiredAnimAngleFromDown = THREE.MathUtils.clamp(
-    8 + torsoClearanceDeg + userSpreadDelta,
-    2,
-    115
+    7 + Math.min(torsoClearanceDeg * 0.55, 11),
+    5,
+    18
   );
 
   const armRelaxAngle = baseDefaults.armRelaxAngle;
   const currentRelaxedAngle = bindAngleFromDown - armRelaxAngle;
   const spreadOffsetDeg = THREE.MathUtils.clamp(
     Math.round(desiredAnimAngleFromDown - currentRelaxedAngle),
-    -18,
-    85
+    -26,
+    72
   );
 
   return {
@@ -68,7 +68,7 @@ export function computeCharacterMakerRigSettings(
       ...baseDefaults,
       boneMap: { ...baseDefaults.boneMap },
       armRelaxAngle: armAngles.armRelaxAngle,
-      armRelaxAutoVersion: 3,
+      armRelaxAutoVersion: 4,
       idleArmSpreadAngle: armAngles.idleArmSpreadAngle,
       armSpreadAngle: armAngles.armSpreadAngle,
     };
@@ -82,8 +82,10 @@ export function computeCharacterMakerRigSettings(
     (existingRig.armRelaxAutoVersion ?? 0) < 3 &&
     Math.abs(existingRig.idleArmSpreadAngle ?? 0) < 0.5 &&
     Math.abs(existingRig.armSpreadAngle ?? 0) < 0.5;
+  const isLegacyWideSpreadV3 = (existingRig.armRelaxAutoVersion ?? 0) < 4;
 
-  const applyDocArms = syncArmFromDoc || isLegacyZeroSpread || upgradeLegacyArmRelax;
+  const applyDocArms =
+    syncArmFromDoc || isLegacyZeroSpread || upgradeLegacyArmRelax || isLegacyWideSpreadV3;
 
   return {
     ...baseDefaults,
@@ -93,8 +95,8 @@ export function computeCharacterMakerRigSettings(
       ? armAngles.armRelaxAngle
       : (existingRig.armRelaxAngle ?? baseDefaults.armRelaxAngle),
     armRelaxAutoVersion: applyDocArms
-      ? 3
-      : (existingRig.armRelaxAutoVersion ?? baseDefaults.armRelaxAutoVersion ?? 2),
+      ? 4
+      : (existingRig.armRelaxAutoVersion ?? baseDefaults.armRelaxAutoVersion ?? 4),
     idleArmSpreadAngle: applyDocArms
       ? armAngles.idleArmSpreadAngle
       : (existingRig.idleArmSpreadAngle ?? 0),

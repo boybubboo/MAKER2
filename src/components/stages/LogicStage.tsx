@@ -524,7 +524,12 @@ const RuleCardEditor: React.FC<{
                         ? 'baddie-action-library-list'
                         : act.key === 'flyPattern'
                           ? 'baddie-flight-pattern-list'
-                          : act.key === 'playAnimation'
+                          : act.key === 'playAnimation' ||
+                              act.key === 'doYardChore' ||
+                              act.key === 'doSeasonalActivity' ||
+                              act.key === 'eatOrDrink' ||
+                              act.key === 'restAtHome' ||
+                              act.key === 'chatWithNeighbor'
                             ? 'logic-motion-presets-list'
                             : undefined
                     }

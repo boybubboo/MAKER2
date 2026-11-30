@@ -25,6 +25,11 @@ import {
   getBoneWorldPosition,
   type RigTestOverride,
 } from '../../three/proceduralRigAnimator';
+import { createWarmDrinkCupMesh } from '../../three/procedural/warmDrinkCup';
+import {
+  clampBoneAnglesToBiomechanics,
+  getJointColorInfo,
+} from '../../three/jointBiomechanics';
 import type {
   BonePoseAngles,
   CustomAssetMeta,
@@ -32,6 +37,7 @@ import type {
   CustomRigSettings,
   GameLevel,
   GameProject,
+  LogicChainStep,
   MotionActorTarget,
   MotionRigArchetype,
   VisualStyleId,
@@ -68,6 +74,7 @@ const _markerPos = new THREE.Vector3();
 const _gizmoPos = new THREE.Vector3();
 const _gizmoQuat = new THREE.Quaternion();
 const _jointCenterTmp = new THREE.Vector3();
+const _cupBoneScaleTmp = new THREE.Vector3();
 const _raycaster = new THREE.Raycaster();
 const _ndc = new THREE.Vector2();
 
@@ -255,6 +262,7 @@ interface StageRefs {
   arrowMesh: THREE.Mesh;
   instance: CustomModelInstance | null;
   studioRuntime: StudioActorRuntime | null;
+  drinkCupGroup: THREE.Group | null;
   camGoalPos: THREE.Vector3 | null;
   camGoalTarget: THREE.Vector3 | null;
 }
@@ -287,6 +295,8 @@ export interface RigPreviewStageProps {
   gizmoSize?: number;
   gizmoAxisFilter?: GizmoAxisFilter;
   lockCameraOrbit?: boolean;
+  unlockedJoints?: Record<string, boolean>;
+  actorArchetype?: MotionRigArchetype;
   containerClassName?: string;
   onSelectPoseBone: (boneName: string) => void;
   onGizmoRotateBone: (boneName: string, angles: BonePoseAngles) => void;
@@ -295,6 +305,9 @@ export interface RigPreviewStageProps {
     ((slot: CustomClipSlot) => { bones: Record<string, BonePoseAngles>; hipsOffsetY: number } | null) | null
   >;
   capturePoseThumbnailRef?: React.MutableRefObject<(() => string | null) | null>;
+  measureChainSeamRef?: React.MutableRefObject<
+    ((stepA: LogicChainStep, stepB: LogicChainStep) => number) | null
+  >;
   onRuntimeReady?: (info: {
     boneNames: string[];
     rigSettings: CustomRigSettings;
@@ -335,12 +348,15 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
   gizmoSize = 1.25,
   gizmoAxisFilter = 'all',
   lockCameraOrbit = false,
+  unlockedJoints,
+  actorArchetype = 'humanoid',
   containerClassName = 'w-full h-64 sm:h-72 rounded-2xl border border-slate-200 dark:border-white/[0.1]',
   onSelectPoseBone,
   onGizmoRotateBone,
   onPlayheadTick,
   captureLivePoseRef,
   capturePoseThumbnailRef,
+  measureChainSeamRef,
   onRuntimeReady,
   onDriverChange,
   onTestStatusChange,
@@ -368,6 +384,8 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     gizmoSize,
     gizmoAxisFilter,
     lockCameraOrbit,
+    unlockedJoints,
+    actorArchetype,
     contextProps,
     onSelectPoseBone,
     onGizmoRotateBone,
@@ -398,6 +416,8 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     gizmoSize,
     gizmoAxisFilter,
     lockCameraOrbit,
+    unlockedJoints,
+    actorArchetype,
     contextProps,
     onSelectPoseBone,
     onGizmoRotateBone,
@@ -427,6 +447,19 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       captureLivePoseRef.current = null;
     };
   }, [captureLivePoseRef]);
+
+  // Expose live seam delta measurement for Motion Editor's Logic Chains analyzer
+  useEffect(() => {
+    if (!measureChainSeamRef) return;
+    measureChainSeamRef.current = (stepA: LogicChainStep, stepB: LogicChainStep) => {
+      const rig = stageRef.current?.instance?.proceduralRig;
+      if (!rig) return 0;
+      return rig.measureChainTransitionSeamDeg(stepA, stepB);
+    };
+    return () => {
+      measureChainSeamRef.current = null;
+    };
+  }, [measureChainSeamRef]);
 
   // Expose clean 3D pose thumbnail capture (hides gizmo, joint dots, onion skins, and skeleton overlays)
   useEffect(() => {
@@ -578,8 +611,8 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     refs.jointHandleScale = handleScale;
     refs.jointHandleSignature = `${names.join(',')}|${JSON.stringify(rig.boneMap)}|${handleScale.toFixed(2)}`;
 
-    const sphereGeo = new THREE.SphereGeometry(0.062 * handleScale, 14, 12);
-    const hitGeo = new THREE.SphereGeometry(0.13 * handleScale, 10, 8);
+    const sphereGeo = new THREE.SphereGeometry(0.023 * handleScale, 12, 10);
+    const hitGeo = new THREE.SphereGeometry(0.068 * handleScale, 10, 8);
     const hitMat = new THREE.MeshBasicMaterial({
       colorWrite: false,
       depthWrite: false,
@@ -587,19 +620,21 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       side: THREE.DoubleSide,
     });
     for (const boneName of list) {
+      const colorInfo = getJointColorInfo(boneName, rig.boneMap);
       const mat = new THREE.MeshBasicMaterial({
-        color: '#22D3EE',
+        color: colorInfo.color,
         depthTest: false,
         transparent: true,
-        opacity: 0.78,
+        opacity: 0.9,
       });
       const mesh = new THREE.Mesh(sphereGeo.clone(), mat);
       mesh.renderOrder = 997;
       mesh.userData.boneName = boneName;
+      mesh.userData.baseColor = colorInfo.color;
       refs.jointHandlesGroup.add(mesh);
       refs.jointHandleMeshes.set(boneName, mesh);
 
-      // Larger invisible touch-friendly picking sphere so fingers easily select joints
+      // Slightly wider invisible hit sphere so tiny color-coded dots remain easy to tap/click
       const hitMesh = new THREE.Mesh(hitGeo.clone(), hitMat.clone());
       hitMesh.userData.boneName = boneName;
       refs.jointHandlesGroup.add(hitMesh);
@@ -736,12 +771,13 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     scene.add(onionContainer);
 
     const jointMarker = new THREE.Mesh(
-      new THREE.SphereGeometry(0.068, 16, 12),
+      new THREE.RingGeometry(0.030, 0.041, 24),
       new THREE.MeshBasicMaterial({
-        color: '#F59E0B',
+        color: '#FFFFFF',
+        side: THREE.DoubleSide,
         depthTest: false,
         transparent: true,
-        opacity: 0.95,
+        opacity: 0.96,
       })
     );
     jointMarker.renderOrder = 999;
@@ -814,6 +850,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       arrowMesh,
       instance: null,
       studioRuntime: null,
+      drinkCupGroup: null,
       camGoalPos: null,
       camGoalTarget: null,
     };
@@ -844,8 +881,31 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       if (!cur.poseMode || cur.motionPlaying || !cur.highlightBoneName || !inst?.proceduralRig) {
         return;
       }
-      const nextAngles = inst.proceduralRig.computeAnglesFromGizmoWorldQuat(gizmoTarget.quaternion);
+      const rawAngles = inst.proceduralRig.computeAnglesFromGizmoWorldQuat(gizmoTarget.quaternion);
+      const isUnlocked = Boolean(cur.unlockedJoints?.[cur.highlightBoneName]);
+      const activeBoneMap =
+        Object.keys(cur.rigSettings.boneMap).length > 0
+          ? cur.rigSettings.boneMap
+          : inst.rigSettings.boneMap;
+      const nextAngles = isUnlocked
+        ? rawAngles
+        : clampBoneAnglesToBiomechanics(
+            cur.highlightBoneName,
+            rawAngles,
+            activeBoneMap,
+            cur.actorArchetype ?? 'humanoid',
+            inst.rigSettings.armRelaxAngle ?? 0
+          );
       inst.proceduralRig.applyCharSpaceBoneAngles(cur.highlightBoneName, nextAngles);
+      if (!isUnlocked) {
+        inst.proceduralRig.getBoneGizmoWorldTransform(
+          cur.highlightBoneName,
+          nextAngles,
+          _gizmoPos,
+          _gizmoQuat
+        );
+        gizmoTarget.quaternion.copy(_gizmoQuat);
+      }
       cur.onGizmoRotateBone(cur.highlightBoneName, nextAngles);
     };
 
@@ -1105,9 +1165,17 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
           } else if (
             cur.testOverride?.kind === 'manualBone' ||
             cur.testOverride?.kind === 'poseSnapshot' ||
-            cur.testOverride?.kind === 'presetPreview'
+            cur.testOverride?.kind === 'presetPreview' ||
+            cur.testOverride?.kind === 'logicChainPreview'
           ) {
             inst.update(0, 1);
+          }
+
+          if (refs.drinkCupGroup) {
+            const cupVisible = inst.proceduralRig
+              ? inst.proceduralRig.isDrinkPropVisible()
+              : cur.previewSlot === 'drink';
+            refs.drinkCupGroup.visible = cupVisible;
           }
 
           if (cur.motionPlaying && inst.proceduralRig) {
@@ -1159,22 +1227,20 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
               const isHovered = hoveredBone === bName;
               const hasEdit = Boolean(cur.workingBones[bName]);
               const mat = mesh.material as THREE.MeshBasicMaterial;
+              const baseColor = String(mesh.userData.baseColor || '#38BDF8');
+              mat.color.set(baseColor);
               if (isSelected) {
-                mat.color.set('#F59E0B');
-                mat.opacity = 0.98;
-                mesh.scale.setScalar(1.38);
+                mat.opacity = 1.0;
+                mesh.scale.setScalar(1.32);
               } else if (isHovered) {
-                mat.color.set('#FDE047');
-                mat.opacity = 0.95;
-                mesh.scale.setScalar(1.25);
+                mat.opacity = 1.0;
+                mesh.scale.setScalar(1.24);
               } else if (hasEdit) {
-                mat.color.set('#A78BFA');
-                mat.opacity = 0.9;
-                mesh.scale.setScalar(1.08);
+                mat.opacity = 0.96;
+                mesh.scale.setScalar(1.1);
               } else {
-                mat.color.set('#22D3EE');
-                mat.opacity = 0.7;
-                mesh.scale.setScalar(0.92);
+                mat.opacity = 0.86;
+                mesh.scale.setScalar(1.0);
               }
             });
           }
@@ -1182,11 +1248,12 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
           const targetNode = cur.highlightBoneName
             ? inst.proceduralRig?.getBoneNode(cur.highlightBoneName)
             : null;
-          if (targetNode) {
+          if (targetNode && (cur.poseMode || cur.allowJointPick) && !cur.motionPlaying) {
             getBoneWorldPosition(targetNode, _markerPos);
             refs.jointMarker.position.copy(_markerPos);
+            refs.jointMarker.quaternion.copy(camera.quaternion);
             refs.jointMarker.scale.setScalar(refs.jointHandleScale);
-            refs.jointMarker.visible = !showHandles;
+            refs.jointMarker.visible = true;
           } else {
             refs.jointMarker.visible = false;
           }
@@ -1584,6 +1651,7 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       refs.modelContainer.clear();
       refs.instance = null;
       refs.studioRuntime = null;
+      refs.drinkCupGroup = null;
       refs.jointMarker.visible = false;
       refs.ghostLines.visible = false;
       refs.ghostPoints.visible = false;
@@ -1637,9 +1705,31 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       inst.setAction(cur.previewSlot, 0.05);
       if (cur.testOverride) {
         inst.setTestOverride(cur.testOverride);
-        if (cur.testOverride.kind === 'poseSnapshot' || cur.testOverride.kind === 'presetPreview') {
+        if (
+          cur.testOverride.kind === 'poseSnapshot' ||
+          cur.testOverride.kind === 'presetPreview' ||
+          cur.testOverride.kind === 'logicChainPreview'
+        ) {
           inst.update(0, 1);
         }
+      }
+
+      // Mount warm-drink kraft paper coffee cup onto right hand/forearm so 'drink' & Logic Chains preview the live cup prop
+      const cupMountNode =
+        inst.proceduralRig?.getRoleBoneNode('rightHand') ??
+        inst.proceduralRig?.getRoleBoneNode('rightLowerArm') ??
+        runtime?.heroRig?.forearmR ??
+        runtime?.heroRig?.armR ??
+        null;
+      if (cupMountNode) {
+        cupMountNode.updateWorldMatrix(true, false);
+        cupMountNode.getWorldScale(_cupBoneScaleTmp);
+        const boneWorldScale = Math.max(0.002, _cupBoneScaleTmp.y);
+        const cupScale = 1 / boneWorldScale;
+        const cup = createWarmDrinkCupMesh({ mountMode: 'handGrip', scale: cupScale });
+        cup.visible = inst.proceduralRig ? inst.proceduralRig.isDrinkPropVisible() : cur.previewSlot === 'drink';
+        cupMountNode.add(cup);
+        refs.drinkCupGroup = cup;
       }
       if (cur.ghostStartPose && inst.proceduralRig) {
         const { linePositions, jointPositions } =

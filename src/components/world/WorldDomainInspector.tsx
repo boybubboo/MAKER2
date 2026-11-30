@@ -11,20 +11,33 @@ import {
   Paintbrush,
   Pencil,
   Plus,
+  Power,
   Route,
   Save,
   Shapes,
+  Shield,
+  Skull,
   SlidersHorizontal,
   Sparkles,
   Sprout,
   Trash2,
   Trees,
   User,
+  Users,
+  UserX,
   Waves,
 } from 'lucide-react';
-import { EntityKindMeta } from '../../data/registries';
+import { EntityKindMeta, ruleSentence } from '../../data/registries';
 import type { MakerStore } from '../../store/useMakerStore';
 import { HERO_START_ENTITY_ID } from '../../types/maker';
+import {
+  BuildingHouseIcon,
+  CharacterShapeIcon,
+  PropChairIcon,
+  getEntityMarkerKey,
+  isBuildingEntity,
+  isCharacterEntityKind,
+} from './castSymbolUtils';
 import type {
   BeamOrientation,
   BuildingBlockConfig,
@@ -269,6 +282,7 @@ export const WorldDomainInspector: React.FC<WorldDomainInspectorProps> = ({
   const [newLandName, setNewLandName] = useState('');
   const [appliedTreeDefaultsNote, setAppliedTreeDefaultsNote] = useState<'current' | 'all' | null>(null);
   const [fxCategoryFilter, setFxCategoryFilter] = useState<FxLibraryCategory>('all');
+  const [newDialogueLine, setNewDialogueLine] = useState('');
   const defaultTreePrefs = useDefaultTreeStyles();
 
   const domain = store.activeWorldDomain;
@@ -277,6 +291,27 @@ export const WorldDomainInspector: React.FC<WorldDomainInspectorProps> = ({
     () => currentLevel?.terrain ?? createInitialTerrain(),
     [currentLevel?.terrain]
   );
+
+  const orderedCharacterIds = useMemo(() => {
+    const ids: string[] = [];
+    const seen = new Set<string>();
+    for (const a of store.customAssets) {
+      if (a.category === 'character' && !seen.has(a.id)) {
+        seen.add(a.id);
+        ids.push(a.id);
+      }
+    }
+    for (const ent of currentLevel?.entities ?? []) {
+      if (isCharacterEntityKind(ent.kind)) {
+        const key = getEntityMarkerKey(ent);
+        if (!seen.has(key)) {
+          seen.add(key);
+          ids.push(key);
+        }
+      }
+    }
+    return ids;
+  }, [store.customAssets, currentLevel?.entities]);
 
   if (!currentLevel || !currentProject) return null;
 
@@ -642,7 +677,7 @@ export const WorldDomainInspector: React.FC<WorldDomainInspectorProps> = ({
       x: wx,
       y: wy + 1.2,
       z: wz,
-      distance: 16,
+      distance: isCharacterEntityKind(ent.kind) ? 10 : 15,
     });
   };
 
@@ -3601,7 +3636,7 @@ export const WorldDomainInspector: React.FC<WorldDomainInspectorProps> = ({
                   x: heroWorldX,
                   y: wy + 1.1,
                   z: heroWorldZ,
-                  distance: 18,
+                  distance: 10,
                 });
               }}
               title="Focus camera on Hero"
@@ -3705,15 +3740,102 @@ export const WorldDomainInspector: React.FC<WorldDomainInspectorProps> = ({
             </label>
           </div>
         </>
-      ) : currentEntity ? (
+      ) : currentEntity ? (() => {
+        const isChar = isCharacterEntityKind(currentEntity.kind);
+        const isBuilding = isBuildingEntity(currentEntity, selectedEntityCustom ?? undefined);
+        const dialogueLines: string[] = currentEntity.dialogue.trim()
+          ? currentEntity.dialogue.split(/\r?\n/)
+          : currentEntity.conversation?.length
+          ? currentEntity.conversation.map((c) => c.words).filter(Boolean)
+          : [];
+        const commitDialogueLines = (nextLines: string[], label: string) => {
+          store.updateEntity(currentEntity.id, label, (ent) => ({
+            ...ent,
+            dialogue: nextLines.join('\n'),
+          }));
+        };
+        const activeRole: 'buddy' | 'enemy' | 'neutralSpeaker' | 'neutralSilent' =
+          currentEntity.kind === 'baddie'
+            ? 'enemy'
+            : currentEntity.isBuddy
+            ? 'buddy'
+            : currentEntity.dialogue.trim()
+            ? 'neutralSpeaker'
+            : 'neutralSilent';
+        const applyCharacterRole = (
+          role: 'buddy' | 'enemy' | 'neutralSpeaker' | 'neutralSilent'
+        ) => {
+          store.updateEntity(currentEntity.id, `set role to ${role}`, (ent) => {
+            if (role === 'enemy') {
+              return {
+                ...ent,
+                kind: 'baddie',
+                isBuddy: false,
+                critterAttitude: undefined,
+                brain: ent.brain || 'Patrol',
+                health: Math.max(1, ent.health || 3),
+                speed: Math.max(1, ent.speed || 3),
+              };
+            }
+            if (role === 'buddy') {
+              return {
+                ...ent,
+                kind: 'npc',
+                isBuddy: true,
+                isBoss: false,
+                critterAttitude: 'none',
+                dialogue:
+                  ent.dialogue || "Count me in! Let's stick together on this trail.",
+              };
+            }
+            if (role === 'neutralSpeaker') {
+              return {
+                ...ent,
+                kind: 'npc',
+                isBuddy: false,
+                isBoss: false,
+                dialogue: ent.dialogue || 'Hello, traveler! Enjoy exploring the land.',
+              };
+            }
+            return {
+              ...ent,
+              kind: 'npc',
+              isBuddy: false,
+              isBoss: false,
+              dialogue: '',
+            };
+          });
+        };
+
+        return (
         <>
           <div className="flex items-center gap-3">
-            <AssetThumbnail
-              entity={currentEntity}
-              customAsset={selectedEntityCustom}
-              size={46}
-              rounded="rounded-xl"
-            />
+            {isChar ? (
+              <div className="w-[46px] h-[46px] rounded-xl bg-slate-100 dark:bg-[#1F2430] border border-slate-200/70 dark:border-white/[0.08] flex items-center justify-center shrink-0">
+                <CharacterShapeIcon
+                  seedId={getEntityMarkerKey(currentEntity)}
+                  orderedIds={orderedCharacterIds}
+                  size={34}
+                />
+              </div>
+            ) : isBuilding ? (
+              <div className="w-[46px] h-[46px] rounded-xl bg-slate-100 dark:bg-[#1F2430] border border-slate-200/70 dark:border-white/[0.08] flex items-center justify-center shrink-0">
+                <BuildingHouseIcon size={34} />
+              </div>
+            ) : currentEntity.kind !== 'fxEmitter' &&
+              currentEntity.kind !== 'light' &&
+              !currentEntity.canopyTree ? (
+              <div className="w-[46px] h-[46px] rounded-xl bg-amber-900/10 dark:bg-amber-950/30 border border-amber-800/25 flex items-center justify-center shrink-0">
+                <PropChairIcon size={34} />
+              </div>
+            ) : (
+              <AssetThumbnail
+                entity={currentEntity}
+                customAsset={selectedEntityCustom}
+                size={46}
+                rounded="rounded-xl"
+              />
+            )}
             <div className="min-w-0 flex-1">
               <input
                 type="text"
@@ -3734,7 +3856,7 @@ export const WorldDomainInspector: React.FC<WorldDomainInspectorProps> = ({
             <button
               type="button"
               onClick={() => focusEntityCamera(currentEntity)}
-              title="Focus camera on selected object"
+              title="Magnify map onto selected item"
               className="p-2 rounded-xl bg-slate-100 dark:bg-[#1F2430] hover:bg-[#7C5CFF]/20 text-[#7C5CFF] shrink-0"
             >
               <Crosshair size={14} />
@@ -3756,125 +3878,213 @@ export const WorldDomainInspector: React.FC<WorldDomainInspectorProps> = ({
             <span>Edit Attributes, Role &amp; Dialogue</span>
           </button>
 
-          {/* Spatial Turn / Elevation / Scale */}
-          <div className="space-y-3 pt-2 border-t border-slate-200/70 dark:border-white/[0.08]">
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-xs font-semibold">
-                <span>Turn</span>
-                <div className="flex items-center gap-1">
-                  {[-90, -45, 45, 90].map((d) => (
-                    <button
-                      key={d}
-                      type="button"
-                      onClick={() => {
-                        const nextRot = (Math.round((currentEntity.rotation + d) / 45) * 45 + 360) % 360;
-                        store.updateEntity(currentEntity.id, `rotate ${d}°`, (ent) => ({
-                          ...ent,
-                          rotation: nextRot,
-                        }));
-                        if (keepToolAdjustments && (currentEntity.buildingBlock || currentEntity.kind === 'door')) {
-                          setActiveBlockAdjustments((prev) => ({ ...prev, rotation: nextRot }));
-                        }
-                      }}
-                      className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#1F2430] hover:bg-[#7C5CFF]/20 text-[10px] font-bold"
-                    >
-                      {d > 0 ? `+${d}°` : `${d}°`}
-                    </button>
-                  ))}
-                  <span className="tabular-nums text-slate-500 ml-1">
-                    {Math.round(currentEntity.rotation)}°
-                  </span>
-                </div>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={360}
-                value={currentEntity.rotation}
-                onChange={(e) => {
-                  const nextRot = Number(e.target.value);
-                  store.updateEntity(currentEntity.id, 'rotate', (ent) => ({ ...ent, rotation: nextRot }), false);
-                  if (keepToolAdjustments && (currentEntity.buildingBlock || currentEntity.kind === 'door')) {
-                    setActiveBlockAdjustments((prev) => ({ ...prev, rotation: nextRot }));
-                  }
-                }}
-                className="w-full accent-[#7C5CFF]"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-xs font-semibold">
-                <span>Elevation (Stack Y)</span>
-                <span className="tabular-nums text-slate-500">
-                  {(currentEntity.elevationY ?? 0).toFixed(2)}m
+          {/* Character Dialogue List OR Prop/Building Spatial Sliders */}
+          {isChar ? (
+            <div className="p-2.5 rounded-xl bg-slate-100 dark:bg-[#1F2430] space-y-2 border border-slate-200/60 dark:border-white/[0.06]">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-[#949BB0]">
+                  Dialogue Lines
+                </span>
+                <span className="text-[10px] font-semibold text-slate-500 dark:text-[#949BB0] tabular-nums">
+                  {dialogueLines.length} {dialogueLines.length === 1 ? 'line' : 'lines'}
                 </span>
               </div>
-              <div className="grid grid-cols-5 gap-1">
-                {[
-                  { label: '-2m', delta: -2 },
-                  { label: '-0.5m', delta: -0.5 },
-                  { label: '0m', delta: null },
-                  { label: '+0.5m', delta: 0.5 },
-                  { label: '+2m', delta: 2 },
-                ].map((btn) => (
-                  <button
-                    key={btn.label}
-                    type="button"
-                    onClick={() =>
-                      store.updateEntity(currentEntity.id, 'change elevation', (ent) => ({
-                        ...ent,
-                        elevationY:
-                          btn.delta === null
-                            ? 0
-                            : Number(Math.max(-4, (ent.elevationY ?? 0) + btn.delta).toFixed(2)),
-                      }))
-                    }
-                    className="py-1 rounded-lg bg-slate-100 dark:bg-[#1F2430] hover:bg-[#7C5CFF]/20 text-[10px] font-bold"
-                  >
-                    {btn.label}
-                  </button>
-                ))}
-              </div>
-              <input
-                type="range"
-                min={-2}
-                max={8}
-                step={0.05}
-                value={currentEntity.elevationY ?? 0}
-                onChange={(e) =>
-                  store.updateEntity(
-                    currentEntity.id,
-                    'fine elevation',
-                    (ent) => ({ ...ent, elevationY: Number(e.target.value) }),
-                    false
-                  )
-                }
-                className="w-full accent-[#F59E0B]"
-              />
-            </div>
 
-            <div className="space-y-1">
-              <div className="flex justify-between text-xs font-semibold">
-                <span>Size</span>
-                <span className="tabular-nums text-slate-500">{currentEntity.scale.toFixed(1)}×</span>
+              {dialogueLines.length === 0 ? (
+                <div className="px-2.5 py-2 rounded-lg bg-white/70 dark:bg-[#171A23] text-[11px] text-slate-500 dark:text-[#8E96AB]">
+                  No dialogue lines yet. Add a line below for this character to say.
+                </div>
+              ) : (
+                <div className="space-y-1.5 max-h-40 overflow-y-auto maker-scroll pr-0.5">
+                  {dialogueLines.map((line, idx) => (
+                    <div key={idx} className="flex items-center gap-1.5">
+                      <span className="text-[10px] font-bold text-slate-400 w-4 text-right tabular-nums shrink-0">
+                        {idx + 1}.
+                      </span>
+                      <input
+                        type="text"
+                        value={line}
+                        onChange={(e) => {
+                          const next = [...dialogueLines];
+                          next[idx] = e.target.value;
+                          store.updateEntity(
+                            currentEntity.id,
+                            'edit dialogue line',
+                            (ent) => ({ ...ent, dialogue: next.join('\n') }),
+                            false
+                          );
+                        }}
+                        placeholder="Say something…"
+                        className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-white dark:bg-[#171A23] border border-slate-200/80 dark:border-white/[0.08] text-[11px] font-medium focus:outline-none focus:border-[#7C5CFF]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = dialogueLines.filter((_, i) => i !== idx);
+                          commitDialogueLines(next, 'remove dialogue line');
+                        }}
+                        title="Remove dialogue line"
+                        className="p-1 rounded-lg text-slate-400 hover:text-[#F2545B] hover:bg-[#F2545B]/10 shrink-0"
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex items-center gap-1.5 pt-1">
+                <input
+                  type="text"
+                  value={newDialogueLine}
+                  onChange={(e) => setNewDialogueLine(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      const trimmed = newDialogueLine.trim();
+                      if (!trimmed) return;
+                      commitDialogueLines([...dialogueLines, trimmed], 'add dialogue line');
+                      setNewDialogueLine('');
+                    }
+                  }}
+                  placeholder="Add dialogue line…"
+                  className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#171A23] border border-slate-200/80 dark:border-white/[0.08] text-[11px] font-medium focus:outline-none focus:border-[#7C5CFF]"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const trimmed = newDialogueLine.trim();
+                    if (!trimmed) return;
+                    commitDialogueLines([...dialogueLines, trimmed], 'add dialogue line');
+                    setNewDialogueLine('');
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-[#7C5CFF] hover:bg-[#6A48F5] text-white text-[11px] font-bold inline-flex items-center gap-1 shrink-0"
+                >
+                  <Plus size={12} />
+                  <span>Add</span>
+                </button>
               </div>
-              <input
-                type="range"
-                min={0.5}
-                max={2.4}
-                step={0.1}
-                value={currentEntity.scale}
-                onChange={(e) => {
-                  const nextScale = Number(e.target.value);
-                  store.updateEntity(currentEntity.id, 'resize', (ent) => ({ ...ent, scale: nextScale }), false);
-                  if (keepToolAdjustments && (currentEntity.buildingBlock || currentEntity.kind === 'door')) {
-                    setActiveBlockAdjustments((prev) => ({ ...prev, scale: nextScale }));
-                  }
-                }}
-                className="w-full accent-[#7C5CFF]"
-              />
             </div>
-          </div>
+          ) : (
+            /* Spatial Turn / Elevation / Scale (kept for props & buildings) */
+            <div className="space-y-3 pt-2 border-t border-slate-200/70 dark:border-white/[0.08]">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs font-semibold">
+                  <span>Turn</span>
+                  <div className="flex items-center gap-1">
+                    {[-90, -45, 45, 90].map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        onClick={() => {
+                          const nextRot = (Math.round((currentEntity.rotation + d) / 45) * 45 + 360) % 360;
+                          store.updateEntity(currentEntity.id, `rotate ${d}°`, (ent) => ({
+                            ...ent,
+                            rotation: nextRot,
+                          }));
+                          if (keepToolAdjustments && (currentEntity.buildingBlock || currentEntity.kind === 'door')) {
+                            setActiveBlockAdjustments((prev) => ({ ...prev, rotation: nextRot }));
+                          }
+                        }}
+                        className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#1F2430] hover:bg-[#7C5CFF]/20 text-[10px] font-bold"
+                      >
+                        {d > 0 ? `+${d}°` : `${d}°`}
+                      </button>
+                    ))}
+                    <span className="tabular-nums text-slate-500 ml-1">
+                      {Math.round(currentEntity.rotation)}°
+                    </span>
+                  </div>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={360}
+                  value={currentEntity.rotation}
+                  onChange={(e) => {
+                    const nextRot = Number(e.target.value);
+                    store.updateEntity(currentEntity.id, 'rotate', (ent) => ({ ...ent, rotation: nextRot }), false);
+                    if (keepToolAdjustments && (currentEntity.buildingBlock || currentEntity.kind === 'door')) {
+                      setActiveBlockAdjustments((prev) => ({ ...prev, rotation: nextRot }));
+                    }
+                  }}
+                  className="w-full accent-[#7C5CFF]"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs font-semibold">
+                  <span>Elevation (Stack Y)</span>
+                  <span className="tabular-nums text-slate-500">
+                    {(currentEntity.elevationY ?? 0).toFixed(2)}m
+                  </span>
+                </div>
+                <div className="grid grid-cols-5 gap-1">
+                  {[
+                    { label: '-2m', delta: -2 },
+                    { label: '-0.5m', delta: -0.5 },
+                    { label: '0m', delta: null },
+                    { label: '+0.5m', delta: 0.5 },
+                    { label: '+2m', delta: 2 },
+                  ].map((btn) => (
+                    <button
+                      key={btn.label}
+                      type="button"
+                      onClick={() =>
+                        store.updateEntity(currentEntity.id, 'change elevation', (ent) => ({
+                          ...ent,
+                          elevationY:
+                            btn.delta === null
+                              ? 0
+                              : Number(Math.max(-4, (ent.elevationY ?? 0) + btn.delta).toFixed(2)),
+                        }))
+                      }
+                      className="py-1 rounded-lg bg-slate-100 dark:bg-[#1F2430] hover:bg-[#7C5CFF]/20 text-[10px] font-bold"
+                    >
+                      {btn.label}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="range"
+                  min={-2}
+                  max={8}
+                  step={0.05}
+                  value={currentEntity.elevationY ?? 0}
+                  onChange={(e) =>
+                    store.updateEntity(
+                      currentEntity.id,
+                      'fine elevation',
+                      (ent) => ({ ...ent, elevationY: Number(e.target.value) }),
+                      false
+                    )
+                  }
+                  className="w-full accent-[#F59E0B]"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex justify-between text-xs font-semibold">
+                  <span>Size</span>
+                  <span className="tabular-nums text-slate-500">{currentEntity.scale.toFixed(1)}×</span>
+                </div>
+                <input
+                  type="range"
+                  min={0.5}
+                  max={2.4}
+                  step={0.1}
+                  value={currentEntity.scale}
+                  onChange={(e) => {
+                    const nextScale = Number(e.target.value);
+                    store.updateEntity(currentEntity.id, 'resize', (ent) => ({ ...ent, scale: nextScale }), false);
+                    if (keepToolAdjustments && (currentEntity.buildingBlock || currentEntity.kind === 'door')) {
+                      setActiveBlockAdjustments((prev) => ({ ...prev, scale: nextScale }));
+                    }
+                  }}
+                  className="w-full accent-[#7C5CFF]"
+                />
+              </div>
+            </div>
+          )}
 
           {/* Building Block Inspector */}
           {currentEntity.buildingBlock && (() => {
@@ -4352,100 +4562,225 @@ export const WorldDomainInspector: React.FC<WorldDomainInspectorProps> = ({
             <PlatformerModuleInspector store={store} entity={currentEntity} />
           )}
 
-          {/* Material & Weathering */}
-          {currentEntity.kind !== 'fxEmitter' && currentEntity.kind !== 'light' && (
-            <div className="p-2.5 rounded-xl bg-slate-100 dark:bg-[#1F2430] space-y-2">
+          {/* Roles & Logic (for characters) OR Material & Weathering (for props & buildings) */}
+          {isChar ? (
+            <div className="p-2.5 rounded-xl bg-slate-100 dark:bg-[#1F2430] space-y-2.5 border border-slate-200/60 dark:border-white/[0.06]">
               <div className="flex items-center justify-between">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                  Material &amp; Weathering
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-[#949BB0]">
+                  Roles &amp; Logic
                 </span>
-                {currentEntity.materialVariant && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      store.updateEntity(currentEntity.id, 'reset material', (ent) => ({
-                        ...ent,
-                        materialVariant: undefined,
-                      }))
-                    }
-                    className="text-[10px] font-bold text-[#7C5CFF] hover:underline"
-                  >
-                    Reset
-                  </button>
-                )}
+                <span className="text-[10px] font-semibold text-slate-500 dark:text-[#949BB0] tabular-nums">
+                  {currentEntity.cards.length} {currentEntity.cards.length === 1 ? 'rule' : 'rules'}
+                </span>
               </div>
-              <div className="flex items-center justify-between text-[11px] font-semibold">
-                <span>Tint Color</span>
-                <input
-                  type="color"
-                  value={currentEntity.materialVariant?.colorHex ?? '#ffffff'}
-                  onChange={(e) =>
-                    store.updateEntity(
-                      currentEntity.id,
-                      'tint material',
-                      (ent) => ({
-                        ...ent,
-                        materialVariant: { ...ent.materialVariant, colorHex: e.target.value },
-                      }),
-                      false
-                    )
-                  }
-                  className="w-7 h-6 rounded border border-slate-300 dark:border-white/15 bg-transparent cursor-pointer"
-                />
+
+              {/* Quick Character Role */}
+              <div className="grid grid-cols-2 gap-1">
+                {(
+                  [
+                    { id: 'buddy', label: 'Buddy', accent: '#20B46A', Icon: Shield },
+                    { id: 'enemy', label: 'Enemy', accent: '#F2545B', Icon: Skull },
+                    { id: 'neutralSpeaker', label: 'Speaker', accent: '#7C5CFF', Icon: Users },
+                    { id: 'neutralSilent', label: 'Silent', accent: '#64748B', Icon: UserX },
+                  ] as const
+                ).map((role) => {
+                  const active = activeRole === role.id;
+                  const RIcon = role.Icon;
+                  return (
+                    <button
+                      key={role.id}
+                      type="button"
+                      onClick={() => applyCharacterRole(role.id)}
+                      className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-bold border transition-colors ${
+                        active
+                          ? 'text-white border-transparent'
+                          : 'bg-white dark:bg-[#171A23] border-slate-200/70 dark:border-white/[0.06] text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-white/20'
+                      }`}
+                      style={active ? { backgroundColor: role.accent } : undefined}
+                    >
+                      <RIcon size={12} />
+                      <span>{role.label}</span>
+                    </button>
+                  );
+                })}
               </div>
-              <label className="block space-y-0.5">
-                <div className="flex justify-between text-[10px] font-semibold">
-                  <span>Wear Intensity</span>
-                  <span className="tabular-nums">
-                    {Math.round((currentEntity.materialVariant?.wearFactor ?? 0) * 100)}%
-                  </span>
+
+              {/* Active Logic Rules List */}
+              {currentEntity.cards.length === 0 ? (
+                <div className="px-2.5 py-2 rounded-lg bg-white/70 dark:bg-[#171A23] text-[11px] text-slate-500 dark:text-[#8E96AB]">
+                  No logic rules yet. Add a rule or open Logic Studio to customize behavior.
                 </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.01}
-                  value={currentEntity.materialVariant?.wearFactor ?? 0}
-                  onChange={(e) =>
-                    store.updateEntity(
-                      currentEntity.id,
-                      'adjust wear factor',
-                      (ent) => ({
-                        ...ent,
-                        materialVariant: { ...ent.materialVariant, wearFactor: Number(e.target.value) },
-                      }),
-                      false
-                    )
-                  }
-                  className="w-full accent-[#D97706]"
-                />
-              </label>
-              <div className="grid grid-cols-5 gap-1">
-                {WEATHERING_PRESETS.map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() =>
-                      store.updateEntity(currentEntity.id, 'weathering preset', (ent) => ({
-                        ...ent,
-                        materialVariant: {
-                          ...ent.materialVariant,
-                          weathering: preset.id,
-                          weatheringIntensity: ent.materialVariant?.weatheringIntensity ?? 0.65,
-                        },
-                      }))
-                    }
-                    className={`py-1 px-1 rounded-lg text-[9px] font-bold truncate ${
-                      (currentEntity.materialVariant?.weathering ?? 'none') === preset.id
-                        ? 'bg-[#7C5CFF] text-white'
-                        : 'bg-white dark:bg-[#171A23] text-slate-600 dark:text-[#949BB0]'
-                    }`}
-                  >
-                    {preset.label}
-                  </button>
-                ))}
+              ) : (
+                <div className="space-y-1 max-h-40 overflow-y-auto maker-scroll pr-0.5">
+                  {currentEntity.cards.map((card, idx) => {
+                    const enabled = card.isEnabled !== false;
+                    return (
+                      <div
+                        key={card.id}
+                        className={`flex items-start gap-1.5 px-2 py-1.5 rounded-lg border text-[11px] ${
+                          enabled
+                            ? 'bg-white dark:bg-[#171A23] border-slate-200/80 dark:border-white/[0.08] text-slate-800 dark:text-slate-100'
+                            : 'bg-white/40 dark:bg-[#171A23]/40 border-slate-200/40 dark:border-white/[0.04] text-slate-400 line-through'
+                        }`}
+                      >
+                        <span className="text-[10px] font-bold text-[#7C5CFF] tabular-nums mt-0.5 shrink-0">
+                          {idx + 1}.
+                        </span>
+                        <span className="flex-1 min-w-0 leading-snug break-words">
+                          {ruleSentence(card)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            store.updateEntity(currentEntity.id, 'toggle rule', (ent) => ({
+                              ...ent,
+                              cards: ent.cards.map((c) =>
+                                c.id === card.id ? { ...c, isEnabled: !enabled } : c
+                              ),
+                            }))
+                          }
+                          title={enabled ? 'Pause rule' : 'Enable rule'}
+                          className={`p-1 rounded shrink-0 ${
+                            enabled
+                              ? 'text-emerald-600 hover:bg-emerald-500/12'
+                              : 'text-slate-400 hover:bg-slate-500/12'
+                          }`}
+                        >
+                          <Power size={11} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            store.updateEntity(currentEntity.id, 'delete rule', (ent) => ({
+                              ...ent,
+                              cards: ent.cards.filter((c) => c.id !== card.id),
+                            }))
+                          }
+                          title="Delete rule"
+                          className="p-1 rounded text-slate-400 hover:text-[#F2545B] hover:bg-[#F2545B]/10 shrink-0"
+                        >
+                          <Trash2 size={11} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => store.addEmptyCard(currentEntity.id)}
+                  className="py-1.5 px-2 rounded-lg bg-[#7C5CFF]/15 hover:bg-[#7C5CFF]/25 text-[#7C5CFF] text-[11px] font-bold inline-flex items-center justify-center gap-1"
+                >
+                  <Plus size={12} />
+                  <span>Add Rule</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => store.setSelectedTab('logic')}
+                  className="py-1.5 px-2 rounded-lg bg-[#A855F7]/15 hover:bg-[#A855F7]/25 text-[#A855F7] text-[11px] font-bold inline-flex items-center justify-center gap-1"
+                >
+                  <SlidersHorizontal size={11} />
+                  <span>Logic Studio</span>
+                </button>
               </div>
             </div>
+          ) : (
+            currentEntity.kind !== 'fxEmitter' && currentEntity.kind !== 'light' && (
+              <div className="p-2.5 rounded-xl bg-slate-100 dark:bg-[#1F2430] space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    Material &amp; Weathering
+                  </span>
+                  {currentEntity.materialVariant && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        store.updateEntity(currentEntity.id, 'reset material', (ent) => ({
+                          ...ent,
+                          materialVariant: undefined,
+                        }))
+                      }
+                      className="text-[10px] font-bold text-[#7C5CFF] hover:underline"
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center justify-between text-[11px] font-semibold">
+                  <span>Tint Color</span>
+                  <input
+                    type="color"
+                    value={currentEntity.materialVariant?.colorHex ?? '#ffffff'}
+                    onChange={(e) =>
+                      store.updateEntity(
+                        currentEntity.id,
+                        'tint material',
+                        (ent) => ({
+                          ...ent,
+                          materialVariant: { ...ent.materialVariant, colorHex: e.target.value },
+                        }),
+                        false
+                      )
+                    }
+                    className="w-7 h-6 rounded border border-slate-300 dark:border-white/15 bg-transparent cursor-pointer"
+                  />
+                </div>
+                <label className="block space-y-0.5">
+                  <div className="flex justify-between text-[10px] font-semibold">
+                    <span>Wear Intensity</span>
+                    <span className="tabular-nums">
+                      {Math.round((currentEntity.materialVariant?.wearFactor ?? 0) * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={currentEntity.materialVariant?.wearFactor ?? 0}
+                    onChange={(e) =>
+                      store.updateEntity(
+                        currentEntity.id,
+                        'adjust wear factor',
+                        (ent) => ({
+                          ...ent,
+                          materialVariant: { ...ent.materialVariant, wearFactor: Number(e.target.value) },
+                        }),
+                        false
+                      )
+                    }
+                    className="w-full accent-[#D97706]"
+                  />
+                </label>
+                <div className="grid grid-cols-5 gap-1">
+                  {WEATHERING_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() =>
+                        store.updateEntity(currentEntity.id, 'weathering preset', (ent) => ({
+                          ...ent,
+                          materialVariant: {
+                            ...ent.materialVariant,
+                            weathering: preset.id,
+                            weatheringIntensity: ent.materialVariant?.weatheringIntensity ?? 0.65,
+                          },
+                        }))
+                      }
+                      className={`py-1 px-1 rounded-lg text-[9px] font-bold truncate ${
+                        (currentEntity.materialVariant?.weathering ?? 'none') === preset.id
+                          ? 'bg-[#7C5CFF] text-white'
+                          : 'bg-white dark:bg-[#171A23] text-slate-600 dark:text-[#949BB0]'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )
           )}
 
           {/* Contextual Actions */}
@@ -4600,7 +4935,8 @@ export const WorldDomainInspector: React.FC<WorldDomainInspectorProps> = ({
             </div>
           </div>
         </>
-      ) : showBuildingPlacementInspector ? (
+        );
+      })() : showBuildingPlacementInspector ? (
         (() => {
           const isDoorTool = activeBuildShape === 'door' || activeBuildShape === 'rusticDoor';
           const [baseW, baseH, baseD] = isDoorTool

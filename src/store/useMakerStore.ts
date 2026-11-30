@@ -2748,20 +2748,59 @@ export function useMakerStore() {
   const applyRecipe = useCallback(
     (recipe: RuleRecipe) => {
       if (!selectedEntityID) return;
+      const defaultActionDetail = (k: string): string => {
+        if (k === 'say') return 'Hello, neighbor!';
+        if (k === 'giveTreasure') return '3 coins';
+        if (k === 'liveVillageRoutine') {
+          if (recipe.id === 'homeBearCave') return 'cave';
+          if (recipe.id === 'homeOwlHollow') return 'hollow';
+          if (recipe.id === 'homeBirdNest') return 'nest';
+          if (recipe.id === 'homeHorseCabin') return 'cabin';
+          if (recipe.id === 'homeLizardRock') return 'rock';
+          return 'auto';
+        }
+        if (k === 'doYardChore') {
+          if (recipe.id === 'homeBearCave') return 'forage';
+          if (recipe.id === 'homeHorseCabin') return 'sweep';
+          if (recipe.id === 'seasonalSpringFruit') return 'hoe';
+          return 'sweep';
+        }
+        if (k === 'doSeasonalActivity') {
+          if (recipe.id === 'seasonalFallWinterWood') return 'chopWood';
+          if (recipe.id === 'seasonalWinterIceSnow') return 'iceSkate';
+          if (recipe.id === 'seasonalSpringFruit' || recipe.id === 'homeBirdNest') return 'pickFruit';
+          if (recipe.id === 'seasonalSummerSwim') return 'swim';
+          return 'chopWood';
+        }
+        if (k === 'eatOrDrink') return 'drink';
+        if (k === 'restAtHome') {
+          if (recipe.id === 'homeLizardRock' || recipe.id === 'seasonalSummerSwim') return 'bask';
+          if (recipe.id === 'homeOwlHollow') return 'sitObserve';
+          return 'sitObserve';
+        }
+        if (k === 'chatWithNeighbor') return 'wave';
+        return '';
+      };
       const card: BehaviorCard = {
         id: uid(),
-        when: { id: uid(), key: recipe.whenKey, detail: '' },
+        when: {
+          id: uid(),
+          key: recipe.whenKey,
+          detail: recipe.whenKey === 'timer' ? 'every 14 seconds' : '',
+        },
         conditions: recipe.conditionKeys.map((k) => ({ id: uid(), key: k, detail: '' })),
         actions: recipe.actionKeys.map((k) => ({
           id: uid(),
           key: k,
-          detail: k === 'say' ? 'Watch out!' : k === 'giveTreasure' ? '3 coins' : '',
+          detail: defaultActionDetail(k),
         })),
         isOnce: false,
         isEnabled: true,
       };
+      const enablesVillageStroll = recipe.actionKeys.includes('liveVillageRoutine');
       updateEntity(selectedEntityID, `use ${recipe.title}`, (e) => ({
         ...e,
+        strollSkillEnabled: enablesVillageStroll ? true : e.strollSkillEnabled,
         cards: [...e.cards, card],
       }));
     },

@@ -28,9 +28,11 @@ import {
   sampleMotionPresetToPose,
 } from './proceduralRigAnimator';
 import {
+  buildStandardMotionPresetTemplate,
   MOTION_SLOT_META_BY_SLOT,
 } from '../data/motionLibrary';
 import {
+  AUTO_ASSIGN_DEFAULT_SLOTS,
   buildStorybookFullMotionLibrary,
   isStorybookAnimalMeta,
 } from '../data/storybookAnimalSkills';
@@ -514,6 +516,19 @@ function createVirtualInstanceWrapper(opts: {
     setSeatedWave: (active) => {
       controller.setSeatedWave(active);
     },
+    setHeldHand: (hand) => {
+      controller.setHeldHand(hand);
+    },
+    setWaveOverlay: (active) => {
+      controller.setWaveOverlay(active);
+    },
+    setDrinkEpisodeDuration: (seconds) => {
+      controller.setDrinkEpisodeDuration(seconds);
+    },
+    setRuntimeLogicPreset: (cfg) => {
+      controller.setRuntimeLogicPreset(cfg);
+    },
+    isDrinkPropVisible: () => controller.isDrinkPropVisible(),
   };
   return instance;
 }
@@ -1073,6 +1088,8 @@ export function clampPresetToNaturalRange(
 // Runtime Preset Resolution & Procedural Pose Evaluators (Play Mode)
 // ============================================================================
 
+const _standardRuntimeSlotCache = new Map<CustomClipSlot, CustomMotionPreset>();
+
 export function resolveMotionPresetForRuntime(opts: {
   slot: CustomClipSlot;
   customAnimName?: string;
@@ -1129,6 +1146,22 @@ export function resolveMotionPresetForRuntime(opts: {
   } else if (actorCategory === 'enemy') {
     const p = findById(project?.baddieMotionSlots?.[slot]);
     if (p && p.keyframes.length > 0) return p;
+  }
+
+  // 5. Built-in fallback for village daily-life, seasonal, and social slots
+  if (
+    (actorCategory === 'hero' || actorCategory === 'npc' || actorCategory === 'buddy') &&
+    AUTO_ASSIGN_DEFAULT_SLOTS.has(slot)
+  ) {
+    let cached = _standardRuntimeSlotCache.get(slot);
+    if (!cached) {
+      cached = buildStandardMotionPresetTemplate(slot, {}, {
+        rigArchetype: 'humanoid',
+        actorCategory,
+      });
+      _standardRuntimeSlotCache.set(slot, cached);
+    }
+    return cached;
   }
 
   return null;
@@ -1262,10 +1295,48 @@ export function resolveLogicPlayAnimationTarget(opts: {
   const { detail, actorCategory, project, entity, monsterBp } = opts;
   const trimmed = detail.trim();
   const lower = trimmed.toLowerCase();
+  const compact = lower.replace(/[^a-z0-9]/g, '');
+  const LOGIC_SLOT_ALIASES: Record<string, CustomClipSlot> = {
+    warmdrink: 'drink',
+    hotdrink: 'drink',
+    drink: 'drink',
+    coffee: 'drink',
+    tea: 'drink',
+    cocoa: 'drink',
+    sip: 'drink',
+    snack: 'eat',
+    eat: 'eat',
+    apple: 'eat',
+    chopwood: 'chopWood',
+    chop: 'chopWood',
+    gatherwood: 'gatherWood',
+    firewood: 'gatherWood',
+    lookaround: 'lookAround',
+    stretch: 'stretchYawn',
+    yawn: 'stretchYawn',
+    stretchyawn: 'stretchYawn',
+    greet: 'greetBow',
+    bow: 'greetBow',
+    greetbow: 'greetBow',
+    water: 'waterGarden',
+    watergarden: 'waterGarden',
+    pickfruit: 'pickFruit',
+    snowball: 'throwSnowball',
+    throwsnowball: 'throwSnowball',
+    iceskate: 'iceSkate',
+    warmup: 'warmUp',
+    listen: 'listenNod',
+    listennod: 'listenNod',
+  };
   const matchingSlotMeta = Object.values(MOTION_SLOT_META_BY_SLOT).find(
-    (m) => m.slot.toLowerCase() === lower || m.label.toLowerCase() === lower
+    (m) =>
+      m.slot.toLowerCase() === lower ||
+      m.slot.toLowerCase() === compact ||
+      m.label.toLowerCase() === lower ||
+      m.label.toLowerCase().replace(/[^a-z0-9]/g, '') === compact
   );
-  const slot: CustomClipSlot = matchingSlotMeta?.slot ?? 'interact';
+  const slot: CustomClipSlot =
+    LOGIC_SLOT_ALIASES[compact] ?? matchingSlotMeta?.slot ?? 'interact';
   const preset = resolveMotionPresetForRuntime({
     slot,
     customAnimName: trimmed,

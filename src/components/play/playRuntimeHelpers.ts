@@ -1,4 +1,4 @@
-import type * as THREE from 'three';
+import * as THREE from 'three';
 import type {
   BaddieAIConfig,
   BehaviorCard,
@@ -227,6 +227,9 @@ export interface RuntimeEntity {
   strollSkillEnabled?: boolean;
   autoHeadFocus?: boolean;
   strollState?: StrollRuntimeState;
+  homeArchetype?: 'auto' | 'cave' | 'hollow' | 'nest' | 'cabin' | 'rock';
+  villagerPropGroup?: THREE.Group | null;
+  villagerPropLastSlot?: string;
   chickenMode?: 'walk' | 'peck' | 'idle';
   chickenTimer?: number;
   chickenYaw?: number;
@@ -266,3 +269,175 @@ export interface RuntimeEntity {
   farAnimAccumDt?: number;
   farAnimSkip?: boolean;
 }
+
+const VILLAGER_PROP_SLOTS = new Set<string>([
+  'sweep',
+  'rake',
+  'hoe',
+  'waterGarden',
+  'chopWood',
+  'gatherWood',
+  'drink',
+  'eat',
+  'pickFruit',
+  'throwSnowball',
+]);
+
+import { createWarmDrinkCupMesh } from '../../three/procedural/warmDrinkCup';
+
+function createVillagerPropBundle(): THREE.Group {
+  const root = new THREE.Group();
+  root.name = 'VillagerHandPropRoot';
+
+  const woodMat = new THREE.MeshStandardMaterial({ color: '#8B5A2B', roughness: 0.78 });
+  const strawMat = new THREE.MeshStandardMaterial({ color: '#E3B963', roughness: 0.85 });
+  const ironMat = new THREE.MeshStandardMaterial({ color: '#7D8794', roughness: 0.42, metalness: 0.45 });
+  const tinMat = new THREE.MeshStandardMaterial({ color: '#4E9A74', roughness: 0.45, metalness: 0.25 });
+  const appleMat = new THREE.MeshStandardMaterial({ color: '#E13D3D', roughness: 0.38 });
+  const snowMat = new THREE.MeshStandardMaterial({ color: '#F3F8FF', roughness: 0.65 });
+
+  // 1. Broom (sweep)
+  const broom = new THREE.Group();
+  broom.name = 'prop_sweep';
+  const bHandle = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 1.05, 8), woodMat);
+  bHandle.position.set(0, -0.18, 0);
+  const bHead = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.28, 10), strawMat);
+  bHead.position.set(0, -0.74, 0);
+  broom.add(bHandle, bHead);
+  broom.rotation.x = 0.55;
+  root.add(broom);
+
+  // 2. Rake (rake)
+  const rake = new THREE.Group();
+  rake.name = 'prop_rake';
+  const rHandle = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 1.05, 8), woodMat);
+  rHandle.position.set(0, -0.18, 0);
+  const rBar = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.035, 0.04), ironMat);
+  rBar.position.set(0, -0.7, 0);
+  rake.add(rHandle, rBar);
+  rake.rotation.x = 0.58;
+  root.add(rake);
+
+  // 3. Hoe (hoe)
+  const hoe = new THREE.Group();
+  hoe.name = 'prop_hoe';
+  const hHandle = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.95, 8), woodMat);
+  hHandle.position.set(0, -0.12, 0);
+  const hBlade = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.04, 0.16), ironMat);
+  hBlade.position.set(0, -0.58, 0.08);
+  hoe.add(hHandle, hBlade);
+  hoe.rotation.x = 0.52;
+  root.add(hoe);
+
+  // 4. Watering can (waterGarden)
+  const can = new THREE.Group();
+  can.name = 'prop_waterGarden';
+  const cBody = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.12, 0.22, 12), tinMat);
+  const cSpout = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.026, 0.22, 8), tinMat);
+  cSpout.position.set(0, 0.03, 0.14);
+  cSpout.rotation.x = 0.72;
+  can.add(cBody, cSpout);
+  can.position.set(0, -0.08, 0.06);
+  root.add(can);
+
+  // 5. Woodcutter axe (chopWood)
+  const axe = new THREE.Group();
+  axe.name = 'prop_chopWood';
+  const aHandle = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.025, 0.78, 8), woodMat);
+  aHandle.position.set(0, 0.12, 0);
+  const aBlade = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.17, 0.22), ironMat);
+  aBlade.position.set(0, 0.42, 0.07);
+  axe.add(aHandle, aBlade);
+  axe.rotation.x = 0.45;
+  root.add(axe);
+
+  // 6. Firewood bundle (gatherWood)
+  const logs = new THREE.Group();
+  logs.name = 'prop_gatherWood';
+  for (let i = -1; i <= 1; i++) {
+    const log = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.048, 0.42, 8), woodMat);
+    log.rotation.z = Math.PI * 0.5;
+    log.position.set(0, -0.04 + Math.abs(i) * 0.04, i * 0.075);
+    logs.add(log);
+  }
+  root.add(logs);
+
+  // 7. Cozy kraft-paper coffee cup with black traveler lid (drink)
+  const coffeeCup = createWarmDrinkCupMesh({ mountMode: 'handGrip', scale: 1.0 });
+  root.add(coffeeCup);
+
+  // 8. Ripe apple / fruit (eat, pickFruit)
+  const apple = new THREE.Group();
+  apple.name = 'prop_eat';
+  const aSphere = new THREE.Mesh(new THREE.SphereGeometry(0.068, 10, 10), appleMat);
+  apple.add(aSphere);
+  apple.position.set(0, -0.04, 0.04);
+  root.add(apple);
+
+  // 9. Snowball (throwSnowball)
+  const snowball = new THREE.Group();
+  snowball.name = 'prop_throwSnowball';
+  const sSphere = new THREE.Mesh(new THREE.SphereGeometry(0.082, 10, 10), snowMat);
+  snowball.add(sSphere);
+  snowball.position.set(0, -0.04, 0.05);
+  root.add(snowball);
+
+  return root;
+}
+
+export function syncVillagerHandPropForSlot(
+  rt: RuntimeEntity,
+  slot: string,
+  drinkPropVisibleOverride?: boolean
+): void {
+  const needsProp = VILLAGER_PROP_SLOTS.has(slot);
+  if (!needsProp && !rt.villagerPropGroup) return;
+
+  if (rt.villagerPropLastSlot === slot) {
+    if (needsProp && rt.villagerPropGroup) {
+      rt.villagerPropGroup.visible =
+        slot === 'drink' && drinkPropVisibleOverride !== undefined
+          ? drinkPropVisibleOverride
+          : true;
+    }
+    return;
+  }
+  rt.villagerPropLastSlot = slot;
+
+  if (!needsProp) {
+    if (rt.villagerPropGroup) rt.villagerPropGroup.visible = false;
+    return;
+  }
+
+  if (!rt.villagerPropGroup) {
+    const bundle = createVillagerPropBundle();
+    let mountNode: THREE.Object3D | null = null;
+    if (rt.customInst?.proceduralRig) {
+      mountNode =
+        rt.customInst.proceduralRig.getRoleBoneNode('rightHand') ??
+        rt.customInst.proceduralRig.getRoleBoneNode('rightLowerArm');
+    } else if (rt.npcRig) {
+      mountNode = rt.npcRig.forearmR ?? rt.npcRig.armR;
+    } else if (rt.creatureHeroRig) {
+      mountNode = rt.creatureHeroRig.forearmR ?? rt.creatureHeroRig.armR;
+    }
+    if (!mountNode) {
+      mountNode = rt.mesh;
+      bundle.position.set(0.28, 0.88, 0.34);
+    }
+    mountNode.add(bundle);
+    rt.villagerPropGroup = bundle;
+  }
+
+  rt.villagerPropGroup.visible =
+    slot === 'drink' && drinkPropVisibleOverride !== undefined
+      ? drinkPropVisibleOverride
+      : true;
+  const targetPropName =
+    slot === 'pickFruit' ? 'prop_eat' : `prop_${slot}`;
+  for (const child of rt.villagerPropGroup.children) {
+    child.visible = child.name === targetPropName;
+  }
+}
+
+

@@ -140,6 +140,7 @@ export interface WaterSurfaceNodesParams {
  */
 export function createWaterSurfaceNodes(params: WaterSurfaceNodesParams) {
   const sharedU = getSharedBotwUniforms();
+  const snowU = getSharedSnowUniforms();
   const {
     waterDepthTex,
     waterDepthTexSize,
@@ -158,7 +159,13 @@ export function createWaterSurfaceNodes(params: WaterSurfaceNodesParams) {
     boundsFade = false,
   } = params;
 
-  const rippleAmp = float(0.032).mul(float(0.35).add(windRippleNode.mul(0.82)));
+  // Smooth freezing factor [0..1] as snow accumulates on the world
+  const iceFreeze = smoothstep(0.03, 0.26, snowU.uSnowCoverage);
+  const liquidWaveFactor = float(1.0).sub(iceFreeze.mul(0.97));
+
+  const rippleAmp = float(0.032)
+    .mul(float(0.35).add(windRippleNode.mul(0.82)))
+    .mul(liquidWaveFactor);
   const swellSpeed = waveSpeedNode.mul(1.25).add(0.35);
   const wv1 = sin(
     positionLocal.x.mul(0.24).add(positionLocal.z.mul(0.14)).add(timeNode.mul(swellSpeed))
@@ -172,7 +179,7 @@ export function createWaterSurfaceNodes(params: WaterSurfaceNodesParams) {
   const computeWaveNormalWorld = (wpXZ: any, tVal: any, withCapillary: boolean) => {
     const flowP = wpXZ.sub(flowVecNode.mul(tVal.mul(0.85)));
     const detailGain = mix(0.52, 1.12, sharedU.uWaterDetailLevel);
-    const slopeScale = float(0.42).add(windRippleNode.mul(0.88)).mul(detailGain);
+    const slopeScale = float(0.42).add(windRippleNode.mul(0.88)).mul(detailGain).mul(liquidWaveFactor);
 
     const ph1 = flowP.x.mul(0.34).add(flowP.y.mul(0.21)).add(tVal.mul(waveSpeedNode.mul(1.45).add(0.45)));
     const c1 = cos(ph1);
@@ -189,8 +196,12 @@ export function createWaterSurfaceNodes(params: WaterSurfaceNodesParams) {
     const dx3 = c3.mul(0.024).mul(sharedU.uWaterDetailLevel);
     const dz3 = c3.mul(-0.018).mul(sharedU.uWaterDetailLevel);
 
-    const dHx = dx1.add(dx2).add(dx3).mul(slopeScale);
-    const dHz = dz1.add(dz2).add(dz3).mul(slopeScale);
+    // Subtle static crystalline ice micro-facets when frozen
+    const iceFacetX = sin(wpXZ.x.mul(3.4).add(cos(wpXZ.y.mul(2.7)).mul(1.2))).mul(0.014).mul(iceFreeze);
+    const iceFacetZ = cos(wpXZ.y.mul(3.1).sub(sin(wpXZ.x.mul(2.9)).mul(1.2))).mul(0.014).mul(iceFreeze);
+
+    const dHx = dx1.add(dx2).add(dx3).mul(slopeScale).add(iceFacetX);
+    const dHz = dz1.add(dz2).add(dz3).mul(slopeScale).add(iceFacetZ);
     if (!withCapillary) {
       return normalize(vec3(dHx.negate(), float(1.0), dHz.negate()));
     }
@@ -198,7 +209,8 @@ export function createWaterSurfaceNodes(params: WaterSurfaceNodesParams) {
     const camDistXZ = length(vec2(cameraPosition.x, cameraPosition.z).sub(wpXZ));
     const closeCapillaryFade = float(1.0)
       .sub(smoothstep(10.0, 38.0, camDistXZ))
-      .mul(smoothstep(0.25, 0.8, sharedU.uWaterDetailLevel));
+      .mul(smoothstep(0.25, 0.8, sharedU.uWaterDetailLevel))
+      .mul(liquidWaveFactor);
     const capUv = wpXZ.mul(2.35).sub(flowVecNode.mul(timeNode.mul(1.85)));
     const capX = cos(capUv.x.mul(1.7).add(sin(capUv.y.mul(1.4)).mul(0.8)).add(timeNode.mul(2.8)))
       .mul(0.022)
@@ -268,29 +280,37 @@ export function createWaterSurfaceNodes(params: WaterSurfaceNodesParams) {
       .add(0.5);
     const flowStreak = smoothstep(0.52, 0.88, flowWave)
       .mul(float(0.08).add(min(float(0.22), flowStrength.mul(0.14))))
-      .mul(float(0.55).add(windRippleNode.mul(0.45)));
+      .mul(float(0.55).add(windRippleNode.mul(0.45)))
+      .mul(liquidWaveFactor);
 
     const causticLight = vec3(0.0).toVar();
-    If(waterDepth.lessThan(4.6).and(sharedU.uWaterDetailLevel.greaterThan(0.32)), () => {
-      const cUv1 = wpXZ.mul(0.62).sub(flowShift.mul(0.9)).add(vec2(timeNode.mul(0.18), timeNode.mul(-0.14)));
-      const cUv2 = wpXZ.mul(0.79).sub(flowShift.mul(1.15)).add(vec2(timeNode.mul(-0.16), timeNode.mul(0.2)));
-      const ca1 = abs(
-        sin(cUv1.x.add(sin(cUv1.y.mul(1.3)).mul(0.65))).mul(
-          sin(cUv1.y.add(cos(cUv1.x.mul(1.15)).mul(0.65)))
-        )
-      );
-      const ca2 = abs(
-        sin(cUv2.x.mul(1.27).sub(cos(cUv2.y.mul(1.35)).mul(0.55))).mul(
-          sin(cUv2.y.mul(1.19).add(sin(cUv2.x.mul(1.22)).mul(0.55)))
-        )
-      );
-      const causticRidge = pow(float(1.0).sub(clamp(min(ca1, ca2), 0.0, 1.0)), 4.6);
-      const causticMask = exp(waterDepth.negate().mul(0.42))
-        .mul(smoothstep(0.04, 0.24, waterDepth))
-        .mul(float(1.0).sub(sharedU.uNightFactor.mul(0.8)))
-        .mul(smoothstep(0.32, 0.78, sharedU.uWaterDetailLevel));
-      causticLight.assign(sharedU.uSunColor.mul(causticRidge).mul(causticMask).mul(0.34));
-    });
+    If(
+      waterDepth
+        .lessThan(4.6)
+        .and(sharedU.uWaterDetailLevel.greaterThan(0.32))
+        .and(iceFreeze.lessThan(0.85)),
+      () => {
+        const cUv1 = wpXZ.mul(0.62).sub(flowShift.mul(0.9)).add(vec2(timeNode.mul(0.18), timeNode.mul(-0.14)));
+        const cUv2 = wpXZ.mul(0.79).sub(flowShift.mul(1.15)).add(vec2(timeNode.mul(-0.16), timeNode.mul(0.2)));
+        const ca1 = abs(
+          sin(cUv1.x.add(sin(cUv1.y.mul(1.3)).mul(0.65))).mul(
+            sin(cUv1.y.add(cos(cUv1.x.mul(1.15)).mul(0.65)))
+          )
+        );
+        const ca2 = abs(
+          sin(cUv2.x.mul(1.27).sub(cos(cUv2.y.mul(1.35)).mul(0.55))).mul(
+            sin(cUv2.y.mul(1.19).add(sin(cUv2.x.mul(1.22)).mul(0.55)))
+          )
+        );
+        const causticRidge = pow(float(1.0).sub(clamp(min(ca1, ca2), 0.0, 1.0)), 4.6);
+        const causticMask = exp(waterDepth.negate().mul(0.42))
+          .mul(smoothstep(0.04, 0.24, waterDepth))
+          .mul(float(1.0).sub(sharedU.uNightFactor.mul(0.8)))
+          .mul(smoothstep(0.32, 0.78, sharedU.uWaterDetailLevel))
+          .mul(liquidWaveFactor);
+        causticLight.assign(sharedU.uSunColor.mul(causticRidge).mul(causticMask).mul(0.34));
+      }
+    );
 
     // 3. Reuse shared animated wave normal -> Planar atmospheric sky reflection, IOR refraction & solar sparkle
     const waveN = sharedWaveNormalWorld;
@@ -334,8 +354,8 @@ export function createWaterSurfaceNodes(params: WaterSurfaceNodesParams) {
     // 4. Organic shoreline & lapping wave foam (branch-gated to shallow shoreline < 2.0m)
     const shoreFoam = float(0.0).toVar();
     If(waterDepth.lessThan(2.05), () => {
-      const n1 = sin(wpXZ.x.mul(0.85).add(wpXZ.y.mul(0.65)).add(timeNode.mul(1.2))).mul(0.5).add(0.5);
-      const n2 = cos(wpXZ.x.mul(1.45).sub(wpXZ.y.mul(1.15)).sub(timeNode.mul(0.95))).mul(0.5).add(0.5);
+      const n1 = sin(wpXZ.x.mul(0.85).add(wpXZ.y.mul(0.65)).add(timeNode.mul(1.2).mul(liquidWaveFactor))).mul(0.5).add(0.5);
+      const n2 = cos(wpXZ.x.mul(1.45).sub(wpXZ.y.mul(1.15)).sub(timeNode.mul(0.95).mul(liquidWaveFactor))).mul(0.5).add(0.5);
       const organicNoise = mix(n1, n2, 0.5);
 
       const edgeFoam = float(1.0)
@@ -347,7 +367,7 @@ export function createWaterSurfaceNodes(params: WaterSurfaceNodesParams) {
       const rippleWave = smoothstep(
         0.44,
         0.86,
-        sin(waterDepth.mul(7.2).sub(timeNode.mul(2.45)).add(organicNoise.mul(2.5)))
+        sin(waterDepth.mul(7.2).sub(timeNode.mul(2.45).mul(liquidWaveFactor)).add(organicNoise.mul(2.5)))
           .mul(0.5)
           .add(0.5)
       );
@@ -369,15 +389,62 @@ export function createWaterSurfaceNodes(params: WaterSurfaceNodesParams) {
     }
 
     const foamTint = mix(vec3(0.92, 0.97, 1.0), sharedU.uSunColor, 0.12);
-    const finalRgb = min(mix(shadedWater, foamTint, shoreFoam.mul(0.76)), vec3(1.55));
+    const outRgb = min(mix(shadedWater, foamTint, shoreFoam.mul(0.76)), vec3(1.55)).toVar();
     const shoreAlpha = smoothstep(0.0, 0.38, waterDepth);
-    const finalAlpha = clamp(
+    const outAlpha = clamp(
       opacityNode.mul(mix(0.16, 1.0, shoreAlpha)).add(shoreFoam.mul(0.28)),
       0.0,
       1.0
-    );
+    ).toVar();
 
-    return vec4(finalRgb, finalAlpha);
+    // 5. Winter Frozen River & Stream Ice Sheet (glacial translucent ice, crystalline stress fractures & snow drift banks)
+    If(iceFreeze.greaterThan(0.002), () => {
+      const bankProximity = float(1.0).sub(smoothstep(0.04, 1.95, waterDepth));
+      const deepGlacialIce = vec3(0.58, 0.78, 0.91);
+      const paleFrostIce = vec3(0.81, 0.91, 0.98);
+      const baseIceCol = mix(deepGlacialIce, paleFrostIce, bankProximity.mul(0.75).add(0.18));
+
+      // Multi-scale stress fracture veins & crystalline rime patterns locked in world space
+      const nIce1 = sin(wpXZ.x.mul(0.42).add(cos(wpXZ.y.mul(0.37)).mul(1.6)))
+        .mul(cos(wpXZ.y.mul(0.46).sub(wpXZ.x.mul(0.29))))
+        .mul(0.5)
+        .add(0.5);
+      const nIce2 = sin(wpXZ.x.mul(1.38).sub(wpXZ.y.mul(1.14)).add(nIce1.mul(3.4)))
+        .mul(cos(wpXZ.x.mul(0.94).add(wpXZ.y.mul(1.52)).sub(nIce1.mul(2.6))))
+        .mul(0.5)
+        .add(0.5);
+      const crackLine1 = float(1.0).sub(smoothstep(0.0, 0.048, abs(nIce1.sub(0.5))));
+      const crackLine2 = float(1.0).sub(smoothstep(0.0, 0.055, abs(nIce2.sub(0.48)))).mul(0.65);
+      const frostVeins = clamp(crackLine1.add(crackLine2), 0.0, 1.0);
+
+      // Powdery snow drift patches across the ice + thick frosted rime along river/stream banks
+      const driftField = sin(wpXZ.x.mul(0.17).add(cos(wpXZ.y.mul(0.15)).mul(1.4)))
+        .mul(cos(wpXZ.y.mul(0.19).sub(wpXZ.x.mul(0.12))))
+        .mul(0.5)
+        .add(0.5);
+      const snowDriftOnIce = smoothstep(0.54, 0.84, driftField.mul(0.72).add(nIce1.mul(0.28))).mul(
+        smoothstep(0.15, 0.72, snowU.uSnowCoverage)
+      );
+      const bankSnowRim = float(1.0)
+        .sub(smoothstep(0.02, 0.68, waterDepth))
+        .mul(float(0.68).add(nIce2.mul(0.32)));
+      const snowCoatMask = clamp(max(snowDriftOnIce.mul(0.76), bankSnowRim.mul(0.92)), 0.0, 0.94);
+
+      const snowTintRgb = vec3(snowU.uSnowTint.r, snowU.uSnowTint.g, snowU.uSnowTint.b);
+      const iceWithVeins = mix(baseIceCol, vec3(0.94, 0.98, 1.0), frostVeins.mul(0.62));
+      const glossyIceRefl = mix(
+        iceWithVeins,
+        skyReflCol,
+        clamp(fresnel.mul(0.56).add(0.14), 0.0, 0.72)
+      );
+      const frozenSurfaceCol = mix(glossyIceRefl, snowTintRgb, snowCoatMask);
+
+      outRgb.assign(mix(outRgb, min(frozenSurfaceCol, vec3(1.45)), iceFreeze));
+      const frozenAlpha = clamp(smoothstep(0.0, 0.16, waterDepth).mul(0.96), 0.0, 0.97);
+      outAlpha.assign(mix(outAlpha, max(outAlpha, frozenAlpha), iceFreeze));
+    });
+
+    return vec4(outRgb, outAlpha);
   })();
 
   return { positionNode, normalNode, colorNode };

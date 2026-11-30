@@ -16,6 +16,7 @@ import {
   levelBoardToWorld,
   resolveHorizontalCollision,
   RiverCrossing,
+  sampleFrozenWaterIceSurfaceY,
   sampleLevelHeight,
   sampleTerrainHeight,
   sampleTerrainLayer,
@@ -61,12 +62,20 @@ export interface StrollWorldIndex {
   staticSeats: StrollSeatCandidate[];
 }
 
+export type VillageSeason = 'spring' | 'summer' | 'autumn' | 'winter';
+
+export type VillagerHomeArchetype = 'auto' | 'cave' | 'hollow' | 'nest' | 'cabin' | 'rock';
+
 export type StrollMode =
   | 'strolling'
   | 'pausing'
   | 'detourToSeat'
   | 'sitting'
-  | 'returnToRoad';
+  | 'returnToRoad'
+  | 'homeYardChore'
+  | 'socialEncounter'
+  | 'iceSkating'
+  | 'summerSwimming';
 
 export interface StrollRuntimeState {
   initialized: boolean;
@@ -76,8 +85,12 @@ export interface StrollRuntimeState {
   targetIndex: number;
   direction: 1 | -1;
   pauseTimer: number;
+  pauseTotalDuration: number;
+  pauseSlot: CustomClipSlot;
   nextPauseIn: number;
   sitTimer: number;
+  sitSubSlot: CustomClipSlot;
+  sitSubTimer: number;
   seatScanTimer: number;
   seatCooldown: number;
   skippedSeatUntil: Record<string, number>;
@@ -97,6 +110,19 @@ export interface StrollRuntimeState {
   waveTimer: number;
   waveCooldown: number;
   lastWavedTargetId: string | null;
+  homeChoreQueue: CustomClipSlot[];
+  homeChoreTimer: number;
+  homeChoreCooldown: number;
+  socialPartnerId: string | null;
+  socialTimer: number;
+  socialDuration: number;
+  socialCooldown: number;
+  seasonalWaypoints: StrollWaypoint[];
+  seasonalWpIndex: number;
+  seasonalTimer: number;
+  seasonalCooldown: number;
+  snowballCooldown: number;
+  pendingSnowballTarget: { targetX: number; targetY: number; targetZ: number } | null;
   elapsed: number;
 }
 
@@ -117,9 +143,12 @@ export interface StrollStepResult {
   moving: boolean;
   slot: CustomClipSlot;
   seatedWave: boolean;
+  overlayWave?: boolean;
+  drinkEpisodeDuration?: number;
   ambientGazeYaw: number;
   ambientGazePitch: number;
   ambientGazeWeight: number;
+  threwSnowball?: { targetX: number; targetY: number; targetZ: number };
 }
 
 export interface HeadFocusResult {
@@ -666,6 +695,255 @@ function buildRouteForCharacter(
   return { route: fallbackPts, homeIndex: 0, initialDir: 1 };
 }
 
+export function resolveActiveVillageSeason(level: GameLevel, elapsed = 0): VillageSeason {
+  if (level.weather === 'snow' || level.biome === 'snow') return 'winter';
+  if (level.weather === 'leaves' || level.sky === 'golden') return 'autumn';
+  if (level.weather === 'rain' || level.biome === 'meadow') return 'spring';
+  if (level.biome === 'desert' || level.biome === 'island') return 'summer';
+  // For open forest levels with clear weather, gently cycle through spring, summer, and autumn
+  const phase = Math.floor((elapsed % 180) / 60);
+  if (phase === 0) return 'spring';
+  if (phase === 1) return 'summer';
+  return 'autumn';
+}
+
+function buildHomeChoreQueue(
+  season: VillageSeason,
+  isNight: boolean,
+  homeArchetype: VillagerHomeArchetype = 'auto'
+): CustomClipSlot[] {
+  if (isNight && Math.random() < 0.55) {
+    return ['stretchYawn', 'sleep', 'wakeUp'];
+  }
+  const starter: CustomClipSlot = Math.random() < 0.45 ? 'wakeUp' : 'stretchYawn';
+  let middlePool: CustomClipSlot[];
+  if (season === 'winter') {
+    middlePool = ['chopWood', 'gatherWood', 'sweep', 'warmUp'];
+  } else if (season === 'autumn') {
+    middlePool = ['chopWood', 'gatherWood', 'rake', 'forage'];
+  } else if (season === 'spring') {
+    middlePool = ['pickFruit', 'hoe', 'waterGarden', 'sweep'];
+  } else {
+    middlePool = ['waterGarden', 'hoe', 'tinker', 'bask'];
+  }
+
+  if (homeArchetype === 'cave') {
+    middlePool = season === 'winter' || season === 'autumn'
+      ? ['chopWood', 'gatherWood', 'forage', 'sweep']
+      : ['forage', 'sweep', 'bask'];
+  } else if (homeArchetype === 'hollow' || homeArchetype === 'nest') {
+    middlePool = season === 'spring'
+      ? ['pickFruit', 'tinker', 'waterGarden']
+      : ['tinker', 'forage', 'lookAround'];
+  } else if (homeArchetype === 'cabin') {
+    middlePool = season === 'winter' || season === 'autumn'
+      ? ['chopWood', 'gatherWood', 'sweep', 'rake']
+      : ['sweep', 'hoe', 'waterGarden', 'tinker'];
+  } else if (homeArchetype === 'rock') {
+    middlePool = season === 'winter'
+      ? ['warmUp', 'forage']
+      : ['bask', 'forage', 'stretchYawn'];
+  }
+
+  const choreA = middlePool[Math.floor(Math.random() * middlePool.length)] ?? 'sweep';
+  const finisher: CustomClipSlot =
+    choreA === 'chopWood'
+      ? 'gatherWood'
+      : choreA === 'pickFruit' || choreA === 'forage'
+      ? 'eat'
+      : Math.random() < 0.5
+      ? 'drink'
+      : 'eat';
+  return [starter, choreA, finisher];
+}
+
+const HOLDING_OR_CHORE_PAUSE_SLOTS = new Set<CustomClipSlot>([
+  'drink',
+  'eat',
+  'chopWood',
+  'gatherWood',
+  'waterGarden',
+  'sweep',
+  'rake',
+  'hoe',
+  'pickFruit',
+]);
+
+function pickTrailPauseSlot(
+  season: VillageSeason,
+  nearStumpOrTrees: boolean,
+  hasNearbyPasserby: boolean
+): { slot: CustomClipSlot; duration: number; tossSnowball: boolean } {
+  if (season === 'winter') {
+    if (hasNearbyPasserby && Math.random() < 0.48) {
+      return { slot: 'throwSnowball', duration: 2.2, tossSnowball: true };
+    }
+    const r = Math.random();
+    if (r < 0.2) return { slot: 'drink', duration: randRange(10.5, 13.5), tossSnowball: false };
+    if (r < 0.44) return { slot: 'warmUp', duration: randRange(4.0, 6.4), tossSnowball: false };
+    if (r < 0.68 && nearStumpOrTrees) {
+      return {
+        slot: Math.random() < 0.55 ? 'chopWood' : 'gatherWood',
+        duration: randRange(4.8, 7.2),
+        tossSnowball: false,
+      };
+    }
+    return { slot: 'lookAround', duration: randRange(4.2, 6.8), tossSnowball: false };
+  }
+  if (season === 'autumn') {
+    const r = Math.random();
+    if (r < 0.34 && nearStumpOrTrees) {
+      return {
+        slot: Math.random() < 0.55 ? 'chopWood' : 'gatherWood',
+        duration: randRange(4.8, 7.4),
+        tossSnowball: false,
+      };
+    }
+    if (r < 0.5) return { slot: 'drink', duration: randRange(10.5, 13.5), tossSnowball: false };
+    if (r < 0.72) return { slot: 'forage', duration: randRange(4.4, 6.6), tossSnowball: false };
+    if (r < 0.85) return { slot: 'rake', duration: randRange(4.6, 6.8), tossSnowball: false };
+    return { slot: 'lookAround', duration: randRange(4.0, 6.5), tossSnowball: false };
+  }
+  if (season === 'spring') {
+    const r = Math.random();
+    if (r < 0.38) return { slot: 'pickFruit', duration: randRange(4.6, 7.0), tossSnowball: false };
+    if (r < 0.52) return { slot: 'drink', duration: randRange(10.5, 13.5), tossSnowball: false };
+    if (r < 0.72) return { slot: 'forage', duration: randRange(4.2, 6.4), tossSnowball: false };
+    if (r < 0.86) return { slot: 'waterGarden', duration: randRange(4.4, 6.5), tossSnowball: false };
+    return { slot: 'lookAround', duration: randRange(4.0, 6.4), tossSnowball: false };
+  }
+  // summer
+  const r = Math.random();
+  if (r < 0.32) return { slot: 'drink', duration: randRange(10.5, 13.5), tossSnowball: false };
+  if (r < 0.58) return { slot: 'forage', duration: randRange(4.2, 6.4), tossSnowball: false };
+  if (r < 0.76) return { slot: 'stretchYawn', duration: randRange(3.8, 5.6), tossSnowball: false };
+  return { slot: 'lookAround', duration: randRange(4.2, 6.8), tossSnowball: false };
+}
+
+function pickSeatedSubSlot(season: VillageSeason): { slot: CustomClipSlot; duration: number } {
+  const r = Math.random();
+  if (r < 0.42) return { slot: 'sitObserve', duration: randRange(14, 24) };
+  if (r < 0.64 && season !== 'winter') return { slot: 'bask', duration: randRange(12, 20) };
+  if (r < 0.80) {
+    const picked = Math.random() < 0.55 ? 'drink' : 'eat';
+    return {
+      slot: picked,
+      duration: picked === 'drink' ? randRange(10.5, 13.5) : randRange(7, 12),
+    };
+  }
+  if (r < 0.92) return { slot: 'sitNodOff', duration: randRange(10, 16) };
+  return { slot: 'sit', duration: randRange(12, 20) };
+}
+
+function tryBuildWinterIceSkateRoute(
+  world: StrollWorldIndex,
+  curX: number,
+  curZ: number
+): StrollWaypoint[] | null {
+  if (world.level.weather !== 'snow') return null;
+  let entryX = 0;
+  let entryZ = 0;
+  let foundEntry = false;
+  let bestDist = 13.5;
+
+  for (let a = 0; a < 16; a++) {
+    const ang = (a / 16) * Math.PI * 2;
+    for (let r = 3.2; r <= 12.5; r += 1.6) {
+      const px = curX + Math.sin(ang) * r;
+      const pz = curZ + Math.cos(ang) * r;
+      if (isPointInOrNearCave(world, px, pz)) continue;
+      const iceY = sampleFrozenWaterIceSurfaceY(world.level, px, pz);
+      if (iceY !== null && r < bestDist) {
+        bestDist = r;
+        entryX = px;
+        entryZ = pz;
+        foundEntry = true;
+      }
+    }
+  }
+  if (!foundEntry) return null;
+
+  const pts: StrollWaypoint[] = [{ x: entryX, z: entryZ }];
+  let cx = entryX;
+  let cz = entryZ;
+  let heading = Math.atan2(entryX - curX, entryZ - curZ) + Math.PI * 0.45;
+  for (let step = 0; step < 8; step++) {
+    let picked = false;
+    for (let k = -3; k <= 3; k++) {
+      const candAng = heading + k * 0.35;
+      const nx = cx + Math.sin(candAng) * 2.8;
+      const nz = cz + Math.cos(candAng) * 2.8;
+      if (isPointInOrNearCave(world, nx, nz)) continue;
+      if (sampleFrozenWaterIceSurfaceY(world.level, nx, nz) !== null) {
+        pts.push({ x: nx, z: nz });
+        cx = nx;
+        cz = nz;
+        heading = candAng;
+        picked = true;
+        break;
+      }
+    }
+    if (!picked) break;
+  }
+  if (pts.length < 3) return null;
+  return pts;
+}
+
+function tryBuildSummerSwimRoute(
+  world: StrollWorldIndex,
+  curX: number,
+  curZ: number
+): StrollWaypoint[] | null {
+  if (world.level.weather === 'snow' || world.envType !== 'openWorld') return null;
+  let entryX = 0;
+  let entryZ = 0;
+  let found = false;
+  let bestDist = 13.0;
+
+  for (let a = 0; a < 16; a++) {
+    const ang = (a / 16) * Math.PI * 2;
+    for (let r = 3.2; r <= 12.0; r += 1.5) {
+      const px = curX + Math.sin(ang) * r;
+      const pz = curZ + Math.cos(ang) * r;
+      if (isPointInOrNearCave(world, px, pz)) continue;
+      const groundY = sampleTerrainHeight(world.level.terrain, px, pz);
+      const inRiver = world.hasIslandRiver && IslandRiver.distanceTo(px, pz) < 2.6;
+      const inShallowWater = groundY < world.waterY - 0.12 && groundY > world.waterY - 1.85;
+      if ((inRiver || inShallowWater) && r < bestDist) {
+        bestDist = r;
+        entryX = px;
+        entryZ = pz;
+        found = true;
+      }
+    }
+  }
+  if (!found) return null;
+
+  const pts: StrollWaypoint[] = [{ x: entryX, z: entryZ }];
+  let cx = entryX;
+  let cz = entryZ;
+  let heading = Math.atan2(entryX - curX, entryZ - curZ) + Math.PI * 0.45;
+  for (let step = 0; step < 6; step++) {
+    for (let k = -3; k <= 3; k++) {
+      const candAng = heading + k * 0.38;
+      const nx = cx + Math.sin(candAng) * 2.3;
+      const nz = cz + Math.cos(candAng) * 2.3;
+      if (isPointInOrNearCave(world, nx, nz)) continue;
+      const groundY = sampleTerrainHeight(world.level.terrain, nx, nz);
+      const inRiver = world.hasIslandRiver && IslandRiver.distanceTo(nx, nz) < 2.8;
+      const inShallowWater = groundY < world.waterY - 0.1 && groundY > world.waterY - 2.1;
+      if (inRiver || inShallowWater) {
+        pts.push({ x: nx, z: nz });
+        cx = nx;
+        cz = nz;
+        heading = candAng;
+        break;
+      }
+    }
+  }
+  return pts.length >= 2 ? pts : null;
+}
+
 export function createStrollRuntimeState(): StrollRuntimeState {
   return {
     initialized: false,
@@ -675,8 +953,12 @@ export function createStrollRuntimeState(): StrollRuntimeState {
     targetIndex: 0,
     direction: 1,
     pauseTimer: 0,
+    pauseTotalDuration: 0,
+    pauseSlot: 'lookAround',
     nextPauseIn: randRange(9.5, 17.5),
     sitTimer: 0,
+    sitSubSlot: 'sitObserve',
+    sitSubTimer: randRange(12, 20),
     seatScanTimer: randRange(2.0, 4.5),
     seatCooldown: randRange(8.0, 15.0),
     skippedSeatUntil: {},
@@ -696,6 +978,19 @@ export function createStrollRuntimeState(): StrollRuntimeState {
     waveTimer: 0,
     waveCooldown: 0,
     lastWavedTargetId: null,
+    homeChoreQueue: [],
+    homeChoreTimer: 0,
+    homeChoreCooldown: randRange(18, 32),
+    socialPartnerId: null,
+    socialTimer: 0,
+    socialDuration: 0,
+    socialCooldown: randRange(6, 12),
+    seasonalWaypoints: [],
+    seasonalWpIndex: 0,
+    seasonalTimer: 0,
+    seasonalCooldown: randRange(12, 24),
+    snowballCooldown: 0,
+    pendingSnowballTarget: null,
     elapsed: 0,
   };
 }
@@ -722,6 +1017,27 @@ function findNearbyPasserby(
     const score = d - (a.isHero ? 1.2 : 0);
     if (score < bestScore) {
       bestScore = score;
+      best = a;
+    }
+  }
+  return best;
+}
+
+function findNearbyVillagerNeighbor(
+  selfId: string,
+  selfX: number,
+  selfZ: number,
+  actors: StrollActorSample[],
+  maxDist = 3.65
+): StrollActorSample | null {
+  let best: StrollActorSample | null = null;
+  let bestDist = maxDist;
+  for (let i = 0; i < actors.length; i++) {
+    const a = actors[i];
+    if (a.id === selfId || a.isHero) continue;
+    const d = Math.hypot(a.x - selfX, a.z - selfZ);
+    if (d < bestDist && d > 0.35) {
+      bestDist = d;
       best = a;
     }
   }
@@ -794,7 +1110,7 @@ function tryPickNearbySeat(
 }
 
 /**
- * Advances the Stroll Skill AI state machine for one frame.
+ * Advances the Stroll & Autonomous Storybook Village AI state machine for one frame.
  */
 export function stepStrollSkill(params: {
   world: StrollWorldIndex;
@@ -809,6 +1125,7 @@ export function stepStrollSkill(params: {
   actors: StrollActorSample[];
   dynamicStumps: DynamicStumpSample[];
   collisionCtx: CollisionFilterContext;
+  homeArchetype?: VillagerHomeArchetype;
 }): StrollStepResult {
   const { world, state, entityId, dt, actors, dynamicStumps, collisionCtx } = params;
   const safeDt = Math.min(0.08, Math.max(0.001, dt));
@@ -817,6 +1134,8 @@ export function stepStrollSkill(params: {
   let curX = params.x;
   let curZ = params.z;
   let curYaw = params.yaw;
+  const activeSeason = resolveActiveVillageSeason(world.level, state.elapsed);
+  const isNight = world.level.sky === 'night' || world.level.biome === 'night';
 
   if (!state.initialized) {
     const built = buildRouteForCharacter(world, curX, curZ);
@@ -836,6 +1155,10 @@ export function stepStrollSkill(params: {
   if (state.seatCooldown > 0) state.seatCooldown = Math.max(0, state.seatCooldown - safeDt);
   if (state.waveCooldown > 0) state.waveCooldown = Math.max(0, state.waveCooldown - safeDt);
   if (state.waveTimer > 0) state.waveTimer = Math.max(0, state.waveTimer - safeDt);
+  if (state.homeChoreCooldown > 0) state.homeChoreCooldown = Math.max(0, state.homeChoreCooldown - safeDt);
+  if (state.socialCooldown > 0) state.socialCooldown = Math.max(0, state.socialCooldown - safeDt);
+  if (state.seasonalCooldown > 0) state.seasonalCooldown = Math.max(0, state.seasonalCooldown - safeDt);
+  if (state.snowballCooldown > 0) state.snowballCooldown = Math.max(0, state.snowballCooldown - safeDt);
 
   const strollSpeed = THREE.MathUtils.clamp(params.baseSpeed * 0.42, 1.35, 2.15);
 
@@ -846,7 +1169,7 @@ export function stepStrollSkill(params: {
       state.gazeYaw = randRange(-0.68, 0.68);
       state.gazePitch = randRange(-0.22, 0.14);
       state.gazeTimer = randRange(3.2, 6.4);
-    } else if (state.mode === 'pausing') {
+    } else if (state.mode === 'pausing' || state.mode === 'homeYardChore') {
       state.gazeYaw = randRange(-0.72, 0.72);
       state.gazePitch = randRange(-0.18, 0.12);
       state.gazeTimer = randRange(1.9, 3.6);
@@ -861,7 +1184,8 @@ export function stepStrollSkill(params: {
     tx: number,
     tz: number,
     speed: number,
-    allowGrassBankBuffer = 2.4
+    allowGrassBankBuffer = 2.4,
+    allowWaterOrIce = false
   ): { movedDist: number; arrived: boolean; blocked: boolean } => {
     const dx = tx - curX;
     const dz = tz - curZ;
@@ -877,7 +1201,10 @@ export function stepStrollSkill(params: {
     const propX = curX + (dx / dist) * step;
     const propZ = curZ + (dz / dist) * step;
 
-    if (!isStrollPointSafe(world, propX, propZ, allowGrassBankBuffer)) {
+    if (!allowWaterOrIce && !isStrollPointSafe(world, propX, propZ, allowGrassBankBuffer)) {
+      return { movedDist: 0, arrived: false, blocked: true };
+    }
+    if (allowWaterOrIce && isPointInOrNearCave(world, propX, propZ)) {
       return { movedDist: 0, arrived: false, blocked: true };
     }
 
@@ -889,7 +1216,7 @@ export function stepStrollSkill(params: {
       false,
       collisionCtx
     );
-    if (!isStrollPointSafe(world, resX, resZ, allowGrassBankBuffer - 0.2)) {
+    if (!allowWaterOrIce && !isStrollPointSafe(world, resX, resZ, allowGrassBankBuffer - 0.2)) {
       return { movedDist: 0, arrived: false, blocked: true };
     }
 
@@ -906,6 +1233,13 @@ export function stepStrollSkill(params: {
   // --- STATE 1: SITTING ON ROCK / LOG / STUMP ---
   if (state.mode === 'sitting' && state.activeSeat) {
     state.sitTimer -= safeDt;
+    state.sitSubTimer -= safeDt;
+    if (state.sitSubTimer <= 0) {
+      const nextSub = pickSeatedSubSlot(activeSeason);
+      state.sitSubSlot = nextSub.slot;
+      state.sitSubTimer = nextSub.duration;
+    }
+
     curX = THREE.MathUtils.damp(curX, state.sitWorldX, 10, safeDt);
     curZ = THREE.MathUtils.damp(curZ, state.sitWorldZ, 10, safeDt);
     const yawDiff = normalizeAngle(state.seatOutwardYaw - curYaw);
@@ -935,7 +1269,7 @@ export function stepStrollSkill(params: {
         z: curZ,
         yaw: curYaw,
         moving: false,
-        slot: 'idle',
+        slot: 'stretchYawn',
         seatedWave: false,
         ambientGazeYaw: 0,
         ambientGazePitch: 0,
@@ -949,22 +1283,24 @@ export function stepStrollSkill(params: {
       z: curZ,
       yaw: curYaw,
       moving: false,
-      slot: 'sit',
+      slot: state.sitSubSlot || 'sitObserve',
       seatedWave: state.waveTimer > 0,
+      drinkEpisodeDuration: state.sitSubSlot === 'drink' ? 12.0 : undefined,
       ambientGazeYaw: state.gazeYaw,
       ambientGazePitch: state.gazePitch,
-      ambientGazeWeight: 0.9,
+      ambientGazeWeight: state.sitSubSlot === 'sitNodOff' ? 0.25 : 0.9,
     };
   }
 
   // --- STATE 2: WALKING ON GRASS TO A NEARBY ROCK / LOG / STUMP ---
   if (state.mode === 'detourToSeat' && state.activeSeat) {
-    // Approach just in front of the seat center (where we'll sit)
     const mv = moveToward(state.sitWorldX, state.sitWorldZ, strollSpeed * 0.9, 2.2);
     if (mv.arrived) {
       state.mode = 'sitting';
-      // Sit for a few minutes (2.0 to 3.5 minutes) watching the world & scenery!
       state.sitTimer = randRange(120, 210);
+      const firstSub = pickSeatedSubSlot(activeSeason);
+      state.sitSubSlot = firstSub.slot;
+      state.sitSubTimer = firstSub.duration;
       state.gazeTimer = randRange(2.0, 4.0);
       state.waveTimer = 0;
       state.waveCooldown = 1.5;
@@ -974,7 +1310,7 @@ export function stepStrollSkill(params: {
         z: state.sitWorldZ,
         yaw: state.seatOutwardYaw,
         moving: false,
-        slot: 'sit',
+        slot: state.sitSubSlot,
         seatedWave: false,
         ambientGazeYaw: state.gazeYaw,
         ambientGazePitch: state.gazePitch,
@@ -983,11 +1319,13 @@ export function stepStrollSkill(params: {
     }
     if (mv.blocked) {
       state.stuckTimer += safeDt;
-      // If close enough to the rock/log/stump collider (rocks have collision radius!), hop up and sit!
       const distToSeatCenter = Math.hypot(state.activeSeat.x - curX, state.activeSeat.z - curZ);
       if (distToSeatCenter <= state.activeSeat.radius + 1.15) {
         state.mode = 'sitting';
         state.sitTimer = randRange(120, 210);
+        const firstSub = pickSeatedSubSlot(activeSeason);
+        state.sitSubSlot = firstSub.slot;
+        state.sitSubTimer = firstSub.duration;
         state.gazeTimer = randRange(2.0, 4.0);
         state.waveTimer = 0;
         state.waveCooldown = 1.5;
@@ -997,7 +1335,7 @@ export function stepStrollSkill(params: {
           z: state.sitWorldZ,
           yaw: state.seatOutwardYaw,
           moving: false,
-          slot: 'sit',
+          slot: state.sitSubSlot,
           seatedWave: false,
           ambientGazeYaw: state.gazeYaw,
           ambientGazePitch: state.gazePitch,
@@ -1028,10 +1366,17 @@ export function stepStrollSkill(params: {
     };
   }
 
-  // --- STATE 3: RETURNING FROM GRASS SEAT BACK TO ROAD ---
+  // --- STATE 3: RETURNING FROM GRASS / ICE / WATER BACK TO ROAD ---
   if (state.mode === 'returnToRoad') {
-    const mv = moveToward(state.returnRoadX, state.returnRoadZ, strollSpeed * 0.95, 2.2);
-    if (mv.arrived || state.stuckTimer > 2.6) {
+    const onIceNow = sampleFrozenWaterIceSurfaceY(world.level, curX, curZ) !== null;
+    const mv = moveToward(
+      state.returnRoadX,
+      state.returnRoadZ,
+      strollSpeed * 0.95,
+      2.0,
+      true
+    );
+    if (mv.arrived || state.stuckTimer > 2.8) {
       state.mode = 'strolling';
       state.stuckTimer = 0;
       state.nextPauseIn = randRange(10, 18);
@@ -1040,13 +1385,18 @@ export function stepStrollSkill(params: {
     } else {
       state.stuckTimer = Math.max(0, state.stuckTimer - safeDt * 2);
     }
+    const surfY =
+      onIceNow
+        ? (sampleFrozenWaterIceSurfaceY(world.level, curX, curZ) ??
+            sampleLevelHeight(world.level, curX, curZ))
+        : sampleLevelHeight(world.level, curX, curZ);
     return {
       x: curX,
-      y: sampleLevelHeight(world.level, curX, curZ) + params.elevationY,
+      y: surfY + params.elevationY,
       z: curZ,
       yaw: curYaw,
       moving: mv.movedDist > 0.001,
-      slot: mv.movedDist > 0.001 ? 'walk' : 'idle',
+      slot: mv.movedDist > 0.001 ? (onIceNow ? 'iceSkate' : 'walk') : 'idle',
       seatedWave: false,
       ambientGazeYaw: 0,
       ambientGazePitch: 0,
@@ -1054,18 +1404,34 @@ export function stepStrollSkill(params: {
     };
   }
 
-  // --- STATE 4: PAUSING ALONG THE ROAD TO LOOK AROUND ---
-  if (state.mode === 'pausing') {
-    state.pauseTimer -= safeDt;
+  // --- STATE 4: HOME & YARD CHORES AT VILLAGER HOME ANCHOR ---
+  if (state.mode === 'homeYardChore') {
+    state.homeChoreTimer -= safeDt;
+    const activeChoreSlot: CustomClipSlot = state.homeChoreQueue[0] ?? 'sweep';
     const passerby = findNearbyPasserby(entityId, curX, curZ, curYaw, actors, 6.8);
-    if (passerby && state.waveTimer <= 0 && state.waveCooldown <= 0) {
+    if (passerby && state.waveTimer <= 0 && state.waveCooldown <= 0 && activeChoreSlot !== 'sleep') {
       state.waveTimer = 2.6;
       state.waveCooldown = 12.0;
       state.lastWavedTargetId = passerby.id;
     }
-    if (state.pauseTimer <= 0 && state.waveTimer <= 0) {
-      state.mode = 'strolling';
-      state.nextPauseIn = randRange(10.5, 19.0);
+    if (state.homeChoreTimer <= 0) {
+      state.homeChoreQueue.shift();
+      if (state.homeChoreQueue.length > 0) {
+        const nextChore = state.homeChoreQueue[0];
+        state.homeChoreTimer =
+          nextChore === 'sleep'
+            ? randRange(10, 16)
+            : nextChore === 'wakeUp' || nextChore === 'stretchYawn'
+            ? randRange(3.2, 4.8)
+            : nextChore === 'drink'
+            ? randRange(10.5, 13.5)
+            : randRange(5.5, 8.8);
+        state.pauseTotalDuration = state.homeChoreTimer;
+      } else {
+        state.mode = 'strolling';
+        state.homeChoreCooldown = randRange(42, 75);
+        state.nextPauseIn = randRange(10, 18);
+      }
     }
     return {
       x: curX,
@@ -1073,23 +1439,280 @@ export function stepStrollSkill(params: {
       z: curZ,
       yaw: curYaw,
       moving: false,
-      slot: state.waveTimer > 0 ? 'wave' : 'idle',
+      slot: activeChoreSlot,
       seatedWave: false,
-      ambientGazeYaw: state.gazeYaw,
-      ambientGazePitch: state.gazePitch,
-      ambientGazeWeight: 0.85,
+      overlayWave: state.waveTimer > 0 && activeChoreSlot !== 'sleep',
+      drinkEpisodeDuration: activeChoreSlot === 'drink' ? (state.pauseTotalDuration || 12.0) : undefined,
+      ambientGazeYaw: state.gazeYaw * 0.4,
+      ambientGazePitch: state.gazePitch * 0.4,
+      ambientGazeWeight: activeChoreSlot === 'sleep' ? 0 : 0.45,
     };
   }
 
-  // --- STATE 5: STROLLING ALONG ROAD / TRAIL / BRIDGES ---
+  // --- STATE 5: FRIENDLY TRAIL ENCOUNTER WITH ANOTHER VILLAGER ---
+  if (state.mode === 'socialEncounter') {
+    state.socialTimer -= safeDt;
+    const partner = actors.find((a) => a.id === state.socialPartnerId);
+    if (partner) {
+      const desiredYaw = Math.atan2(partner.x - curX, partner.z - curZ);
+      const yawDiff = normalizeAngle(desiredYaw - curYaw);
+      curYaw = normalizeAngle(curYaw + yawDiff * Math.min(1, safeDt * 6.5));
+    }
+    const elapsedSocial = Math.max(0, state.socialDuration - state.socialTimer);
+    const isSpeakerFirst = !state.socialPartnerId || entityId < state.socialPartnerId;
+    let socialSlot: CustomClipSlot = 'talk';
+    let launchedSnowball: { targetX: number; targetY: number; targetZ: number } | undefined;
+
+    if (elapsedSocial < 2.2) {
+      if (activeSeason === 'winter' && partner && state.snowballCooldown <= 0 && isSpeakerFirst) {
+        socialSlot = 'throwSnowball';
+        state.snowballCooldown = 18;
+        launchedSnowball = {
+          targetX: partner.x,
+          targetY: partner.y + partner.eyeHeight * 0.72,
+          targetZ: partner.z,
+        };
+      } else {
+        socialSlot = isSpeakerFirst ? 'wave' : 'greetBow';
+      }
+    } else if (elapsedSocial < 5.4) {
+      socialSlot = isSpeakerFirst ? 'talk' : 'listenNod';
+    } else if (elapsedSocial < 8.6) {
+      socialSlot = isSpeakerFirst ? 'listenNod' : 'talk';
+    } else if (state.socialTimer > 1.5) {
+      socialSlot = 'laugh';
+    } else {
+      socialSlot = 'wave';
+    }
+
+    if (state.socialTimer <= 0 || !partner) {
+      state.mode = 'strolling';
+      state.socialPartnerId = null;
+      state.socialCooldown = randRange(24, 42);
+      state.nextPauseIn = randRange(10, 18);
+    }
+
+    return {
+      x: curX,
+      y: sampleLevelHeight(world.level, curX, curZ) + params.elevationY,
+      z: curZ,
+      yaw: curYaw,
+      moving: false,
+      slot: socialSlot,
+      seatedWave: false,
+      ambientGazeYaw: 0,
+      ambientGazePitch: 0,
+      ambientGazeWeight: 0,
+      threwSnowball: launchedSnowball,
+    };
+  }
+
+  // --- STATE 6: WINTER ICE SKATING ON FROZEN RIVER / STREAM ---
+  if (state.mode === 'iceSkating') {
+    state.seasonalTimer -= safeDt;
+    if (world.level.weather !== 'snow' || state.seasonalTimer <= 0 || state.seasonalWaypoints.length === 0) {
+      state.mode = 'returnToRoad';
+      state.seasonalCooldown = randRange(38, 65);
+      state.stuckTimer = 0;
+    } else {
+      const wp = state.seasonalWaypoints[state.seasonalWpIndex] ?? state.seasonalWaypoints[0];
+      const mv = moveToward(wp.x, wp.z, strollSpeed * 1.42, 0, true);
+      if (mv.arrived) {
+        state.seasonalWpIndex = (state.seasonalWpIndex + 1) % state.seasonalWaypoints.length;
+      } else if (mv.blocked) {
+        state.stuckTimer += safeDt;
+        if (state.stuckTimer > 1.8) {
+          state.mode = 'returnToRoad';
+          state.seasonalCooldown = randRange(35, 55);
+          state.stuckTimer = 0;
+        }
+      }
+    }
+    const iceY =
+      sampleFrozenWaterIceSurfaceY(world.level, curX, curZ) ??
+      sampleLevelHeight(world.level, curX, curZ);
+    return {
+      x: curX,
+      y: iceY + params.elevationY,
+      z: curZ,
+      yaw: curYaw,
+      moving: true,
+      slot: 'iceSkate',
+      seatedWave: false,
+      ambientGazeYaw: state.gazeYaw * 0.35,
+      ambientGazePitch: 0,
+      ambientGazeWeight: 0.3,
+    };
+  }
+
+  // --- STATE 7: SUMMER SWIMMING IN RIVER / STREAM ---
+  if (state.mode === 'summerSwimming') {
+    state.seasonalTimer -= safeDt;
+    if (world.level.weather === 'snow' || state.seasonalTimer <= 0 || state.seasonalWaypoints.length === 0) {
+      state.mode = 'returnToRoad';
+      state.seasonalCooldown = randRange(44, 75);
+      state.stuckTimer = 0;
+    } else {
+      const wp = state.seasonalWaypoints[state.seasonalWpIndex] ?? state.seasonalWaypoints[0];
+      const mv = moveToward(wp.x, wp.z, strollSpeed * 0.78, 0, true);
+      if (mv.arrived) {
+        state.seasonalWpIndex = (state.seasonalWpIndex + 1) % state.seasonalWaypoints.length;
+      } else if (mv.blocked) {
+        state.stuckTimer += safeDt;
+        if (state.stuckTimer > 1.8) {
+          state.mode = 'returnToRoad';
+          state.seasonalCooldown = randRange(40, 65);
+          state.stuckTimer = 0;
+        }
+      }
+    }
+    const groundY = sampleLevelHeight(world.level, curX, curZ);
+    const swimSurfaceY = Math.max(groundY, world.waterY - 0.32);
+    return {
+      x: curX,
+      y: swimSurfaceY + params.elevationY,
+      z: curZ,
+      yaw: curYaw,
+      moving: true,
+      slot: 'swim',
+      seatedWave: false,
+      ambientGazeYaw: state.gazeYaw * 0.3,
+      ambientGazePitch: 0,
+      ambientGazeWeight: 0.25,
+    };
+  }
+
+  // --- STATE 8: PAUSING ALONG THE ROAD FOR LIVING-WORLD & SEASONAL MOMENTS ---
+  if (state.mode === 'pausing') {
+    state.pauseTimer -= safeDt;
+    const passerby = findNearbyPasserby(entityId, curX, curZ, curYaw, actors, 6.8);
+    if (passerby && state.waveTimer <= 0 && state.waveCooldown <= 0 && state.pauseSlot !== 'throwSnowball') {
+      state.waveTimer = 2.6;
+      state.waveCooldown = 12.0;
+      state.lastWavedTargetId = passerby.id;
+    }
+    const snowballNow = state.pendingSnowballTarget ?? undefined;
+    state.pendingSnowballTarget = null;
+
+    if (state.pauseTimer <= 0 && state.waveTimer <= 0) {
+      // If we just picked fruit or foraged, enjoy eating it before walking on!
+      if (state.pauseSlot === 'pickFruit' || state.pauseSlot === 'forage') {
+        state.pauseSlot = 'eat';
+        state.pauseTimer = randRange(3.2, 4.8);
+        state.pauseTotalDuration = state.pauseTimer;
+      } else if (state.pauseSlot === 'chopWood') {
+        state.pauseSlot = 'gatherWood';
+        state.pauseTimer = randRange(4.0, 5.6);
+        state.pauseTotalDuration = state.pauseTimer;
+      } else {
+        state.mode = 'strolling';
+        state.nextPauseIn = randRange(10.5, 19.0);
+      }
+    }
+    const activePauseSlot = state.pauseSlot || 'lookAround';
+    const isHoldingOrChore = HOLDING_OR_CHORE_PAUSE_SLOTS.has(activePauseSlot);
+    const keepActionSlot = isHoldingOrChore || state.waveTimer <= 0;
+    return {
+      x: curX,
+      y: sampleLevelHeight(world.level, curX, curZ) + params.elevationY,
+      z: curZ,
+      yaw: curYaw,
+      moving: false,
+      slot: keepActionSlot ? activePauseSlot : 'wave',
+      seatedWave: false,
+      overlayWave: isHoldingOrChore && state.waveTimer > 0,
+      drinkEpisodeDuration: activePauseSlot === 'drink' ? (state.pauseTotalDuration || 12.0) : undefined,
+      ambientGazeYaw: state.gazeYaw,
+      ambientGazePitch: state.gazePitch,
+      ambientGazeWeight: activePauseSlot === 'lookAround' || activePauseSlot === 'idle' || activePauseSlot === 'drink' ? 0.85 : 0.4,
+      threwSnowball: snowballNow,
+    };
+  }
+
+  // --- STATE 9: STROLLING ALONG ROAD / TRAIL / BRIDGES ---
   const onBridgeNow = isPointOnBridge(world, curX, curZ, 0.9);
 
-  // Periodic pause to look around (never stop in the middle of a bridge)
   if (!onBridgeNow) {
+    // 1. Check for a friendly trail encounter with another villager passing nearby
+    if (state.socialCooldown <= 0) {
+      const neighbor = findNearbyVillagerNeighbor(entityId, curX, curZ, actors, 3.6);
+      if (neighbor) {
+        state.mode = 'socialEncounter';
+        state.socialPartnerId = neighbor.id;
+        state.socialDuration = randRange(9.5, 13.5);
+        state.socialTimer = state.socialDuration;
+        curYaw = Math.atan2(neighbor.x - curX, neighbor.z - curZ);
+        return {
+          x: curX,
+          y: sampleLevelHeight(world.level, curX, curZ) + params.elevationY,
+          z: curZ,
+          yaw: curYaw,
+          moving: false,
+          slot: entityId < neighbor.id ? 'wave' : 'greetBow',
+          seatedWave: false,
+          ambientGazeYaw: 0,
+          ambientGazePitch: 0,
+          ambientGazeWeight: 0,
+        };
+      }
+    }
+
+    // 2. Check for seasonal Winter Ice Skating or Summer River Swimming when passing near water/ice
+    if (state.seasonalCooldown <= 0) {
+      if (activeSeason === 'winter' && world.level.weather === 'snow') {
+        const skatePts = tryBuildWinterIceSkateRoute(world, curX, curZ);
+        if (skatePts) {
+          state.returnRoadX = curX;
+          state.returnRoadZ = curZ;
+          state.seasonalWaypoints = skatePts;
+          state.seasonalWpIndex = 0;
+          state.seasonalTimer = randRange(18, 28);
+          state.mode = 'iceSkating';
+          state.stuckTimer = 0;
+        } else {
+          state.seasonalCooldown = 8.0;
+        }
+      } else if (activeSeason === 'summer' && Math.random() < 0.35) {
+        const swimPts = tryBuildSummerSwimRoute(world, curX, curZ);
+        if (swimPts) {
+          state.returnRoadX = curX;
+          state.returnRoadZ = curZ;
+          state.seasonalWaypoints = swimPts;
+          state.seasonalWpIndex = 0;
+          state.seasonalTimer = randRange(16, 24);
+          state.mode = 'summerSwimming';
+          state.stuckTimer = 0;
+        } else {
+          state.seasonalCooldown = 10.0;
+        }
+      }
+    }
+
+    // 3. Periodic pause for human moments & seasonal trail activities
     state.nextPauseIn -= safeDt;
     if (state.nextPauseIn <= 0) {
+      const nearStump =
+        dynamicStumps.some((st) => Math.hypot(st.x - curX, st.z - curZ) < 11) ||
+        world.staticSeats.some((s) => (s.kind === 'stump' || s.kind === 'log') && Math.hypot(s.x - curX, s.z - curZ) < 11);
+      const passerby = findNearbyPasserby(entityId, curX, curZ, curYaw, actors, 10.5);
+      const pickedPause = pickTrailPauseSlot(
+        activeSeason,
+        nearStump || true,
+        Boolean(passerby && state.snowballCooldown <= 0)
+      );
       state.mode = 'pausing';
-      state.pauseTimer = randRange(4.2, 8.2);
+      state.pauseSlot = pickedPause.slot;
+      state.pauseTimer = pickedPause.duration;
+      state.pauseTotalDuration = pickedPause.duration;
+      if (pickedPause.tossSnowball && passerby) {
+        state.snowballCooldown = 16;
+        curYaw = Math.atan2(passerby.x - curX, passerby.z - curZ);
+        state.pendingSnowballTarget = {
+          targetX: passerby.x,
+          targetY: passerby.y + passerby.eyeHeight * 0.72,
+          targetZ: passerby.z,
+        };
+      }
       state.gazeYaw = randRange(-0.68, 0.68);
       state.gazePitch = randRange(-0.16, 0.1);
       state.gazeTimer = randRange(2.0, 3.6);
@@ -1099,15 +1722,17 @@ export function stepStrollSkill(params: {
         z: curZ,
         yaw: curYaw,
         moving: false,
-        slot: 'idle',
+        slot: state.pauseSlot,
         seatedWave: false,
+        overlayWave: false,
+        drinkEpisodeDuration: state.pauseSlot === 'drink' ? state.pauseTotalDuration : undefined,
         ambientGazeYaw: state.gazeYaw,
         ambientGazePitch: state.gazePitch,
-        ambientGazeWeight: 0.85,
+        ambientGazeWeight: 0.75,
       };
     }
 
-    // Periodically look for a nice nearby rock, log, or stump to sit on (randomly, not every one)
+    // 4. Periodically look for a nice nearby rock, log, or stump to sit on (randomly, not every one)
     if (state.seatCooldown <= 0) {
       state.seatScanTimer -= safeDt;
       if (state.seatScanTimer <= 0) {
@@ -1160,6 +1785,7 @@ export function stepStrollSkill(params: {
   const mv = moveToward(targetWp.x, targetWp.z, strollSpeed, 2.2);
 
   if (mv.arrived) {
+    const arrivedAtHome = state.targetIndex === state.homeIndex;
     const nextIdx = state.targetIndex + state.direction;
     if (nextIdx < 0 || nextIdx >= state.route.length) {
       // Reached the end of the road/trail — pause to take in the view, turn around, walk back & begin again!
@@ -1170,18 +1796,32 @@ export function stepStrollSkill(params: {
         state.route.length - 1
       );
       state.mode = 'pausing';
-      state.pauseTimer = randRange(3.2, 6.0);
+      state.pauseSlot = 'lookAround';
+      state.pauseTimer = randRange(3.8, 6.4);
+      state.pauseTotalDuration = state.pauseTimer;
       state.gazeYaw = randRange(-0.6, 0.6);
       state.gazePitch = randRange(-0.14, 0.08);
     } else {
       state.targetIndex = nextIdx;
+    }
+
+    // When returning to or passing through their home anchor, perform their home/yard chores & daily routine!
+    if (arrivedAtHome && state.homeChoreCooldown <= 0 && !onBridgeNow) {
+      state.homeChoreQueue = buildHomeChoreQueue(
+        activeSeason,
+        isNight,
+        params.homeArchetype ?? 'auto'
+      );
+      const firstChore = state.homeChoreQueue[0];
+      state.homeChoreTimer = firstChore === 'drink' ? randRange(10.5, 13.5) : randRange(4.8, 7.6);
+      state.pauseTotalDuration = state.homeChoreTimer;
+      state.mode = 'homeYardChore';
     }
     state.stuckTimer = 0;
   } else if (mv.blocked) {
     state.stuckTimer += safeDt;
     if (state.stuckTimer > 1.65) {
       state.stuckTimer = 0;
-      // Try stepping one waypoint further along the trail, or reverse if at end / blocked by water/cave
       const skipIdx = state.targetIndex + state.direction;
       if (
         skipIdx >= 0 &&

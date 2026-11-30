@@ -158,6 +158,17 @@ import {
   WorldDomainInspector,
 } from '../world/WorldDomainInspector';
 import { WorldGuidanceBanner } from '../world/WorldGuidanceBanner';
+import { MAKER_ASSET_DRAG_MIME } from '../world/LeftAssetsPanel';
+import {
+  AtmosphereButtonGraphic,
+  BuildingHouseIcon,
+  CharacterShapeIcon,
+  MAKER_HERO_DRAG_MIME,
+  PropChairIcon,
+  getEntityMarkerKey,
+  isBuildingEntity,
+  isCharacterEntityKind,
+} from '../world/castSymbolUtils';
 import {
   WorldLeftCreationPanel,
   type LeftCreationTab,
@@ -387,23 +398,77 @@ export const WorldStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     () =>
       (currentLevel?.entities ?? []).filter(
         (e) =>
-          (e.kind === 'hero' || e.kind === 'npc' || e.kind === 'baddie') &&
+          isCharacterEntityKind(e.kind) &&
           (!searchQ || e.name.toLowerCase().includes(searchQ))
       ),
     [currentLevel?.entities, searchQ]
+  );
+
+  const orderedCharacterIds = useMemo(() => {
+    const ids: string[] = [];
+    const seen = new Set<string>();
+    for (const a of store.customAssets) {
+      if (a.category === 'character' && !seen.has(a.id)) {
+        seen.add(a.id);
+        ids.push(a.id);
+      }
+    }
+    for (const ent of currentLevel?.entities ?? []) {
+      if (isCharacterEntityKind(ent.kind)) {
+        const key = getEntityMarkerKey(ent);
+        if (!seen.has(key)) {
+          seen.add(key);
+          ids.push(key);
+        }
+      }
+    }
+    return ids;
+  }, [store.customAssets, currentLevel?.entities]);
+
+  const placedCharacterAssetIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const ent of currentLevel?.entities ?? []) {
+      if (ent.customAssetId) set.add(ent.customAssetId);
+    }
+    return set;
+  }, [currentLevel?.entities]);
+
+  const unplacedCharacterAssets = useMemo(
+    () =>
+      store.customAssets.filter(
+        (a) =>
+          a.category === 'character' &&
+          !placedCharacterAssetIds.has(a.id) &&
+          (!searchQ || a.name.toLowerCase().includes(searchQ))
+      ),
+    [store.customAssets, placedCharacterAssetIds, searchQ]
   );
 
   const objectsInLevel = useMemo(
     () =>
       (currentLevel?.entities ?? []).filter(
         (e) =>
-          e.kind !== 'hero' &&
-          e.kind !== 'npc' &&
-          e.kind !== 'baddie' &&
+          !isCharacterEntityKind(e.kind) &&
           (!searchQ || e.name.toLowerCase().includes(searchQ))
       ),
     [currentLevel?.entities, searchQ]
   );
+
+  const { propsInLevel, buildingsInLevel } = useMemo(() => {
+    const propsList: LevelEntity[] = [];
+    const buildingsList: LevelEntity[] = [];
+    for (const ent of objectsInLevel) {
+      const custom = ent.customAssetId
+        ? store.customAssets.find((a) => a.id === ent.customAssetId) ?? undefined
+        : undefined;
+      if (isBuildingEntity(ent, custom)) {
+        buildingsList.push(ent);
+      } else {
+        propsList.push(ent);
+      }
+    }
+    return { propsInLevel: propsList, buildingsInLevel: buildingsList };
+  }, [objectsInLevel, store.customAssets]);
 
   const waterBodiesInLevel = useMemo(
     () =>
@@ -776,7 +841,7 @@ export const WorldStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       setPlacePlatformerModuleId(null);
       store.setSelectedEntityID(null);
       if (tool === 'terrain' || tool === 'add') setTool('move');
-      if (leftActiveTab !== 'atmosphere') setLeftActiveTab('atmosphere');
+      setLeftPanelOpen(true);
       return;
     }
     publishGuidanceHint(null);
@@ -876,7 +941,7 @@ export const WorldStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       x: wx,
       y: wy + 1.1,
       z: wz,
-      distance: 18,
+      distance: isCharacterEntityKind(ent.kind) ? 10 : 15,
     });
   };
 
@@ -908,7 +973,7 @@ export const WorldStage: React.FC<{ store: MakerStore }> = ({ store }) => {
       x: wx,
       y: wy + 1.1,
       z: wz,
-      distance: 18,
+      distance: 10,
     });
   };
 
@@ -962,6 +1027,7 @@ export const WorldStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             }}
             onCollapsePanel={() => setLeftPanelOpen(false)}
             activePlacementAssetId={activePlacementAssetId}
+            onFocusPlacedEntity={focusEntity}
             onSelectPlacementAsset={(assetId) => {
               if (isWorldMapScope) {
                 const targetRegion = wmRegions[0] ?? store.addWorldLandRegion('Land 1');
@@ -1011,50 +1077,60 @@ export const WorldStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               type="text"
               value={contentsSearch}
               onChange={(e) => setContentsSearch(e.target.value)}
-              placeholder="Search characters, objects, lakes, caves…"
+              placeholder="Search characters, objects, buildings…"
               className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#1F2430] text-xs font-medium border border-slate-200/60 dark:border-white/[0.06] focus:outline-none focus:ring-2 focus:ring-[#7C5CFF]"
             />
           </div>
 
           {/* Grouped Scene Contents */}
           <div className="space-y-3">
-            {(showHeroInContents || actorsInLevel.length > 0) && (
+            {(showHeroInContents || actorsInLevel.length > 0 || unplacedCharacterAssets.length > 0) && (
               <div className="space-y-1">
                 <div className="flex items-center justify-between text-[10px] font-extrabold uppercase tracking-wider text-slate-400 dark:text-[#7D859B] px-1">
                   <span>Cast &amp; NPCs</span>
                   <span className="tabular-nums">
-                    {(showHeroInContents ? 1 : 0) + actorsInLevel.length}
+                    {(currentLevel.hasStart && showHeroInContents ? 1 : 0) + actorsInLevel.length} placed
                   </span>
                 </div>
                 <div className="space-y-1">
                   {showHeroInContents && (() => {
                     const heroSelected = store.selectedEntityID === HERO_START_ENTITY_ID;
                     const placingHeroNow = activeTool === 'add' && dropPreset === 'heroStart';
+                    const heroPlaced = currentLevel.hasStart;
                     return (
                       <div
-                        className={`w-full flex items-center gap-1.5 px-2 py-1.5 rounded-xl text-xs font-semibold transition-colors ${
+                        draggable
+                        onDragStart={(e) => {
+                          e.dataTransfer.setData(MAKER_HERO_DRAG_MIME, HERO_START_ENTITY_ID);
+                          e.dataTransfer.setData('text/plain', currentProject.heroName);
+                          e.dataTransfer.effectAllowed = 'copy';
+                        }}
+                        className={`w-full flex items-center gap-1.5 px-2 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-grab active:cursor-grabbing ${
                           heroSelected || placingHeroNow
-                            ? 'bg-[#7C5CFF]/15 text-[#7C5CFF]'
-                            : 'hover:bg-slate-100 dark:hover:bg-[#1F2430]'
+                            ? 'bg-[#7C5CFF]/15 border-[#7C5CFF] text-[#7C5CFF]'
+                            : heroPlaced
+                            ? 'bg-violet-500/8 border-violet-500/30 text-slate-900 dark:text-white hover:bg-violet-500/14'
+                            : 'bg-slate-50/70 dark:bg-[#1B1F2B]/50 border-slate-200/60 dark:border-white/[0.06] text-slate-500 dark:text-[#8E96AB] hover:border-slate-300 dark:hover:border-white/20'
                         }`}
+                        title={
+                          heroPlaced
+                            ? `Click to magnify map to ${currentProject.heroName}, or drag to reposition`
+                            : `Drag ${currentProject.heroName} onto the map to place`
+                        }
                       >
                         <button
                           type="button"
-                          onClick={() => focusHeroStart(false)}
+                          onClick={() => focusHeroStart(!heroPlaced)}
                           className="flex items-center gap-2 flex-1 min-w-0 text-left"
                         >
-                          <AssetThumbnail
-                            customAsset={heroCustomAsset}
-                            hero={{
-                              body: currentProject.heroBody,
-                              colors: currentProject.heroColors,
-                            }}
-                            size={24}
-                            rounded="rounded-lg"
-                          />
+                          <CharacterShapeIcon isHero size={22} />
                           <span className="truncate flex-1">{currentProject.heroName}</span>
-                          <span className="text-[10px] text-[#7C5CFF] font-bold shrink-0">
-                            {currentLevel.hasStart ? 'Hero' : 'Unplaced'}
+                          <span
+                            className={`text-[10px] font-bold shrink-0 ${
+                              heroPlaced ? 'text-[#7C5CFF]' : 'text-slate-400 dark:text-[#7D859B]'
+                            }`}
+                          >
+                            {heroPlaced ? 'On map' : 'Unplaced'}
                           </span>
                         </button>
                         <button
@@ -1075,24 +1151,80 @@ export const WorldStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                   })()}
                   {actorsInLevel.map((ent) => {
                     const active = ent.id === store.selectedEntityID;
-                    const custom = ent.customAssetId
-                      ? store.customAssets.find((a) => a.id === ent.customAssetId) ?? null
-                      : null;
+                    const markerKey = getEntityMarkerKey(ent);
                     return (
                       <button
                         key={ent.id}
                         type="button"
+                        draggable={Boolean(ent.customAssetId)}
+                        onDragStart={(e) => {
+                          if (!ent.customAssetId) return;
+                          e.dataTransfer.setData(MAKER_ASSET_DRAG_MIME, ent.customAssetId);
+                          e.dataTransfer.setData('text/plain', ent.name);
+                          e.dataTransfer.effectAllowed = 'copy';
+                        }}
                         onClick={() => focusEntity(ent)}
-                        className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-xl text-left text-xs font-semibold transition-colors ${
+                        title={`Click to magnify map to ${ent.name}`}
+                        className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-xl text-left text-xs font-semibold border transition-colors ${
                           active
-                            ? 'bg-[#7C5CFF]/15 text-[#7C5CFF]'
-                            : 'hover:bg-slate-100 dark:hover:bg-[#1F2430]'
+                            ? 'bg-[#7C5CFF]/15 border-[#7C5CFF] text-[#7C5CFF]'
+                            : 'bg-emerald-500/8 border-emerald-500/30 text-slate-900 dark:text-white hover:bg-emerald-500/14'
                         }`}
                       >
-                        <AssetThumbnail entity={ent} customAsset={custom} size={24} rounded="rounded-lg" />
+                        <CharacterShapeIcon
+                          seedId={markerKey}
+                          orderedIds={orderedCharacterIds}
+                          size={22}
+                        />
                         <span className="truncate flex-1">{ent.name}</span>
-                        <span className="text-[10px] text-slate-400 dark:text-[#7D859B]">
-                          {ent.isBuddy ? 'Buddy' : EntityKindMeta[ent.kind].title}
+                        <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold shrink-0">
+                          {ent.isBuddy ? 'Buddy · On map' : `${EntityKindMeta[ent.kind].title} · On map`}
+                        </span>
+                      </button>
+                    );
+                  })}
+                  {unplacedCharacterAssets.map((asset) => {
+                    const armed = activePlacementAssetId === asset.id;
+                    return (
+                      <button
+                        key={asset.id}
+                        type="button"
+                        draggable
+                        onDragStart={(e) => {
+                          e.dataTransfer.setData(MAKER_ASSET_DRAG_MIME, asset.id);
+                          e.dataTransfer.setData('text/plain', asset.name);
+                          e.dataTransfer.effectAllowed = 'copy';
+                        }}
+                        onClick={() => {
+                          if (isWorldMapScope) {
+                            const targetRegion = wmRegions[0] ?? store.addWorldLandRegion('Land 1');
+                            if (targetRegion) {
+                              store.enterWorldEditorScope(targetRegion.levelId);
+                            }
+                          }
+                          setActivePlacementAssetId(asset.id);
+                          setPlaceFxTemplateId(null);
+                          setPlacePlatformerModuleId(null);
+                          setAddPaletteMode('entities');
+                          setDropCustomAssetId(asset.id);
+                          setTool('add');
+                          store.setActiveWorldDomain('select');
+                        }}
+                        title={`Drag ${asset.name} onto the map, or click to arm placement`}
+                        className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-xl text-left text-xs font-semibold border transition-colors cursor-grab active:cursor-grabbing ${
+                          armed
+                            ? 'bg-[#20B46A]/15 border-[#20B46A] text-slate-900 dark:text-white'
+                            : 'bg-slate-50/70 dark:bg-[#1B1F2B]/50 border-slate-200/60 dark:border-white/[0.06] text-slate-500 dark:text-[#8E96AB] hover:border-slate-300 dark:hover:border-white/20'
+                        }`}
+                      >
+                        <CharacterShapeIcon
+                          seedId={asset.id}
+                          orderedIds={orderedCharacterIds}
+                          size={22}
+                        />
+                        <span className="truncate flex-1">{asset.name}</span>
+                        <span className="text-[10px] text-slate-400 dark:text-[#7D859B] shrink-0">
+                          {armed ? 'Click map' : 'Unplaced'}
                         </span>
                       </button>
                     );
@@ -1101,31 +1233,31 @@ export const WorldStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               </div>
             )}
 
-            {objectsInLevel.length > 0 && (
+            {propsInLevel.length > 0 && (
               <div className="space-y-1">
                 <div className="flex items-center justify-between text-[10px] font-extrabold uppercase tracking-wider text-slate-400 dark:text-[#7D859B] px-1">
-                  <span>Objects, Buildings &amp; Props</span>
-                  <span className="tabular-nums">{objectsInLevel.length}</span>
+                  <span>Objects &amp; Props</span>
+                  <span className="tabular-nums">{propsInLevel.length}</span>
                 </div>
-                <div className="space-y-1 max-h-48 overflow-y-auto maker-scroll">
-                  {objectsInLevel.map((ent) => {
+                <div className="space-y-1 max-h-44 overflow-y-auto maker-scroll">
+                  {propsInLevel.map((ent) => {
                     const active = ent.id === store.selectedEntityID;
-                    const custom = ent.customAssetId
-                      ? store.customAssets.find((a) => a.id === ent.customAssetId) ?? null
-                      : null;
                     return (
                       <button
                         key={ent.id}
                         type="button"
                         onClick={() => focusEntity(ent)}
-                        className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-xl text-left text-xs font-semibold transition-colors ${
+                        className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-xl text-left text-xs font-semibold border transition-colors ${
                           active
-                            ? 'bg-[#7C5CFF]/15 text-[#7C5CFF]'
-                            : 'hover:bg-slate-100 dark:hover:bg-[#1F2430]'
+                            ? 'bg-[#7C5CFF]/15 border-[#7C5CFF] text-[#7C5CFF]'
+                            : 'bg-amber-900/6 dark:bg-amber-950/20 border-amber-800/25 text-slate-900 dark:text-white hover:bg-amber-900/12'
                         }`}
                       >
-                        <AssetThumbnail entity={ent} customAsset={custom} size={24} rounded="rounded-lg" />
+                        <PropChairIcon size={22} />
                         <span className="truncate flex-1">{ent.name}</span>
+                        <span className="text-[10px] text-[#8B5A2B] dark:text-amber-400/90 font-bold shrink-0">
+                          On map
+                        </span>
                       </button>
                     );
                   })}
@@ -1133,113 +1265,31 @@ export const WorldStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               </div>
             )}
 
-            {envType === 'openWorld' && waterBodiesInLevel.length > 0 && (
+            {buildingsInLevel.length > 0 && (
               <div className="space-y-1">
                 <div className="flex items-center justify-between text-[10px] font-extrabold uppercase tracking-wider text-slate-400 dark:text-[#7D859B] px-1">
-                  <span>Water Bodies</span>
-                  <span className="tabular-nums">{waterBodiesInLevel.length}</span>
+                  <span>Buildings</span>
+                  <span className="tabular-nums">{buildingsInLevel.length}</span>
                 </div>
-                <div className="space-y-1">
-                  {waterBodiesInLevel.map((wb) => {
-                    const active = store.selectedWaterBodyId === wb.id && store.activeWorldDomain === 'water';
+                <div className="space-y-1 max-h-44 overflow-y-auto maker-scroll">
+                  {buildingsInLevel.map((ent) => {
+                    const active = ent.id === store.selectedEntityID;
                     return (
                       <button
-                        key={wb.id}
+                        key={ent.id}
                         type="button"
-                        onClick={() => {
-                          store.setSelectedEntityID(null);
-                          store.setSelectedWaterBodyId(wb.id);
-                          store.setActiveWorldDomain('water');
-                          store.focusCameraOnWorldPoint({
-                            id: wb.id,
-                            x: wb.center[0],
-                            y: 0,
-                            z: wb.center[1],
-                            distance: 32,
-                          });
-                        }}
-                        className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-xl text-left text-xs font-semibold transition-colors ${
+                        onClick={() => focusEntity(ent)}
+                        className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-xl text-left text-xs font-semibold border transition-colors ${
                           active
-                            ? 'bg-[#0EA5E9]/15 text-[#0284C7] dark:text-[#38BDF8]'
-                            : 'hover:bg-slate-100 dark:hover:bg-[#1F2430]'
+                            ? 'bg-[#7C5CFF]/15 border-[#7C5CFF] text-[#7C5CFF]'
+                            : 'bg-slate-500/10 border-slate-500/30 text-slate-900 dark:text-white hover:bg-slate-500/16'
                         }`}
                       >
-                        <span
-                          className="w-3 h-3 rounded-full shrink-0 border border-black/15"
-                          style={{ backgroundColor: wb.waterColor }}
-                        />
-                        <span className="truncate flex-1">{wb.name}</span>
-                        <span className="text-[10px] uppercase opacity-70">{wb.kind}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {envType === 'openWorld' && (cavesInLevel.length > 0 || roadsInLevel.length > 0) && (
-              <div className="space-y-1">
-                <div className="flex items-center justify-between text-[10px] font-extrabold uppercase tracking-wider text-slate-400 dark:text-[#7D859B] px-1">
-                  <span>Caves &amp; Trails</span>
-                  <span className="tabular-nums">{cavesInLevel.length + roadsInLevel.length}</span>
-                </div>
-                <div className="space-y-1">
-                  {cavesInLevel.map((c, idx) => {
-                    const active = store.selectedCaveId === c.id && store.activeWorldDomain === 'caves';
-                    return (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() => {
-                          store.setSelectedEntityID(null);
-                          store.setSelectedCaveId(c.id);
-                          store.setActiveWorldDomain('caves');
-                          store.focusCameraOnWorldPoint({
-                            id: c.id,
-                            x: c.x,
-                            y: sampleTerrainHeight(terrain, c.x, c.z) + 1.5,
-                            z: c.z,
-                            distance: 22,
-                          });
-                        }}
-                        className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-xl text-left text-xs font-semibold ${
-                          active
-                            ? 'bg-[#A855F7]/15 text-[#A855F7]'
-                            : 'hover:bg-slate-100 dark:hover:bg-[#1F2430]'
-                        }`}
-                      >
-                        <Mountain size={13} className="text-[#A855F7] shrink-0" />
-                        <span className="truncate flex-1">{c.name || `Cave Grotto ${idx + 1}`}</span>
-                      </button>
-                    );
-                  })}
-                  {roadsInLevel.map((r) => {
-                    const active = store.selectedRoadId === r.id && store.activeWorldDomain === 'dirtRoads';
-                    const midPt = r.points[Math.floor(r.points.length / 2)] ?? [0, 0];
-                    return (
-                      <button
-                        key={r.id}
-                        type="button"
-                        onClick={() => {
-                          store.setSelectedEntityID(null);
-                          store.setSelectedRoadId(r.id);
-                          store.setActiveWorldDomain('dirtRoads');
-                          store.focusCameraOnWorldPoint({
-                            id: r.id,
-                            x: midPt[0],
-                            y: sampleTerrainHeight(terrain, midPt[0], midPt[1]) + 1.5,
-                            z: midPt[1],
-                            distance: 28,
-                          });
-                        }}
-                        className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-xl text-left text-xs font-semibold ${
-                          active
-                            ? 'bg-[#C2854E]/18 text-[#C2854E]'
-                            : 'hover:bg-slate-100 dark:hover:bg-[#1F2430]'
-                        }`}
-                      >
-                        <Route size={13} className="text-[#C2854E] shrink-0" />
-                        <span className="truncate flex-1">{r.name}</span>
+                        <BuildingHouseIcon size={22} />
+                        <span className="truncate flex-1">{ent.name}</span>
+                        <span className="text-[10px] text-slate-500 dark:text-slate-400 font-bold shrink-0">
+                          On map
+                        </span>
                       </button>
                     );
                   })}
@@ -2610,133 +2660,136 @@ export const WorldStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         }`}
       >
         {/* Docked Top Viewport Control Bar (never overlaps the map or 3D scene) */}
-        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-white dark:bg-[#151822] border border-slate-200/80 dark:border-white/[0.08]">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {!showLeftPanel && (
-              <button
-                type="button"
-                onClick={() => setLeftPanelOpen(true)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-extrabold bg-[#6D4AFF]/12 text-[#6D4AFF] dark:text-[#C4B5FD] border border-[#6D4AFF]/25 whitespace-nowrap"
-              >
-                <PanelLeftOpen size={13} />
-                <span>{isWorldMapScope ? 'World Brushes' : 'Build Tools'}</span>
-              </button>
-            )}
-
-            {envType === 'openWorld' && (
-              <div className="inline-flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-[#10131C] border border-slate-200/80 dark:border-white/[0.08]">
+        <div className="shrink-0 flex items-stretch justify-between gap-2.5 px-2.5 py-1.5 rounded-xl bg-white dark:bg-[#151822] border border-slate-200/80 dark:border-white/[0.08]">
+          <div className="flex-1 min-w-0 flex flex-col justify-center gap-1.5">
+            {/* Row 1: Viewport mode & camera framing */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {!showLeftPanel && (
                 <button
                   type="button"
-                  onClick={() => {
-                    store.setWorldViewMode('3d');
-                    publishGuidanceHint({
-                      badge: 'Viewport',
-                      title: '3D View Active',
-                      detail: 'Right-drag or Alt-drag to orbit, scroll to zoom, and sculpt or drop items directly in 3D.',
-                    });
-                  }}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-extrabold transition-colors whitespace-nowrap ${
-                    store.worldViewMode === '3d'
-                      ? 'bg-[#6D4AFF] text-white'
-                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                  }`}
+                  onClick={() => setLeftPanelOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-extrabold bg-[#6D4AFF]/12 text-[#6D4AFF] dark:text-[#C4B5FD] border border-[#6D4AFF]/25 whitespace-nowrap"
                 >
-                  <Eye size={13} />
-                  <span>3D View</span>
+                  <PanelLeftOpen size={13} />
+                  <span>{isWorldMapScope ? 'World Brushes' : 'Build Tools'}</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    store.setWorldViewMode('2d');
-                    if (store.activeWorldDomain === 'buildings') {
-                      store.setActiveWorldDomain('select');
-                    }
-                    if (tool === 'add' && addPaletteMode === 'blocks') {
-                      setTool('move');
-                    }
-                    publishGuidanceHint({
-                      badge: 'Viewport',
-                      title: '2D Top-Down Map View',
-                      detail: isWorldMapScope
-                        ? 'Paint continents and colored territories directly from above. Double-click any Land to open it.'
-                        : 'Paint terrain, water, caves, and roads from above. Shift+Drag pans and Scroll zooms.',
-                    });
-                  }}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-extrabold transition-colors whitespace-nowrap ${
-                    store.worldViewMode === '2d'
-                      ? 'bg-[#16A34A] text-white'
-                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                  }`}
-                >
-                  <MapIcon size={13} />
-                  <span>2D Map</span>
-                </button>
-              </div>
-            )}
+              )}
 
-            {store.worldViewMode === '3d' ? (
-              <>
-                <div className="inline-flex items-center gap-0.5 p-0.5 rounded-xl bg-slate-100 dark:bg-[#12151E] border border-slate-200/80 dark:border-white/[0.08] text-slate-700 dark:text-white">
-                  <Compass size={12} className="mx-1.5 text-slate-400" />
-                  {(
-                    [
-                      { id: 'iso', label: 'Iso' },
-                      { id: 'top', label: 'Top' },
-                      { id: 'north', label: 'N' },
-                      { id: 'east', label: 'E' },
-                    ] as const
-                  ).map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => {
-                        setCameraPresetRequest({ preset: p.id, nonce: Date.now() + Math.random() });
-                        publishGuidanceHint({
-                          badge: 'Camera',
-                          title: `${p.label} Camera View`,
-                          detail: 'Snapped camera framing. Right-drag to orbit freely or press Lock Angle (L) to keep it fixed.',
-                        });
-                      }}
-                      className="px-2 py-1 rounded-lg text-[10px] font-extrabold hover:bg-slate-200/70 dark:hover:bg-white/15 transition-colors"
-                    >
-                      {p.label}
-                    </button>
-                  ))}
+              {envType === 'openWorld' && (
+                <div className="inline-flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-[#10131C] border border-slate-200/80 dark:border-white/[0.08]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      store.setWorldViewMode('3d');
+                      publishGuidanceHint({
+                        badge: 'Viewport',
+                        title: '3D View Active',
+                        detail: 'Right-drag or Alt-drag to orbit, scroll to zoom, and sculpt or drop items directly in 3D.',
+                      });
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-extrabold transition-colors whitespace-nowrap ${
+                      store.worldViewMode === '3d'
+                        ? 'bg-[#6D4AFF] text-white'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    <Eye size={13} />
+                    <span>3D View</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      store.setWorldViewMode('2d');
+                      if (store.activeWorldDomain === 'buildings') {
+                        store.setActiveWorldDomain('select');
+                      }
+                      if (tool === 'add' && addPaletteMode === 'blocks') {
+                        setTool('move');
+                      }
+                      publishGuidanceHint({
+                        badge: 'Viewport',
+                        title: '2D Top-Down Map View',
+                        detail: isWorldMapScope
+                          ? 'Paint continents and colored territories directly from above. Double-click any Land to open it.'
+                          : 'Paint terrain, water, caves, and roads from above. Shift+Drag pans and Scroll zooms.',
+                      });
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-extrabold transition-colors whitespace-nowrap ${
+                      store.worldViewMode === '2d'
+                        ? 'bg-[#16A34A] text-white'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    <MapIcon size={13} />
+                    <span>2D Map</span>
+                  </button>
                 </div>
+              )}
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    const nextLocked = !store.cameraAngleLocked;
-                    store.setCameraAngleLocked(nextLocked);
-                    publishGuidanceHint({
-                      badge: 'Camera',
-                      title: nextLocked ? 'Camera Angle Locked' : 'Camera Angle Unlocked',
-                      detail: nextLocked
-                        ? 'Orbit rotation is locked so brushing and dropping props never shifts your view (press L to unlock).'
-                        : 'Free camera orbit restored. Right-drag or middle-drag to rotate around your land.',
-                    });
-                  }}
-                  title="Lock camera orbit/pan while placing details (Shortcut: L)"
-                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold border transition-colors whitespace-nowrap ${
-                    store.cameraAngleLocked
-                      ? 'bg-[#F59E0B] border-[#F59E0B] text-white'
-                      : 'bg-slate-100 dark:bg-[#12151E] border-slate-200/80 dark:border-white/[0.08] text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white'
-                  }`}
-                >
-                  {store.cameraAngleLocked ? <Lock size={11} /> : <Unlock size={11} />}
-                  <span>{store.cameraAngleLocked ? 'Angle Locked (L)' : 'Lock Angle (L)'}</span>
-                </button>
-              </>
-            ) : (
-              <span className="hidden xl:inline text-[11px] font-medium text-slate-500 dark:text-[#8E96AB] pl-1">
-                Shift+Drag or Right-Drag to pan · Scroll to zoom
-                {isWorldMapScope ? ' · Double-click a Land to edit' : ''}
-              </span>
-            )}
-          </div>
+              {store.worldViewMode === '3d' ? (
+                <>
+                  <div className="inline-flex items-center gap-0.5 p-0.5 rounded-xl bg-slate-100 dark:bg-[#12151E] border border-slate-200/80 dark:border-white/[0.08] text-slate-700 dark:text-white">
+                    <Compass size={12} className="mx-1.5 text-slate-400" />
+                    {(
+                      [
+                        { id: 'iso', label: 'Iso' },
+                        { id: 'top', label: 'Top' },
+                        { id: 'north', label: 'N' },
+                        { id: 'east', label: 'E' },
+                      ] as const
+                    ).map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => {
+                          setCameraPresetRequest({ preset: p.id, nonce: Date.now() + Math.random() });
+                          publishGuidanceHint({
+                            badge: 'Camera',
+                            title: `${p.label} Camera View`,
+                            detail: 'Snapped camera framing. Right-drag to orbit freely or press Lock Angle (L) to keep it fixed.',
+                          });
+                        }}
+                        className="px-2 py-1 rounded-lg text-[10px] font-extrabold hover:bg-slate-200/70 dark:hover:bg-white/15 transition-colors"
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
 
-          <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextLocked = !store.cameraAngleLocked;
+                      store.setCameraAngleLocked(nextLocked);
+                      publishGuidanceHint({
+                        badge: 'Camera',
+                        title: nextLocked ? 'Camera Angle Locked' : 'Camera Angle Unlocked',
+                        detail: nextLocked
+                          ? 'Orbit rotation is locked so brushing and dropping props never shifts your view (press L to unlock).'
+                          : 'Free camera orbit restored. Right-drag or middle-drag to rotate around your land.',
+                      });
+                    }}
+                    title="Lock camera orbit/pan while placing details (Shortcut: L)"
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold border transition-colors whitespace-nowrap ${
+                      store.cameraAngleLocked
+                        ? 'bg-[#F59E0B] border-[#F59E0B] text-white'
+                        : 'bg-slate-100 dark:bg-[#12151E] border-slate-200/80 dark:border-white/[0.08] text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {store.cameraAngleLocked ? <Lock size={11} /> : <Unlock size={11} />}
+                    <span>{store.cameraAngleLocked ? 'Angle Locked (L)' : 'Lock Angle (L)'}</span>
+                  </button>
+                </>
+              ) : (
+                <span className="hidden xl:inline text-[11px] font-medium text-slate-500 dark:text-[#8E96AB] pl-1">
+                  Shift+Drag or Right-Drag to pan · Scroll to zoom
+                  {isWorldMapScope ? ' · Double-click a Land to edit' : ''}
+                </span>
+              )}
+            </div>
+
+            {/* Row 2: Hints, New, Map, Land selector */}
+            <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={() => setHintsEnabled(!hintsEnabled)}
@@ -3041,7 +3094,39 @@ export const WorldStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                 </>
               )}
             </div>
+            </div>
           </div>
+
+          {/* Prominent 2-row tall curved-edge Atmosphere button on the very right */}
+          {!isWorldMapScope && (
+            <button
+              type="button"
+              onClick={() => {
+                if (store.activeWorldDomain === 'atmosphere') {
+                  selectWorldDomain('select');
+                } else {
+                  selectWorldDomain('atmosphere');
+                  publishGuidanceHint({
+                    badge: 'Atmosphere',
+                    title: 'Sky, Weather & Lighting',
+                    detail: 'Pick an atmosphere category on the left and tune sky time, clouds, fog, rain, or sun rays on the right.',
+                  });
+                }
+              }}
+              aria-pressed={store.activeWorldDomain === 'atmosphere'}
+              title="Open Atmosphere, Sky & Weather controls"
+              className={`self-stretch shrink-0 min-w-[90px] sm:min-w-[104px] px-3 py-1.5 rounded-2xl border flex flex-col items-center justify-center gap-0.5 transition-all ${
+                store.activeWorldDomain === 'atmosphere'
+                  ? 'bg-gradient-to-br from-[#0EA5E9] to-[#2563EB] border-[#38BDF8] text-white shadow-md shadow-sky-500/25'
+                  : 'bg-gradient-to-br from-sky-50 to-indigo-50/70 dark:from-[#182235] dark:to-[#161B2B] border-sky-200/80 dark:border-sky-400/25 text-slate-800 dark:text-slate-100 hover:border-[#0EA5E9] hover:shadow-sm'
+              }`}
+            >
+              <AtmosphereButtonGraphic className="w-11 h-7 shrink-0" />
+              <span className="text-[11px] font-extrabold tracking-tight leading-none">
+                Atmosphere
+              </span>
+            </button>
+          )}
         </div>
 
         <WorldGuidanceBanner
@@ -3175,6 +3260,18 @@ export const WorldStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                 }
                 onPickBuildingCurvePoint={handlePickBuildingCurvePoint}
                 onDropCustomAsset={placeCustomAssetAtPoint}
+                onDropHero={(pos) => {
+                  store.updateLevel('place hero start', (lvl) => ({
+                    ...lvl,
+                    hasStart: true,
+                    startPoint: pos,
+                  }));
+                  store.moveEntity(HERO_START_ENTITY_ID, pos, true);
+                  store.setSelectedEntityID(HERO_START_ENTITY_ID);
+                  setDropPreset(null);
+                  setTool('move');
+                  store.setActiveWorldDomain('select');
+                }}
                 onSelectEntity={(id) => {
                   store.setSelectedEntityID(id);
                   if (id) store.setActiveWorldDomain('select');

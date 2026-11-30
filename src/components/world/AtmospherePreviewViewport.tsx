@@ -510,9 +510,10 @@ export const AtmospherePreviewViewport: React.FC<AtmospherePreviewViewportProps>
           ? '#F59E0B'
           : '#FFFFFF',
         map: isFireflies ? dustTex : isSnow ? getSnowflakeSpriteTexture() : undefined,
-        size: isStorm ? 0.22 : isRain ? 0.18 : isFireflies ? 0.58 : isLeaves ? 0.36 : 0.34,
+        size: isStorm ? 0.22 : isRain ? 0.18 : isFireflies ? 0.58 : isLeaves ? 0.36 : 0.21,
         transparent: true,
-        opacity: isStorm ? 0.8 : isRain ? 0.65 : isFireflies ? 0.95 : 0.9,
+        opacity: isStorm ? 0.8 : isRain ? 0.65 : isFireflies ? 0.95 : isSnow ? 0.98 : 0.9,
+        alphaTest: isSnow ? 0.08 : 0,
         blending: isFireflies ? THREE.AdditiveBlending : THREE.NormalBlending,
         depthWrite: false,
       });

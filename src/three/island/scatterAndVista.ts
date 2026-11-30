@@ -2505,7 +2505,7 @@ export function buildWeatherParticles(weather: GameLevel['weather']): THREE.Poin
   const isRain = weather === 'rain' || isStorm;
   const isSnow = weather === 'snow';
 
-  const count = isStorm ? 640 : isRain ? 420 : isSnow ? 440 : isFireflies ? 140 : isLeaves ? 160 : 280;
+  const count = isStorm ? 640 : isRain ? 420 : isSnow ? 520 : isFireflies ? 140 : isLeaves ? 160 : 280;
   const spread = 120;
   const positions = new Float32Array(count * 3);
   for (let i = 0; i < count; i++) {
@@ -2529,9 +2529,10 @@ export function buildWeatherParticles(weather: GameLevel['weather']): THREE.Poin
       ? '#F59E0B'
       : '#FFFFFF',
     map: isFireflies ? atlas.glowSprite : isSnow ? getSnowflakeSpriteTexture() : null,
-    size: isStorm ? 0.28 : isRain ? 0.24 : isFireflies ? 0.72 : isLeaves ? 0.48 : 0.52,
+    size: isStorm ? 0.28 : isRain ? 0.24 : isFireflies ? 0.72 : isLeaves ? 0.48 : 0.29,
     transparent: true,
-    opacity: isStorm ? 0.74 : isRain ? 0.6 : isFireflies ? 0.92 : isSnow ? 0.9 : 0.85,
+    opacity: isStorm ? 0.74 : isRain ? 0.6 : isFireflies ? 0.92 : isSnow ? 0.98 : 0.85,
+    alphaTest: isSnow ? 0.08 : 0,
     blending: isFireflies ? THREE.AdditiveBlending : THREE.NormalBlending,
     depthWrite: false,
   });

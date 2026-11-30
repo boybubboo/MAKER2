@@ -44,6 +44,29 @@ export type CustomClipSlot =
   | 'shy'
   | 'grumpy'
   | 'misfitPower'
+  // Storybook Village Daily Life, Chores, Comforts & Seasonal Activities
+  | 'sweep'
+  | 'rake'
+  | 'hoe'
+  | 'waterGarden'
+  | 'forage'
+  | 'tinker'
+  | 'eat'
+  | 'drink'
+  | 'sitObserve'
+  | 'bask'
+  | 'stretchYawn'
+  | 'sitNodOff'
+  | 'wakeUp'
+  | 'lookAround'
+  | 'warmUp'
+  | 'listenNod'
+  | 'greetBow'
+  | 'chopWood'
+  | 'gatherWood'
+  | 'iceSkate'
+  | 'throwSnowball'
+  | 'pickFruit'
   // Enemies, Flyers & Bosses (windup clues, attacks, reactions & death)
   | 'fly'
   | 'windup_headSway3'
@@ -236,3 +259,19 @@ export interface SavedPosePreset {
   thumbnailDataUrl?: string;
   createdAt: string;
 }
+
+export type HeldHandKind = 'none' | 'right' | 'left' | 'both';
+
+export interface LogicChainStep {
+  id: string;
+  slot: CustomClipSlot;
+  label: string;
+  durationSec: number;
+  /** Crossfade blend duration transitioning OUT of this step into the next step (seconds) */
+  transitionBlendSec: number;
+  /** Optional free-hand wave overlay during this step (respects held-hand rule) */
+  waveOverlay?: boolean;
+  /** Held hand constraint applied during this step ('none' | 'right' | 'left' | 'both') */
+  heldHand?: HeldHandKind;
+}
+

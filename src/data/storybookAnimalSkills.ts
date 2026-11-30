@@ -55,7 +55,7 @@ export const STORYBOOK_ALL_SKILL_SLOTS: CustomClipSlot[] = MOTION_SLOT_METADATA.
  * Slots that do not have dedicated custom procedural branches in ProceduralRigController
  * and should automatically bind to their rich keyframe presets by default.
  */
-const AUTO_ASSIGN_DEFAULT_SLOTS = new Set<CustomClipSlot>([
+export const AUTO_ASSIGN_DEFAULT_SLOTS = new Set<CustomClipSlot>([
   'wave',
   'talk',
   'laugh',
@@ -70,6 +70,27 @@ const AUTO_ASSIGN_DEFAULT_SLOTS = new Set<CustomClipSlot>([
   'getUp',
   'hurt',
   'die',
+  'sweep',
+  'rake',
+  'hoe',
+  'waterGarden',
+  'forage',
+  'tinker',
+  'eat',
+  'sitObserve',
+  'bask',
+  'stretchYawn',
+  'sitNodOff',
+  'wakeUp',
+  'lookAround',
+  'warmUp',
+  'listenNod',
+  'greetBow',
+  'chopWood',
+  'gatherWood',
+  'iceSkate',
+  'throwSnowball',
+  'pickFruit',
 ]);
 
 /**
@@ -114,14 +135,22 @@ export function buildStorybookFullMotionLibrary(
 }
 
 /**
- * Resolves whether the Stroll skill is active for a placed entity (default ON for Storybook Bear only).
+ * Resolves whether the Stroll / Autonomous Village Routine skill is active for a placed entity
+ * (default ON for Storybook Bear, or when enabled on the entity/asset, or when a liveVillageRoutine rule is present).
  */
 export function resolveEffectiveStrollSkill(
-  entity?: Pick<LevelEntity, 'kind' | 'strollSkillEnabled' | 'isBuddy'> | null,
+  entity?: Pick<LevelEntity, 'kind' | 'strollSkillEnabled' | 'isBuddy' | 'cards'> | null,
   assetMeta?: CustomAssetMeta | null
 ): boolean {
   if (!entity || entity.kind !== 'npc') return false;
   if (entity.strollSkillEnabled !== undefined) return Boolean(entity.strollSkillEnabled);
+  if (
+    entity.cards?.some(
+      (c) => c.isEnabled && c.actions?.some((a) => a.key === 'liveVillageRoutine')
+    )
+  ) {
+    return true;
+  }
   if (assetMeta?.defaultStrollSkill !== undefined) return Boolean(assetMeta.defaultStrollSkill);
   return isStorybookBearMeta(assetMeta);
 }
