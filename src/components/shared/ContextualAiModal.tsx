@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronUp,
   Cpu,
+  ExternalLink,
   ImagePlus,
   Layers,
   Loader2,
@@ -19,16 +20,18 @@ import {
 } from 'lucide-react';
 import {
   fetchAiProviderStatus,
-  fetchLocalAiModels,
+  probeLocalAiServer,
   runContextualAiGeneration,
   useAiPreferences,
   type AiProviderKind,
   type AiProviderServerStatus,
 } from '../../ai/aiPreferences';
 import {
+  applyAudioScoreToStore,
   applyInterfacePlanToStore,
   applyLogicMultiLevelToStore,
   applyWorldTerraformToStore,
+  buildAudioScoreSnapshot,
   sanitizeCharacterMakerResult,
   sanitizeMonsterResult,
   sanitizeMotionResult,
@@ -563,13 +566,17 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
       };
     }
 
+    if (targetContext === 'audio') {
+      return buildAudioScoreSnapshot(store, []);
+    }
+
     return { projectName: proj?.name ?? 'Maker Game' };
   };
 
-  const applyGeneratedData = (
+  const applyGeneratedData = async (
     data: Record<string, unknown>,
     useModify: boolean
-  ): string => {
+  ): Promise<string> => {
     const activeCharGuide =
       targetContext === 'character' ? characterGuide : undefined;
     const liveBridge = activeBridge ?? getActiveStudioAiBridge();
@@ -578,12 +585,15 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
       (liveBridge.context === targetContext ||
         (liveBridge.context === 'creature' && (targetContext === 'creature' || targetContext === 'cast')))
     ) {
-      return liveBridge.applyResult(data, {
+      return await liveBridge.applyResult(data, {
         modifyExisting: useModify,
         characterGuide: activeCharGuide,
       });
     }
 
+    if (targetContext === 'audio') {
+      return await applyAudioScoreToStore(store, data, { modifyExisting: useModify });
+    }
     if (targetContext === 'world') {
       return applyWorldTerraformToStore(store, data, {
         modifyExisting: useModify,
@@ -799,7 +809,7 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
       setLastModelUsed(res.modelUsed);
 
       if (prefs.autoApplyOnGenerate) {
-        const summary = applyGeneratedData(res.data, modifyExisting);
+        const summary = await applyGeneratedData(res.data, modifyExisting);
         setAppliedOnce(true);
         setStatusBanner(summary);
       } else {
@@ -830,11 +840,11 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
     }
   };
 
-  const handleApplyToStudio = () => {
+  const handleApplyToStudio = async () => {
     if (!lastRawData) return;
     setErrorMsg(null);
     try {
-      const msg = applyGeneratedData(lastRawData, modifyExisting);
+      const msg = await applyGeneratedData(lastRawData, modifyExisting);
       setAppliedOnce(true);
       setStatusBanner(msg);
     } catch (err) {
@@ -848,7 +858,7 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
     setErrorMsg(null);
     try {
       if (!appliedOnce) {
-        applyGeneratedData(lastRawData, modifyExisting);
+        await applyGeneratedData(lastRawData, modifyExisting);
         setAppliedOnce(true);
       }
       const suggestedName =
@@ -918,20 +928,27 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
     setProbingLocal(true);
     setProbeError(null);
     try {
-      const models = await fetchLocalAiModels(prefs.localBaseUrl);
+      const { models, resolvedBaseUrl } = await probeLocalAiServer(prefs.localBaseUrl);
       setLocalModels(models);
+      const patch: Partial<typeof prefs> = {};
+      if (resolvedBaseUrl && resolvedBaseUrl !== prefs.localBaseUrl.replace(/\/+$/, '')) {
+        patch.localBaseUrl = resolvedBaseUrl;
+      }
       if (models.length > 0 && !models.includes(prefs.localModel)) {
-        updatePrefs({ localModel: models[0] });
+        patch.localModel = models[0];
+      }
+      if (Object.keys(patch).length > 0) {
+        updatePrefs(patch);
       }
       if (models.length === 0) {
-        setProbeError('Connected, but no models were listed.');
+        setProbeError('Connected, but no models are currently loaded in LM Studio / Ollama.');
       }
     } catch (err) {
       setLocalModels([]);
       setProbeError(
         err instanceof Error
           ? err.message
-          : 'Could not reach local AI server on localhost.'
+          : 'Could not reach local AI server.'
       );
     } finally {
       setProbingLocal(false);
@@ -950,6 +967,7 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
     'plant',
     'tree',
     'interface',
+    'audio',
   ];
 
   const handleSwitchTargetContext = (ctx: AiStudioContextId) => {
@@ -970,6 +988,7 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
     else if (targetContext === 'logic') store.setSelectedTab('logic');
     else if (targetContext === 'world') store.setSelectedTab('world');
     else if (targetContext === 'interface') store.setSelectedTab('interface');
+    else if (targetContext === 'audio') store.setSelectedTab('audio');
   };
 
   const providerBadgeText =
@@ -1116,7 +1135,7 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
                   }`}
                 >
                   <span>Target Studio Context</span>
-                  {!['world', 'logic', 'motion', 'interface', 'cast'].includes(
+                  {!['world', 'logic', 'motion', 'interface', 'cast', 'audio'].includes(
                     targetContext
                   ) && (
                     <button
@@ -2310,7 +2329,7 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={handleApplyToStudio}
+                    onClick={() => void handleApplyToStudio()}
                     className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap ${
                       embedded
                         ? 'bg-slate-200/80 dark:bg-white/[0.08] hover:bg-slate-300/80 dark:hover:bg-white/[0.14] text-slate-800 dark:text-white'
@@ -2514,7 +2533,7 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-1.5">
                   <div className="flex items-center gap-1.5 text-[11px] font-bold">
                     <Cpu size={13} className="text-[#20B46A]" />
-                    <span>Local Endpoint</span>
+                    <span>Local / Tunneled Endpoint</span>
                   </div>
                   <button
                     type="button"
@@ -2530,6 +2549,40 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
                   </button>
                 </div>
 
+                {/* Quick Server Presets */}
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updatePrefs({ localBaseUrl: 'http://127.0.0.1:1234/v1' })
+                    }
+                    className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition-colors ${
+                      prefs.localBaseUrl.includes('1234')
+                        ? 'bg-[#20B46A]/15 border-[#20B46A]/50 text-[#15803D] dark:text-[#4ADE80]'
+                        : embedded
+                        ? 'bg-white dark:bg-[#0F1117] border-slate-200 dark:border-white/10 text-slate-600 dark:text-[#949BB0]'
+                        : 'bg-[#0F1117] border-white/10 text-[#949BB0]'
+                    }`}
+                  >
+                    LM Studio (:1234)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updatePrefs({ localBaseUrl: 'http://localhost:11434/v1' })
+                    }
+                    className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition-colors ${
+                      prefs.localBaseUrl.includes('11434')
+                        ? 'bg-[#20B46A]/15 border-[#20B46A]/50 text-[#15803D] dark:text-[#4ADE80]'
+                        : embedded
+                        ? 'bg-white dark:bg-[#0F1117] border-slate-200 dark:border-white/10 text-slate-600 dark:text-[#949BB0]'
+                        : 'bg-[#0F1117] border-white/10 text-[#949BB0]'
+                    }`}
+                  >
+                    Ollama (:11434)
+                  </button>
+                </div>
+
                 <div className="space-y-2">
                   <div className="space-y-1">
                     <label
@@ -2537,7 +2590,7 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
                         embedded ? 'text-slate-500 dark:text-[#949BB0]' : 'text-[#949BB0]'
                       }`}
                     >
-                      Local Server URL (localhost / 127.0.0.1)
+                      Server URL (http://127.0.0.1:1234, localhost, or https:// tunnel)
                     </label>
                     <input
                       type="text"
@@ -2545,7 +2598,7 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
                       onChange={(e) =>
                         updatePrefs({ localBaseUrl: e.target.value })
                       }
-                      placeholder="http://localhost:11434/v1"
+                      placeholder="http://127.0.0.1:1234/v1"
                       className={`w-full h-8 px-2.5 rounded-xl border text-[11px] font-mono ${
                         embedded
                           ? 'bg-white dark:bg-[#0F1117] border-slate-200 dark:border-white/10 text-slate-900 dark:text-white'
@@ -2559,7 +2612,7 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
                         embedded ? 'text-slate-500 dark:text-[#949BB0]' : 'text-[#949BB0]'
                       }`}
                     >
-                      Model Name (e.g. qwen2.5:14b)
+                      Model Name (e.g. qwen/qwen3.8-27b:2)
                     </label>
                     <input
                       type="text"
@@ -2567,7 +2620,7 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
                       onChange={(e) =>
                         updatePrefs({ localModel: e.target.value })
                       }
-                      placeholder="qwen2.5:14b"
+                      placeholder="qwen/qwen3.8-27b:2"
                       className={`w-full h-8 px-2.5 rounded-xl border text-[11px] font-mono ${
                         embedded
                           ? 'bg-white dark:bg-[#0F1117] border-slate-200 dark:border-white/10 text-slate-900 dark:text-white'
@@ -2599,8 +2652,39 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
                 )}
 
                 {probeError && (
-                  <p className="text-[10px] text-amber-600 dark:text-amber-300">{probeError}</p>
+                  <p className="text-[10px] leading-relaxed text-amber-700 dark:text-amber-300">
+                    {probeError}
+                  </p>
                 )}
+
+                <div
+                  className={`p-2 rounded-lg border text-[10px] leading-relaxed space-y-1 ${
+                    embedded
+                      ? 'bg-white/70 dark:bg-[#0F1117]/70 border-slate-200/80 dark:border-white/[0.06] text-slate-600 dark:text-[#949BB0]'
+                      : 'bg-[#0F1117]/70 border-white/[0.06] text-[#949BB0]'
+                  }`}
+                >
+                  <div className="font-bold text-slate-700 dark:text-[#C8D0E4]">
+                    LM Studio Setup Checklist:
+                  </div>
+                  <div>
+                    1. In LM Studio &rarr; <strong>Developer</strong> tab &rarr; <strong>Server Settings</strong>, turn <strong>Enable CORS</strong> ON and click <strong>Start Server</strong>.
+                  </div>
+                  <div>
+                    2. If your browser blocks <code>http://127.0.0.1</code> from this preview, open the app directly in its own Chrome tab (and allow <strong>Local network access</strong>), or paste an <code>https://</code> tunnel URL (<code>cloudflared</code> / <code>ngrok</code>).
+                  </div>
+                  {typeof window !== 'undefined' && window.self !== window.top && (
+                    <a
+                      href={window.location.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 pt-0.5 font-bold text-[#7C5CFF] hover:underline"
+                    >
+                      <ExternalLink size={10} />
+                      <span>Open App in New Tab</span>
+                    </a>
+                  )}
+                </div>
               </div>
             )}
 

@@ -11,7 +11,8 @@ export type AiStudioContextId =
   | 'plant'
   | 'tree'
   | 'cast'
-  | 'interface';
+  | 'interface'
+  | 'audio';
 
 export interface AiReferenceImage {
   mimeType: 'image/png' | 'image/jpeg' | 'image/webp';
@@ -171,7 +172,7 @@ export interface StudioAiBridge {
   subtitle: string;
   saveLabel: string;
   getSnapshot: () => Record<string, unknown>;
-  applyResult: (rawData: Record<string, unknown>, options?: AiApplyOptions) => string;
+  applyResult: (rawData: Record<string, unknown>, options?: AiApplyOptions) => string | Promise<string>;
   saveAsset?: (suggestedName?: string) => Promise<string | void>;
 }
 
@@ -317,5 +318,6 @@ export function resolveContextFromStage(selectedTab: StageTab): AiStudioContextI
   if (selectedTab === 'cast') return 'cast';
   if (selectedTab === 'motion') return 'motion';
   if (selectedTab === 'logic') return 'logic';
+  if (selectedTab === 'audio') return 'audio';
   return 'interface';
 }

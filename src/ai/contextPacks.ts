@@ -176,6 +176,18 @@ export const AI_CONTEXT_META: Record<AiStudioContextId, AiContextMeta> = {
       'Ultra-minimal ghosted glass HUD at 35% opacity with subtle rounded 3D thumbstick and sleek translucent dialogue',
     ],
   },
+  audio: {
+    id: 'audio',
+    title: 'Audio & Score Director AI',
+    tagline: 'Scores your level soundtrack, spatial map audio zones, event SFX slots, entity triggers & custom synth SFX.',
+    accentHex: '#EC4899',
+    saveAreaLabel: 'Apply Score to Level',
+    starterPrompts: [
+      'Score this entire level using fitting music, gameplay SFX slots, spatial map audio zones for caves/water, and boss triggers',
+      'Give this level a tense battle vibe near enemies and an uplifting victory anthem when all baddies are defeated',
+      'Synthesize a custom retro crystal chime and stone gate rumble and wire them into key game sections',
+    ],
+  },
 };
 
 export interface GlbAiSummary {
@@ -1354,6 +1366,105 @@ TARGET SCHEMA (Unrestricted Game Interface, Controls & Speech Bubbles):
       "barStyle"?: "smooth" | "segmented" | "beveled" | "neon" | "ornate",
       "opacity"?: number (0.08..1.0),
       "rotationDeg"?: number (-25..25)
+    }
+  ]
+}`;
+
+    case 'audio':
+      return `LEVEL SOUNDTRACK & AUDIO DIRECTOR INSTRUCTIONS:
+You are scoring a playable 3D game level in Maker! Look carefully at the level snapshot ("biome", "sky", "weather", "caves", "waterBodies", "entities" with positions x/y in 0..1, and "availableClips").
+- ALWAYS reuse matching clip IDs/names from snapshot.availableClips when one fits!
+- Only invent a "synthPatches" item (max 2 custom SFX/stinger patches) when the user explicitly asks for custom/new sounds OR a key boss/landmark event clearly needs a bespoke sound FX not present in availableClips.
+- Place 1 to 4 spatial "zones" centered over real level features (e.g. caves, waterBodies, bosses, towns, portal) using normalized x, y in 0.08..0.92.
+- Do NOT add TTS or vocal speech synthesis; keep everything instrumental/synth/SFX.
+
+TARGET SCHEMA (Level Score, Zones, Gameplay SFX Slots & Trigger Rules):
+{
+  "summary": string,
+  "levelMusic": {
+    "clipId": string (optional ID from snapshot.availableClips),
+    "clipName": string (optional clip name fallback),
+    "mood": "none" | "calm" | "adventure" | "tense" | "battle" | "mystery" | "triumph",
+    "musicLoop": boolean,
+    "musicFadeInSec": number (0..4),
+    "musicFadeOutSec": number (0..4),
+    "musicVolume": number (0.3..1.2)
+  },
+  "customSfxSlots": {
+    "jump"?: string (clipId or clipName from availableClips, or synth cue "jump" | "whoosh"),
+    "coin"?: string (clipId/name or synth cue "coin" | "chime" | "sparkle"),
+    "hit"?: string (clipId/name or synth cue "hit" | "hurt"),
+    "door"?: string (clipId/name or synth cue "creak" | "chime"),
+    "portal"?: string (clipId/name or synth cue "sparkle" | "whoosh"),
+    "step"?: string (clipId/name or synth cue "step")
+  },
+  "zones": [
+    {
+      "name": string (e.g. "Crystal Cave Ambience" or "Boss Arena"),
+      "kind": "music" | "sfx",
+      "clipId": string (ID or name from availableClips or synthPatches),
+      "fallbackMood": "none" | "calm" | "adventure" | "tense" | "battle" | "mystery" | "triumph",
+      "position": { "x": number (0.08..0.92), "y": number (0.08..0.92) },
+      "radiusMeters": number (8..42),
+      "trigger": "whileInside" | "onEnter",
+      "loop": boolean,
+      "maxDurationSec": number (0 = full/until exit, or 2..60),
+      "fadeInSec": number (0.05..3),
+      "fadeOutSec": number (0.1..3),
+      "volume": number (0.3..1.2),
+      "once": boolean
+    }
+  ],
+  "ruleTriggers": [
+    {
+      "entityId": string (ID from snapshot.entities if available),
+      "entityName": string (entity name fallback),
+      "when": "baddiesGone" | "playerNear" | "playerTouches" | "playerUses" | "playerTalks" | "levelStarts",
+      "action": "playMusic" | "playSound",
+      "clipId": string (ID or name from availableClips or synthPatches),
+      "mode": "oneOff" | "loop",
+      "durationSec": number (0 = natural length),
+      "fadeInSec": number (0..3),
+      "fadeOutSec": number (0..3),
+      "isOnce": boolean
+    }
+  ],
+  "synthPatches": [ (optional 0..2 bespoke Web Audio layered SFX patches)
+    {
+      "name": string,
+      "kind": "sfx",
+      "category": "jump" | "hit" | "pickup" | "magic" | "impact" | "ui" | "environment" | "custom",
+      "loop": boolean,
+      "durationSec": number (0.15..3.5),
+      "retro": boolean,
+      "bitCrush": number (4..16),
+      "drive": number (0..0.8),
+      "echoDelaySec": number (0..0.4),
+      "echoFeedback": number (0..0.5),
+      "layers": [
+        {
+          "type": "oscillator" | "fm" | "noise",
+          "waveform": "sine" | "triangle" | "sawtooth" | "square",
+          "noiseColor": "white" | "pink" | "brown",
+          "startSec": number,
+          "durationSec": number,
+          "freqStart": number (30..8000),
+          "freqEnd": number (30..8000),
+          "freqCurve": "exponential" | "linear",
+          "fmModFreq": number,
+          "fmModDepth": number,
+          "filterType": "none" | "lowpass" | "highpass" | "bandpass",
+          "filterFreqStart": number (80..12000),
+          "filterFreqEnd": number (80..12000),
+          "filterQ": number (0.5..10),
+          "attackSec": number,
+          "decaySec": number,
+          "sustainLevel": number (0.05..1),
+          "releaseSec": number,
+          "gain": number (0.1..0.9),
+          "pan": number (-0.7..0.7)
+        }
+      ]
     }
   ]
 }`;

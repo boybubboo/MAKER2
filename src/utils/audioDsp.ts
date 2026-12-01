@@ -45,6 +45,192 @@ export interface BuiltinAudioPresetSpec {
   beatsPerBar?: AudioBeatSignature;
 }
 
+export interface AudioSignalProfile {
+  durationSec: number;
+  peak: number;
+  rms: number;
+  crestFactor: number;
+  zeroCrossingRate: number;
+  attackMs: number;
+  trimmedStartSec: number;
+  trimmedEndSec: number;
+  recommendedFadeInSec: number;
+  recommendedFadeOutSec: number;
+  shouldNormalize: boolean;
+  suggestedLoop: boolean;
+  bpm?: number;
+  bpmConfidence?: number;
+  beatOffsetSec?: number;
+  beatsPerBar?: AudioBeatSignature;
+}
+
+/**
+ * Inspects decoded audio waveform to locate dead silence at head/tail, measure attack
+ * & brightness, and recommend clean zero-crossed trim & fade boundaries.
+ */
+export function analyzeAudioSignalForCleanup(buffer: AudioBuffer): AudioSignalProfile {
+  const sr = buffer.sampleRate || 44100;
+  const mono = getMonoSamples(buffer);
+  const totalSamples = mono.length;
+  const durationSec = buffer.duration || totalSamples / sr;
+
+  if (totalSamples < 16) {
+    return {
+      durationSec,
+      peak: 0,
+      rms: 0,
+      crestFactor: 1,
+      zeroCrossingRate: 0,
+      attackMs: 0,
+      trimmedStartSec: 0,
+      trimmedEndSec: durationSec,
+      recommendedFadeInSec: 0.01,
+      recommendedFadeOutSec: 0.04,
+      shouldNormalize: false,
+      suggestedLoop: false,
+    };
+  }
+
+  let peak = 0;
+  let peakIdx = 0;
+  let sumSq = 0;
+  let zeroCrossings = 0;
+  let prevSample = mono[0];
+
+  for (let i = 0; i < totalSamples; i++) {
+    const s = mono[i];
+    const absS = Math.abs(s);
+    if (absS > peak) {
+      peak = absS;
+      peakIdx = i;
+    }
+    sumSq += s * s;
+    if ((s >= 0 && prevSample < 0) || (s < 0 && prevSample >= 0)) {
+      zeroCrossings++;
+    }
+    prevSample = s;
+  }
+
+  const rms = Math.sqrt(sumSq / totalSamples);
+  const crestFactor = rms > 1e-6 ? peak / rms : 1;
+  const zeroCrossingRate = zeroCrossings / Math.max(0.01, durationSec);
+
+  // Silence gate relative to peak (-40 dB head, -44 dB tail)
+  const headThresh = Math.max(0.0025, peak * 0.012);
+  const tailThresh = Math.max(0.0018, peak * 0.008);
+  const winSamples = Math.max(32, Math.round(sr * 0.006));
+
+  let firstActiveIdx = 0;
+  for (let i = 0; i < totalSamples - winSamples; i += Math.max(8, Math.floor(winSamples / 3))) {
+    let localPeak = 0;
+    for (let k = 0; k < winSamples; k++) {
+      const a = Math.abs(mono[i + k]);
+      if (a > localPeak) localPeak = a;
+    }
+    if (localPeak >= headThresh) {
+      firstActiveIdx = i;
+      break;
+    }
+  }
+
+  let lastActiveIdx = totalSamples - 1;
+  for (
+    let i = totalSamples - 1;
+    i >= winSamples;
+    i -= Math.max(8, Math.floor(winSamples / 3))
+  ) {
+    let localPeak = 0;
+    for (let k = 0; k < winSamples; k++) {
+      const a = Math.abs(mono[i - k]);
+      if (a > localPeak) localPeak = a;
+    }
+    if (localPeak >= tailThresh) {
+      lastActiveIdx = i;
+      break;
+    }
+  }
+
+  // Give slight natural breathing room before attack & after tail
+  const rawStart = Math.max(0, firstActiveIdx / sr - 0.008);
+  const rawEnd = Math.min(durationSec, Math.max(rawStart + 0.05, lastActiveIdx / sr + 0.025));
+
+  const trimmedStartSec = Number(findNearestZeroCrossing(buffer, rawStart, 12).toFixed(3));
+  const trimmedEndSec = Number(
+    Math.max(trimmedStartSec + 0.05, findNearestZeroCrossing(buffer, rawEnd, 12)).toFixed(3)
+  );
+
+  // Attack time from active start to 70% of peak
+  let seventyIdx = peakIdx;
+  const seventyTarget = peak * 0.7;
+  for (let i = firstActiveIdx; i <= peakIdx; i++) {
+    if (Math.abs(mono[i]) >= seventyTarget) {
+      seventyIdx = i;
+      break;
+    }
+  }
+  const attackMs = Math.max(1, Math.round(((seventyIdx - firstActiveIdx) / sr) * 1000));
+
+  // Check if tail stops abruptly near high energy => suggest gentle fadeOut
+  const tailSliceStart = Math.max(0, Math.round((trimmedEndSec - 0.02) * sr));
+  const tailSliceEnd = Math.min(totalSamples, Math.round(trimmedEndSec * sr));
+  let tailSum = 0;
+  for (let i = tailSliceStart; i < tailSliceEnd; i++) {
+    tailSum += mono[i] * mono[i];
+  }
+  const tailRms =
+    tailSliceEnd > tailSliceStart ? Math.sqrt(tailSum / (tailSliceEnd - tailSliceStart)) : 0;
+
+  const trimmedSpan = Math.max(0.05, trimmedEndSec - trimmedStartSec);
+  const recommendedFadeInSec =
+    trimmedSpan > 3.5 ? 0.05 : attackMs > 40 ? 0.025 : 0.008;
+  const recommendedFadeOutSec =
+    trimmedSpan > 4.0
+      ? 0.12
+      : tailRms > peak * 0.14
+      ? Math.min(0.18, Number((trimmedSpan * 0.15).toFixed(3)))
+      : 0.03;
+
+  const shouldNormalize = peak > 0.015 && peak < 0.72;
+
+  let bpm: number | undefined;
+  let bpmConfidence: number | undefined;
+  let beatOffsetSec: number | undefined;
+  let beatsPerBar: AudioBeatSignature | undefined;
+  let suggestedLoop = false;
+
+  if (trimmedSpan >= 2.2) {
+    const beatInfo = detectBpmAndBeats(buffer, 4);
+    if (beatInfo.confidence >= 0.22) {
+      bpm = beatInfo.bpm;
+      bpmConfidence = beatInfo.confidence;
+      beatOffsetSec = beatInfo.beatOffsetSec;
+      beatsPerBar = beatInfo.beatsPerBar;
+      suggestedLoop = trimmedSpan >= 3.2;
+    } else if (trimmedSpan >= 5.5) {
+      suggestedLoop = true;
+    }
+  }
+
+  return {
+    durationSec: Number(durationSec.toFixed(3)),
+    peak: Number(peak.toFixed(4)),
+    rms: Number(rms.toFixed(4)),
+    crestFactor: Number(crestFactor.toFixed(2)),
+    zeroCrossingRate: Math.round(zeroCrossingRate),
+    attackMs,
+    trimmedStartSec,
+    trimmedEndSec,
+    recommendedFadeInSec: Number(recommendedFadeInSec.toFixed(3)),
+    recommendedFadeOutSec: Number(recommendedFadeOutSec.toFixed(3)),
+    shouldNormalize,
+    suggestedLoop,
+    bpm,
+    bpmConfidence,
+    beatOffsetSec,
+    beatsPerBar,
+  };
+}
+
 export const BUILTIN_AUDIO_PRESETS: BuiltinAudioPresetSpec[] = [
   // Sound FX Library
   { presetId: 'sfx_spring_jump', name: 'Spring Jump', kind: 'sfx', category: 'jump', loop: false, durationSec: 0.34 },

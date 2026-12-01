@@ -6,6 +6,7 @@ import {
   Disc3,
   FolderPlus,
   Layers,
+  Loader2,
   MapPin,
   Mic,
   Music,
@@ -23,7 +24,18 @@ import {
   Upload,
   Volume2,
   Wand2,
+  X,
 } from 'lucide-react';
+import {
+  applyAudioScoreToStore,
+  buildAudioScoreSnapshot,
+} from '../../ai/aiAppliers';
+import {
+  generateLevelScoreWithAi,
+  generateSynthPatchWithAi,
+  runSmartClipCleanupWithAi,
+} from '../../ai/audioAi';
+import { useRegisterStudioAiBridge } from '../../ai/studioBridge';
 import {
   EntityKindMeta,
   MusicMoodOptions,
@@ -53,6 +65,7 @@ import {
   quantizeLoopToMeasures,
   renderEditedAudioToWav,
 } from '../../utils/audioDsp';
+import { SYNTH_SFX_STARTER_PROMPTS } from '../../utils/audioSynthPatch';
 import {
   analyzeUploadedAudio,
   deleteAudioRecord,
@@ -60,7 +73,7 @@ import {
   saveAudioMetaOnly,
   saveAudioRecord,
 } from '../../utils/audioVault';
-import { getTerrainRadius, levelBoardToWorld, uid } from '../../utils/terrain';
+import { getTerrainRadius, uid } from '../../utils/terrain';
 import { useAudioLibrary } from '../../utils/useAudioLibrary';
 import { FieldLabel } from '../shared/MakerUI';
 
@@ -220,6 +233,29 @@ export const AudioStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   const [quickRuleFadeIn, setQuickRuleFadeIn] = useState<number>(0);
   const [quickRuleFadeOut, setQuickRuleFadeOut] = useState<number>(0.25);
 
+  // AI Audio Features State (Synth SFX Patcher, Smart Cleanup, Score This Level)
+  const [showSynthDrawer, setShowSynthDrawer] = useState(false);
+  const [synthPrompt, setSynthPrompt] = useState('');
+  const [synthRetroMode, setSynthRetroMode] = useState(false);
+  const [synthVariations, setSynthVariations] = useState<1 | 3>(1);
+  const [synthBusy, setSynthBusy] = useState(false);
+  const [autoCleanOnImport, setAutoCleanOnImport] = useState(true);
+  const [cleanupBusy, setCleanupBusy] = useState(false);
+  const [cleanupSummary, setCleanupSummary] = useState<string | null>(null);
+  const [scorePrompt, setScorePrompt] = useState('');
+  const [scoreBusy, setScoreBusy] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+
+  useRegisterStudioAiBridge({
+    id: 'audio-studio-stage',
+    context: 'audio',
+    title: 'Sound & Music Studio',
+    subtitle: 'Score levels, wire audio zones & synthesize layered SFX patches',
+    saveLabel: 'Apply Score to Level',
+    getSnapshot: () => buildAudioScoreSnapshot(store, clips),
+    applyResult: (rawData, options) => applyAudioScoreToStore(store, rawData, options),
+  });
+
   const selectedClip = useMemo(
     () => clips.find((c) => c.id === selectedClipId) ?? clips[0] ?? null,
     [clips, selectedClipId]
@@ -279,6 +315,7 @@ export const AudioStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     setBufferLoading(true);
     setBeatConfidence(null);
     setQuantizedBarsLabel(null);
+    setCleanupSummary(null);
     setZoom(1);
     setScrollFrac(0);
     AudioEngine.stopChannel('audio_studio_editor', 0.03);
@@ -922,7 +959,7 @@ export const AudioStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         }
 
         const id = `audio_${uid()}`;
-        const meta: AudioClipMeta = {
+        let meta: AudioClipMeta = {
           id,
           name: baseName,
           kind: isMusic ? 'music' : 'sfx',
@@ -945,6 +982,27 @@ export const AudioStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           waveformPeaks: peaks,
           createdAt: new Date().toISOString(),
         };
+
+        if (autoCleanOnImport && analysis.decoded) {
+          const proposal = await runSmartClipCleanupWithAi(meta, analysis.decoded);
+          meta = {
+            ...meta,
+            name: proposal.name,
+            kind: proposal.kind,
+            category: proposal.category,
+            loop: proposal.loop,
+            trimStartSec: proposal.trimStartSec,
+            trimEndSec: proposal.trimEndSec,
+            fadeInSec: proposal.fadeInSec,
+            fadeOutSec: proposal.fadeOutSec,
+            fadeCurve: proposal.fadeCurve,
+            loopCrossfadeSec: proposal.loopCrossfadeSec,
+            bpm: proposal.bpm ?? meta.bpm,
+            beatOffsetSec: proposal.beatOffsetSec ?? meta.beatOffsetSec,
+            beatsPerBar: proposal.beatsPerBar ?? meta.beatsPerBar,
+          };
+        }
+
         await saveAudioRecord(meta, storeBuf);
         if (!firstNewId) firstNewId = id;
       } catch {
@@ -954,7 +1012,11 @@ export const AudioStage: React.FC<{ store: MakerStore }> = ({ store }) => {
     if (firstNewId) {
       setSelectedClipId(firstNewId);
       setWorkspaceTab('editor');
-      showNotice('Imported audio into library');
+      showNotice(
+        autoCleanOnImport
+          ? 'Imported, auto-trimmed silence & categorized audio'
+          : 'Imported audio into library'
+      );
     }
   };
 
@@ -980,7 +1042,7 @@ export const AudioStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         const buf = await blob.arrayBuffer();
         const analysis = await analyzeUploadedAudio(buf, blob.type);
         const id = `audio_${uid()}`;
-        const meta: AudioClipMeta = {
+        let meta: AudioClipMeta = {
           id,
           name: `Recording ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
           kind: analysis.durationSec > 4 ? 'music' : 'sfx',
@@ -1000,16 +1062,123 @@ export const AudioStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           waveformPeaks: analysis.peaks,
           createdAt: new Date().toISOString(),
         };
+        if (autoCleanOnImport && analysis.decoded) {
+          const proposal = await runSmartClipCleanupWithAi(meta, analysis.decoded);
+          meta = {
+            ...meta,
+            kind: proposal.kind,
+            category: proposal.category,
+            loop: proposal.loop,
+            trimStartSec: proposal.trimStartSec,
+            trimEndSec: proposal.trimEndSec,
+            fadeInSec: proposal.fadeInSec,
+            fadeOutSec: proposal.fadeOutSec,
+            loopCrossfadeSec: proposal.loopCrossfadeSec,
+            bpm: proposal.bpm,
+            beatOffsetSec: proposal.beatOffsetSec,
+            beatsPerBar: proposal.beatsPerBar,
+          };
+        }
         await saveAudioRecord(meta, buf);
         setSelectedClipId(id);
         setWorkspaceTab('editor');
-        showNotice('Saved microphone recording');
+        showNotice(
+          autoCleanOnImport
+            ? 'Saved & trimmed microphone recording'
+            : 'Saved microphone recording'
+        );
       };
       mediaRecorderRef.current = recorder;
       recorder.start();
       setRecording(true);
     } catch {
       showNotice('Microphone permission unavailable');
+    }
+  };
+
+  // AI Handlers: Synth Patcher, Smart Clip Cleanup, Score This Level
+  const handleGenerateSynthSfx = async () => {
+    if (!synthPrompt.trim() || synthBusy) return;
+    setSynthBusy(true);
+    setAiError(null);
+    try {
+      const res = await generateSynthPatchWithAi({
+        prompt: synthPrompt,
+        retroMode: synthRetroMode,
+        variations: synthVariations,
+      });
+      if (res.clips.length > 0) {
+        setSelectedClipId(res.clips[0].id);
+        setWorkspaceTab('editor');
+        showNotice(
+          res.clips.length > 1
+            ? `Synthesized ${res.clips.length} SFX variants for "${res.spec.name}"`
+            : `Synthesized "${res.spec.name}" (${formatAudioDuration(res.clips[0].durationSec)})`
+        );
+        AudioEngine.unlock();
+        void AudioEngine.playClip(res.clips[0].id, { channelKey: 'audio_studio_editor' });
+      }
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : 'Synth SFX generation failed.');
+    } finally {
+      setSynthBusy(false);
+    }
+  };
+
+  const handleSmartCleanupSelected = async () => {
+    if (!selectedClip || !decodedBuffer || cleanupBusy) return;
+    setCleanupBusy(true);
+    setAiError(null);
+    try {
+      const proposal = await runSmartClipCleanupWithAi(selectedClip, decodedBuffer);
+      setDraft((prev) => ({
+        ...prev,
+        name: proposal.name,
+        kind: proposal.kind,
+        category: proposal.category,
+        loop: proposal.loop,
+        trimStartSec: proposal.trimStartSec,
+        trimEndSec: proposal.trimEndSec,
+        fadeInSec: proposal.fadeInSec,
+        fadeOutSec: proposal.fadeOutSec,
+        fadeCurve: proposal.fadeCurve,
+        loopCrossfadeSec: proposal.loopCrossfadeSec,
+        normalize: proposal.normalize,
+        bpm: proposal.bpm ?? prev.bpm,
+        beatOffsetSec: proposal.beatOffsetSec ?? prev.beatOffsetSec,
+        beatsPerBar: proposal.beatsPerBar ?? prev.beatsPerBar,
+        showBeatGrid: proposal.kind === 'music' || Boolean(proposal.bpm),
+      }));
+      setCleanupSummary(
+        `${proposal.reason} (${proposal.kind.toUpperCase()} · ${proposal.category} · ${
+          proposal.loop ? 'Loop' : 'One-off'
+        }${proposal.normalize ? ' · Normalize Peak' : ''})`
+      );
+      showNotice(`Cleaned & tagged as ${proposal.kind.toUpperCase()} / ${proposal.category}`);
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : 'Smart clip cleanup failed.');
+    } finally {
+      setCleanupBusy(false);
+    }
+  };
+
+  const handleScoreThisLevelAi = async (customDirection?: string) => {
+    if (!currentLevel || scoreBusy) return;
+    setScoreBusy(true);
+    setAiError(null);
+    try {
+      const res = await generateLevelScoreWithAi(
+        store,
+        clips,
+        customDirection ?? scorePrompt,
+        false
+      );
+      setWorkspaceTab('sections');
+      showNotice(res.summary);
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : 'Level scoring failed.');
+    } finally {
+      setScoreBusy(false);
     }
   };
 
@@ -1189,7 +1358,35 @@ export const AudioStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           )}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowSynthDrawer((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-extrabold whitespace-nowrap transition-colors ${
+              showSynthDrawer
+                ? 'bg-[#EC4899] border-[#EC4899] text-white'
+                : 'bg-[#EC4899]/10 border-[#EC4899]/40 text-[#DB2777] dark:text-[#F472B6] hover:bg-[#EC4899]/20'
+            }`}
+          >
+            <Wand2 size={13} />
+            <span>AI Synth SFX</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={scoreBusy}
+            onClick={() => void handleScoreThisLevelAi()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#7C5CFF] hover:bg-[#6D4AFF] disabled:opacity-50 text-white text-xs font-extrabold whitespace-nowrap transition-colors"
+            title="Scan this level and auto-score music, SFX slots, spatial zones, and triggers"
+          >
+            {scoreBusy ? (
+              <Loader2 size={13} className="animate-spin" />
+            ) : (
+              <Sparkles size={13} />
+            )}
+            <span>{scoreBusy ? 'Scoring Level...' : 'Score Level (AI)'}</span>
+          </button>
+
           <input
             ref={fileInputRef}
             type="file"
@@ -1209,6 +1406,18 @@ export const AudioStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             <Upload size={13} className="text-[#7C5CFF]" />
             <span>Import Audio</span>
           </button>
+          <label
+            className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-600 dark:text-[#A5AEC4] cursor-pointer whitespace-nowrap"
+            title="Automatically trim head/tail silence at zero-crossings and tag category when importing or recording"
+          >
+            <input
+              type="checkbox"
+              checked={autoCleanOnImport}
+              onChange={(e) => setAutoCleanOnImport(e.target.checked)}
+              className="accent-[#EC4899]"
+            />
+            <span>Auto-clean</span>
+          </label>
           <button
             type="button"
             onClick={() => void toggleMicRecording()}
@@ -1418,6 +1627,103 @@ export const AudioStage: React.FC<{ store: MakerStore }> = ({ store }) => {
 
         {/* RIGHT WORKSPACE: Clip Editor OR Game Sections & Triggers */}
         <main className="flex-1 min-w-0 lg:h-full lg:min-h-0 overflow-y-auto maker-scroll p-4 sm:p-5 space-y-4">
+          {aiError && (
+            <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-[#F2545B]/12 border border-[#F2545B]/40 text-xs font-bold text-[#B91C1C] dark:text-[#FCA5A5]">
+              <span>{aiError}</span>
+              <button
+                type="button"
+                onClick={() => setAiError(null)}
+                aria-label="Dismiss error"
+                className="p-0.5 hover:opacity-75"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          )}
+
+          {showSynthDrawer && (
+            <section className="bg-white dark:bg-[#171A23] rounded-2xl border border-[#EC4899]/40 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Wand2 size={15} className="text-[#EC4899]" />
+                  <h3 className="text-sm font-black">
+                    AI Prompt-to-SFX &amp; Retro Synth Patcher
+                  </h3>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-[#1F2430] text-[11px] font-bold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={synthRetroMode}
+                      onChange={(e) => setSynthRetroMode(e.target.checked)}
+                      className="accent-[#EC4899]"
+                    />
+                    <span>Retro 8-Bit Crunch</span>
+                  </label>
+                  <select
+                    value={synthVariations}
+                    onChange={(e) => setSynthVariations(Number(e.target.value) === 3 ? 3 : 1)}
+                    aria-label="Variations count"
+                    className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-[#1F2430] text-[11px] font-bold"
+                  >
+                    <option value={1}>1x Clip</option>
+                    <option value={3}>3x Variations</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => setShowSynthDrawer(false)}
+                    aria-label="Close Synth Patcher"
+                    className="p-1 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={synthPrompt}
+                  onChange={(e) => setSynthPrompt(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void handleGenerateSynthSfx();
+                  }}
+                  placeholder="Describe any SFX or stinger (e.g. Heavy stone gate grinding open, 8-bit coin combo, arcane shield zap)..."
+                  className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#1F2430] text-xs font-bold focus:outline-none focus:ring-2 focus:ring-[#EC4899]/60"
+                />
+                <button
+                  type="button"
+                  disabled={!synthPrompt.trim() || synthBusy}
+                  onClick={() => void handleGenerateSynthSfx()}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#EC4899] hover:bg-[#DB2777] disabled:opacity-45 text-white text-xs font-extrabold whitespace-nowrap"
+                >
+                  {synthBusy ? (
+                    <Loader2 size={13} className="animate-spin" />
+                  ) : (
+                    <Sparkles size={13} />
+                  )}
+                  <span>{synthBusy ? 'Synthesizing...' : 'Synthesize WAV'}</span>
+                </button>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {SYNTH_SFX_STARTER_PROMPTS.map((starter) => (
+                  <button
+                    key={starter.label}
+                    type="button"
+                    onClick={() => {
+                      setSynthPrompt(starter.prompt);
+                      if (starter.retro !== undefined) setSynthRetroMode(starter.retro);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-[#1F2430] hover:bg-[#EC4899]/15 hover:text-[#DB2777] dark:hover:text-[#F472B6] text-[11px] font-bold text-slate-700 dark:text-[#C8D0E4] transition-colors"
+                  >
+                    {starter.label}
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+
           {workspaceTab === 'editor' ? (
             selectedClip ? (
               <>
@@ -1446,6 +1752,20 @@ export const AudioStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={!decodedBuffer || cleanupBusy}
+                      onClick={() => void handleSmartCleanupSelected()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#20B46A]/15 text-[#16A34A] dark:text-[#4ADE80] hover:bg-[#20B46A]/25 disabled:opacity-45 text-xs font-extrabold whitespace-nowrap"
+                      title="Trim head/tail silence at zero-crossings, balance loudness & auto-tag category"
+                    >
+                      {cleanupBusy ? (
+                        <Loader2 size={13} className="animate-spin" />
+                      ) : (
+                        <Wand2 size={13} />
+                      )}
+                      <span>{cleanupBusy ? 'Cleaning...' : 'AI Cleanup & Tag'}</span>
+                    </button>
                     {draft.kind === 'music' && (
                       <button
                         type="button"
@@ -1466,6 +1786,20 @@ export const AudioStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                     </button>
                   </div>
                 </div>
+
+                {cleanupSummary && (
+                  <div className="flex items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-[#20B46A]/10 border border-[#20B46A]/35 text-xs font-bold text-[#15803D] dark:text-[#86EFAC]">
+                    <span>{cleanupSummary} — review waveform and click Save New Edit or Save Settings.</span>
+                    <button
+                      type="button"
+                      onClick={() => setCleanupSummary(null)}
+                      aria-label="Dismiss cleanup notice"
+                      className="p-0.5 hover:opacity-75"
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                )}
 
                 {/* Waveform Canvas & Transport */}
                 <section className="bg-white dark:bg-[#171A23] rounded-2xl border border-slate-200/80 dark:border-white/[0.08] p-3.5 space-y-3">
@@ -2055,6 +2389,46 @@ export const AudioStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           ) : (
             /* GAME SECTIONS, LEVEL SOUNDTRACK & TRIGGER RULES TAB */
             <div className="space-y-4">
+              {/* 0. Score This Level (AI Auto-Soundtrack & Zone Director) */}
+              <section className="bg-white dark:bg-[#171A23] rounded-2xl border border-[#7C5CFF]/35 p-4 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-black flex items-center gap-1.5">
+                      <Sparkles size={14} className="text-[#7C5CFF]" />
+                      <span>Score This Level (AI Sound Director)</span>
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-[#949BB0]">
+                      Reads biome, caves, water, entities &amp; bosses in &ldquo;{currentLevel.name}&rdquo; to wire music, SFX slots, map audio zones &amp; triggers.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={scorePrompt}
+                    onChange={(e) => setScorePrompt(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') void handleScoreThisLevelAi();
+                    }}
+                    placeholder="Optional direction (e.g. Cozy adventure trail, eerie cave zone, victory fanfare when bosses fall)..."
+                    className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#1F2430] text-xs font-bold focus:outline-none focus:ring-2 focus:ring-[#7C5CFF]/60"
+                  />
+                  <button
+                    type="button"
+                    disabled={scoreBusy}
+                    onClick={() => void handleScoreThisLevelAi()}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#7C5CFF] hover:bg-[#6D4AFF] disabled:opacity-50 text-white text-xs font-extrabold whitespace-nowrap"
+                  >
+                    {scoreBusy ? (
+                      <Loader2 size={13} className="animate-spin" />
+                    ) : (
+                      <Sparkles size={13} />
+                    )}
+                    <span>{scoreBusy ? 'Scoring Level...' : 'Auto-Score Level'}</span>
+                  </button>
+                </div>
+              </section>
+
               {/* 1. Level Soundtrack & Action Defaults */}
               <section className="bg-white dark:bg-[#171A23] rounded-2xl border border-slate-200/80 dark:border-white/[0.08] p-4 space-y-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">

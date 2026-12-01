@@ -130,17 +130,20 @@ export function useAiPreferences(): [
 export function validateLocalAiBaseUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim().replace(/\/+$/, '');
   const parsed = new URL(trimmed);
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error('Local AI URL must use http:// or https://.');
-  }
   const host = parsed.hostname.toLowerCase();
   const isLoopback =
     host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
-  if (!isLoopback) {
-    throw new Error(
-      'Direct browser Local AI only allows localhost or 127.0.0.1. For remote cloud inference, choose OpenAI-Compatible Server.'
-    );
+
+  if (parsed.protocol === 'http:') {
+    if (!isLoopback) {
+      throw new Error(
+        'Plain http:// Local AI only allows localhost or 127.0.0.1. For tunneled LM Studio or remote servers, use https://.'
+      );
+    }
+  } else if (parsed.protocol !== 'https:') {
+    throw new Error('Local AI URL must use http:// (localhost/127.0.0.1) or https://.');
   }
+
   const cleanPath = parsed.pathname.replace(/\/+$/, '');
   if (!cleanPath || cleanPath === '/') {
     return `${parsed.origin}/v1`;
@@ -148,25 +151,106 @@ export function validateLocalAiBaseUrl(rawUrl: string): string {
   return `${parsed.origin}${cleanPath}`;
 }
 
-export async function fetchLocalAiModels(baseUrl: string): Promise<string[]> {
+function getLoopbackFallbackUrl(baseUrl: string): string | null {
+  try {
+    const parsed = new URL(baseUrl);
+    if (parsed.protocol !== 'http:') return null;
+    if (parsed.hostname === '127.0.0.1') {
+      parsed.hostname = 'localhost';
+      return parsed.toString().replace(/\/+$/, '');
+    }
+    if (parsed.hostname.toLowerCase() === 'localhost') {
+      parsed.hostname = '127.0.0.1';
+      return parsed.toString().replace(/\/+$/, '');
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function isLikelyNetworkFetchError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const msg = err.message.toLowerCase();
+  return (
+    err.name === 'TypeError' ||
+    msg.includes('failed to fetch') ||
+    msg.includes('networkerror') ||
+    msg.includes('load failed') ||
+    msg.includes('err_connection_refused')
+  );
+}
+
+function formatLocalNetworkError(baseUrl: string, err: unknown): Error {
+  if (!isLikelyNetworkFetchError(err)) {
+    return err instanceof Error ? err : new Error('Could not reach local AI server.');
+  }
+  const inIframe =
+    typeof window !== 'undefined' &&
+    (() => {
+      try {
+        return window.self !== window.top;
+      } catch {
+        return true;
+      }
+    })();
+  const isHttpsPage =
+    typeof window !== 'undefined' && window.location.protocol === 'https:';
+
+  const hints = [
+    `Could not connect to ${baseUrl} from the browser ("Failed to fetch").`,
+    '1) In LM Studio (Developer -> Server Settings): click "Start Server" and turn "Enable CORS" ON.',
+  ];
+  if (isHttpsPage && inIframe) {
+    hints.push(
+      '2) Embedded HTTPS previews block http://127.0.0.1 inside an iframe: open this app in a standalone Chrome tab (and allow Local Network Access), OR paste an https:// tunnel URL (cloudflared / ngrok).'
+    );
+  } else if (isHttpsPage) {
+    hints.push(
+      '2) In Chrome, click the site settings icon in the address bar and allow "Local network access" (or use an https:// tunnel like cloudflared / ngrok; Safari/Firefox block http://127.0.0.1 from https:// pages).'
+    );
+  }
+  return new Error(hints.join(' '));
+}
+
+export async function probeLocalAiServer(
+  baseUrl: string
+): Promise<{ models: string[]; resolvedBaseUrl: string }> {
   const safeBase = validateLocalAiBaseUrl(baseUrl);
-  const res = await fetch(`${safeBase}/models`, { method: 'GET' });
-  if (!res.ok) {
-    throw new Error(`Local AI server returned HTTP ${res.status}`);
+  const candidates = [safeBase];
+  const altBase = getLoopbackFallbackUrl(safeBase);
+  if (altBase) candidates.push(altBase);
+
+  let lastErr: unknown = null;
+  for (const candidate of candidates) {
+    try {
+      const res = await fetch(`${candidate}/models`, { method: 'GET' });
+      if (!res.ok) {
+        throw new Error(`Local AI server returned HTTP ${res.status}`);
+      }
+      const json = (await res.json()) as {
+        data?: Array<{ id?: string }>;
+        models?: Array<{ name?: string; id?: string }>;
+      };
+      const models = Array.isArray(json.data)
+        ? json.data.map((m) => m.id).filter((id): id is string => Boolean(id))
+        : Array.isArray(json.models)
+        ? json.models.map((m) => m.id ?? m.name).filter((id): id is string => Boolean(id))
+        : [];
+      return { models, resolvedBaseUrl: candidate };
+    } catch (err) {
+      lastErr = err;
+      if (!isLikelyNetworkFetchError(err)) {
+        throw err;
+      }
+    }
   }
-  const json = (await res.json()) as {
-    data?: Array<{ id?: string }>;
-    models?: Array<{ name?: string; id?: string }>;
-  };
-  if (Array.isArray(json.data)) {
-    return json.data.map((m) => m.id).filter((id): id is string => Boolean(id));
-  }
-  if (Array.isArray(json.models)) {
-    return json.models
-      .map((m) => m.id ?? m.name)
-      .filter((id): id is string => Boolean(id));
-  }
-  return [];
+  throw formatLocalNetworkError(safeBase, lastErr);
+}
+
+export async function fetchLocalAiModels(baseUrl: string): Promise<string[]> {
+  const { models } = await probeLocalAiServer(baseUrl);
+  return models;
 }
 
 export async function fetchAiProviderStatus(): Promise<AiProviderServerStatus> {
@@ -233,7 +317,8 @@ function repairTruncatedJsonClient(raw: string): string {
 }
 
 export function extractJsonObjectFromText(raw: string): Record<string, unknown> {
-  const trimmed = raw.trim();
+  const withoutThinking = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const trimmed = withoutThinking.trim();
   const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
   const candidate = fenced ? fenced[1].trim() : trimmed;
   const firstBrace = candidate.indexOf('{');
@@ -306,18 +391,40 @@ export async function runContextualAiGeneration(params: {
       });
     };
 
-    let res = await fetch(`${safeBase}/chat/completions`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: requestBody(true, Boolean(referenceImage)),
-    });
-
-    if (res.status === 400 || res.status === 422) {
-      res = await fetch(`${safeBase}/chat/completions`, {
+    const sendLocalChat = async (targetBase: string): Promise<Response> => {
+      let res = await fetch(`${targetBase}/chat/completions`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: requestBody(false, false),
+        body: requestBody(true, Boolean(referenceImage)),
       });
+
+      if (res.status === 400 || res.status === 422) {
+        res = await fetch(`${targetBase}/chat/completions`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: requestBody(false, false),
+        });
+      }
+      return res;
+    };
+
+    const candidates = [safeBase];
+    const altBase = getLoopbackFallbackUrl(safeBase);
+    if (altBase) candidates.push(altBase);
+
+    let res: Response | null = null;
+    let lastErr: unknown = null;
+    for (const candidate of candidates) {
+      try {
+        res = await sendLocalChat(candidate);
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (!isLikelyNetworkFetchError(err)) throw err;
+      }
+    }
+    if (!res) {
+      throw formatLocalNetworkError(safeBase, lastErr);
     }
 
     const payload = (await res.json().catch(() => null)) as
