@@ -310,7 +310,9 @@ export const LogicFlowWorkspace: React.FC<LogicFlowWorkspaceProps> = ({
           const optionalActDetail =
             act.key === 'attack' || act.key === 'flyPattern' || act.key === 'landAndAttack';
           const actDef = BehaviorVocabulary.actions.find((a) => a.key === act.key);
-          if (actDef?.needsDetail && !optionalActDetail && !act.detail.trim()) {
+          const hasAudioClip =
+            (act.key === 'playSound' || act.key === 'playMusic') && Boolean(act.audioClipId);
+          if (actDef?.needsDetail && !optionalActDetail && !act.detail.trim() && !hasAudioClip) {
             list.push({
               id: `adetail:${act.id}`,
               severity: 'warning',

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Clapperboard, Lightbulb, ListChecks, Plus, Sparkles, Trash2, Wand2, Workflow } from 'lucide-react';
+import { Clapperboard, Lightbulb, ListChecks, Music, Play, Plus, Sparkles, Trash2, Wand2, Workflow } from 'lucide-react';
 import {
   requestOpenContextualAiModal,
   setContextualAiPanelOpen,
@@ -8,14 +8,19 @@ import {
 import {
   BehaviorVocabulary,
   EntityKindMeta,
+  MusicMoodOptions,
   RecipeLibrary,
+  SoundEffectOptions,
   ruleSentence,
 } from '../../data/registries';
 import { BADDIE_ACTION_LIBRARY, FLIGHT_PATTERN_OPTIONS } from '../../data/baddieActionLibrary';
 import { MOTION_SLOT_METADATA } from '../../data/motionLibrary';
 import type { MakerStore } from '../../store/useMakerStore';
-import type { BehaviorCard, LevelEntity } from '../../types/maker';
+import type { AudioClipMeta, BehaviorCard, LevelEntity } from '../../types/maker';
+import { AudioEngine } from '../../utils/audio';
+import { formatAudioDuration } from '../../utils/audioVault';
 import { uid } from '../../utils/terrain';
+import { useAudioLibrary } from '../../utils/useAudioLibrary';
 import { ContextualAiPanel } from '../shared/ContextualAiModal';
 import { LogicFlowWorkspace } from '../shared/LogicFlowModal';
 import { EmptyHint, FieldLabel, IconBadge, MakerCard } from '../shared/MakerUI';
@@ -23,6 +28,7 @@ import { EmptyHint, FieldLabel, IconBadge, MakerCard } from '../shared/MakerUI';
 export const LogicStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   const { currentLevel, currentEntity } = store;
   const aiPanelState = useContextualAiPanelState();
+  const { clips: audioClips } = useAudioLibrary();
   if (!currentLevel) return null;
 
   const logicMode = store.logicMode;
@@ -274,6 +280,7 @@ export const LogicStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                         card={card}
                         number={idx + 1}
                         store={store}
+                        audioClips={audioClips}
                       />
                     ))}
                   </div>
@@ -300,7 +307,8 @@ const RuleCardEditor: React.FC<{
   card: BehaviorCard;
   number: number;
   store: MakerStore;
-}> = ({ entity, card, number, store }) => {
+  audioClips: AudioClipMeta[];
+}> = ({ entity, card, number, store, audioClips }) => {
   const updateCard = (updater: (c: BehaviorCard) => BehaviorCard, recordUndo = true) => {
     store.updateEntity(
       entity.id,
@@ -514,7 +522,7 @@ const RuleCardEditor: React.FC<{
                     </option>
                   ))}
                 </select>
-                  {def?.needsDetail && (
+                {def?.needsDetail && act.key !== 'playSound' && act.key !== 'playMusic' && (
                   <input
                     type="text"
                     value={act.detail}
@@ -546,6 +554,138 @@ const RuleCardEditor: React.FC<{
                     }
                     className="flex-1 min-w-[140px] px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#1F2430] text-xs font-semibold"
                   />
+                )}
+                {(act.key === 'playSound' || act.key === 'playMusic') && (
+                  <div className="flex flex-wrap items-center gap-1.5 flex-1 min-w-[260px]">
+                    <select
+                      value={act.audioClipId ? `clip:${act.audioClipId}` : act.detail ? `preset:${act.detail}` : ''}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        updateCard((c) => ({
+                          ...c,
+                          actions: c.actions.map((x) => {
+                            if (x.id !== act.id) return x;
+                            if (val.startsWith('clip:')) {
+                              const cid = val.slice(5);
+                              const matched = audioClips.find((cl) => cl.id === cid);
+                              return {
+                                ...x,
+                                audioClipId: cid,
+                                detail: matched?.name ?? x.detail,
+                                audioMode: x.audioMode ?? (matched?.loop ? 'loop' : 'oneOff'),
+                              };
+                            }
+                            if (val.startsWith('preset:')) {
+                              return { ...x, audioClipId: undefined, detail: val.slice(7) };
+                            }
+                            return { ...x, audioClipId: undefined, detail: '' };
+                          }),
+                        }));
+                      }}
+                      className="flex-1 min-w-[160px] px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-[#1F2430] text-xs font-bold"
+                    >
+                      <option value="">Choose audio clip...</option>
+                      <optgroup label={act.key === 'playMusic' ? 'Music Library' : 'Sound FX & Music Library'}>
+                        {audioClips
+                          .filter((cl) => (act.key === 'playMusic' ? cl.kind === 'music' : true))
+                          .map((cl) => (
+                            <option key={cl.id} value={`clip:${cl.id}`}>
+                              {cl.name} ({formatAudioDuration(cl.durationSec)} · {cl.loop ? 'Loop' : 'One-off'})
+                            </option>
+                          ))}
+                      </optgroup>
+                      <optgroup label={act.key === 'playMusic' ? 'Synth Music Moods' : 'Synth Sound Cues'}>
+                        {(act.key === 'playMusic' ? MusicMoodOptions : SoundEffectOptions).map((opt) => (
+                          <option key={opt.id} value={`preset:${opt.id}`}>
+                            Synth: {opt.title}
+                          </option>
+                        ))}
+                      </optgroup>
+                    </select>
+
+                    <select
+                      value={act.audioMode ?? (act.key === 'playMusic' ? 'loop' : 'oneOff')}
+                      onChange={(e) =>
+                        updateCard((c) => ({
+                          ...c,
+                          actions: c.actions.map((x) =>
+                            x.id === act.id
+                              ? { ...x, audioMode: e.target.value as 'oneOff' | 'loop' }
+                              : x
+                          ),
+                        }))
+                      }
+                      title="Playback mode"
+                      className="px-2 py-1.5 rounded-xl bg-slate-100 dark:bg-[#1F2430] text-[11px] font-bold"
+                    >
+                      <option value="oneOff">One-off</option>
+                      <option value="loop">Loop</option>
+                    </select>
+
+                    <div className="inline-flex items-center gap-1 px-2 py-1 rounded-xl bg-slate-100 dark:bg-[#1F2430] text-[11px] font-bold">
+                      <span className="text-slate-400">For</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={300}
+                        step={0.5}
+                        value={act.audioDurationSec ?? 0}
+                        onChange={(e) =>
+                          updateCard(
+                            (c) => ({
+                              ...c,
+                              actions: c.actions.map((x) =>
+                                x.id === act.id
+                                  ? {
+                                      ...x,
+                                      audioDurationSec:
+                                        Number(e.target.value) > 0
+                                          ? Number(e.target.value)
+                                          : undefined,
+                                    }
+                                  : x
+                              ),
+                            }),
+                            false
+                          )
+                        }
+                        title="Play duration in seconds (0 = full clip or until stopped)"
+                        className="w-12 bg-transparent text-right tabular-nums focus:outline-none"
+                      />
+                      <span className="text-slate-400">s</span>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        AudioEngine.unlock();
+                        if (act.audioClipId) {
+                          void AudioEngine.playClip(act.audioClipId, {
+                            loop: false,
+                            fadeInSec: act.audioFadeInSec,
+                            fadeOutSec: act.audioFadeOutSec,
+                            maxDurationSec: act.audioDurationSec,
+                            volume: act.audioVolume ?? 1,
+                          });
+                        } else if (act.detail) {
+                          AudioEngine.playSound((act.detail.trim() as 'coin') || 'chime');
+                        }
+                      }}
+                      title="Preview audio"
+                      className="p-1.5 rounded-xl bg-[#EC4899]/15 text-[#EC4899] hover:bg-[#EC4899]/25"
+                    >
+                      <Play size={12} fill="currentColor" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => store.setSelectedTab('audio')}
+                      title="Edit in Sound & Music Studio"
+                      className="p-1.5 rounded-xl bg-slate-100 dark:bg-[#1F2430] text-slate-500 hover:text-[#EC4899]"
+                    >
+                      <Music size={12} />
+                    </button>
+                  </div>
                 )}
                 <button
                   type="button"

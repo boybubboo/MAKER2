@@ -1,6 +1,6 @@
 import type { CreatureBodyId, CustomClipSlot, CustomMotionPreset, MotionSequencePreset, SavedPosePreset } from '../motion';
 import type { CraftingRecipe, GameInventoryConfig, InventoryItemDef } from '../inventory';
-import type { VisualStyleId, CameraMode, EnvironmentType, ObjectInteractionAttributeId, ObjectInteractionCalibration, BuiltinMechanismTemplate, ObjectMechanism, ExportedAssetBundle, ExportedVoiceBundle, SceneryTextureSlot, EntityMaterialVariant, SurfaceTextureSettings, ExportedTextureBundle, VertexPaintStroke, StageTab, MotionStudioSection, BiomeId, SkyPresetId, WeatherKind, MoonVisibilityMode, StarTintMode, VistaPresetId, VistaPropItem, LevelStyle, CompleteCondition, TemplateCategory, CritterAttitude, CritterWarmTrigger, MisfitAbilityId, PropPresetId, GameplayMode, RpgLevelConfig, BuildingBlockConfig, DoorConfig, WallColliderBox, RoguelikeTorchAnchor, DungeonPropStyle, DungeonTrapStyle, DungeonStyleConfig, DungeonRoomSpec, RoguelikeConfig, DrivingConfig, EntityKind, FxEmitterConfig, StylizedCanopyConfig } from './assets';
+import type { VisualStyleId, CameraMode, EnvironmentType, ObjectInteractionAttributeId, ObjectInteractionCalibration, BuiltinMechanismTemplate, ObjectMechanism, ExportedAssetBundle, ExportedVoiceBundle, SceneryTextureSlot, EntityMaterialVariant, SurfaceTextureSettings, ExportedTextureBundle, VertexPaintStroke, StageTab, MotionStudioSection, BiomeId, SkyPresetId, WeatherKind, MoonVisibilityMode, StarTintMode, VistaPresetId, VistaPropItem, LevelStyle, CompleteCondition, TemplateCategory, CritterAttitude, CritterWarmTrigger, MisfitAbilityId, PropPresetId, GameplayMode, RpgLevelConfig, BuildingBlockConfig, DoorConfig, WallColliderBox, RoguelikeTorchAnchor, DungeonPropStyle, DungeonTrapStyle, DungeonStyleConfig, DungeonRoomSpec, RoguelikeConfig, DrivingConfig, EntityKind, FxEmitterConfig, StylizedCanopyConfig, AudioAssetKind } from './assets';
 import type { BaddieAIConfig, MonsterBlueprint, HeroProfileConfig } from './creatureAndHero';
 
 export interface BoardPoint {
@@ -12,6 +12,18 @@ export interface CardClause {
   id: string;
   key: string;
   detail: string;
+  /** Optional audio library clip ID for playSound / playMusic / stopAudio clauses */
+  audioClipId?: string;
+  /** Playback mode override ('oneOff' vs 'loop') */
+  audioMode?: 'oneOff' | 'loop';
+  /** Maximum play duration in seconds (0 or undefined = natural length / until stopped) */
+  audioDurationSec?: number;
+  /** Fade-in duration in seconds */
+  audioFadeInSec?: number;
+  /** Fade-out duration in seconds */
+  audioFadeOutSec?: number;
+  /** Playback gain multiplier (0.1..1.5) */
+  audioVolume?: number;
 }
 
 export interface BehaviorCard {
@@ -766,14 +778,43 @@ export type SoundEffect =
   | 'bite'
   | 'reel';
 
+export type LevelSfxSlot = 'coin' | 'hit' | 'door' | 'portal' | 'jump' | 'step';
+
+export interface LevelAudioZone {
+  id: string;
+  name: string;
+  kind: AudioAssetKind;
+  clipId?: string;
+  fallbackMood?: MusicMood;
+  position: BoardPoint;
+  radiusMeters: number;
+  trigger: 'whileInside' | 'onEnter';
+  loop: boolean;
+  /** Maximum play duration in seconds (0 = full clip or while inside zone) */
+  maxDurationSec?: number;
+  fadeInSec: number;
+  fadeOutSec: number;
+  volume: number;
+  once?: boolean;
+  colorHex?: string;
+}
+
 export interface LevelAudio {
   mood: MusicMood;
+  musicTrackId?: string;
+  musicVolume?: number;
+  musicFadeInSec?: number;
+  musicFadeOutSec?: number;
+  musicMaxDurationSec?: number;
+  musicLoop?: boolean;
   coin: SoundEffect;
   hit: SoundEffect;
   door: SoundEffect;
   portal: SoundEffect;
   jump: SoundEffect;
   step: SoundEffect;
+  customSfx?: Partial<Record<LevelSfxSlot, string>>;
+  zones?: LevelAudioZone[];
 }
 
 export type WidgetAnchor =

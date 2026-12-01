@@ -127,6 +127,7 @@ import type {
   MonsterAbilityId,
   MonsterAttackType,
   MonsterBlueprint,
+  MusicMood,
   ObjectInteractionAttributeId,
   ObjectInteractionCalibration,
   ObjectMechanism,
@@ -134,10 +135,12 @@ import type {
   RoguelikeRelicDef,
   SkitBeat,
   SkitBeatEmote,
+  SoundEffect,
   StoryCameraShot,
   StorySkit,
 } from '../../types/maker';
 import { AudioEngine } from '../../utils/audio';
+import { collectReferencedAudioIds } from '../../utils/audioVault';
 import { collectReferencedVoiceIds } from '../../utils/voiceVault';
 import {
   getEnvironmentType,
@@ -1805,15 +1808,46 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
     [currentProject?.enabledActions]
   );
 
+  const ruleMusicOverrideUntilRef = useRef<number>(0);
+
   // Music lifecycle
   useEffect(() => {
     if (!currentLevel || showTitle || paused || finished || dead) {
       AudioEngine.stopMusic();
+      AudioEngine.stopAllChannels(0.12);
       return;
     }
-    AudioEngine.startMusic(currentLevel.audio.mood);
-    return () => AudioEngine.stopMusic();
-  }, [currentLevel?.id, currentLevel?.audio.mood, showTitle, paused, finished, dead]);
+    ruleMusicOverrideUntilRef.current = 0;
+    AudioEngine.setCustomSfxMap(currentLevel.audio.customSfx);
+    AudioEngine.playMusicTrack({
+      clipId: currentLevel.audio.musicTrackId,
+      mood: currentLevel.audio.mood,
+      volume: currentLevel.audio.musicVolume,
+      fadeInSec: currentLevel.audio.musicFadeInSec,
+      fadeOutSec: currentLevel.audio.musicFadeOutSec,
+      loop: currentLevel.audio.musicLoop,
+      maxDurationSec: currentLevel.audio.musicMaxDurationSec,
+      sourceKey: `level_${currentLevel.id}`,
+    });
+    return () => {
+      AudioEngine.stopMusic();
+      AudioEngine.stopAllChannels(0.12);
+    };
+  }, [
+    currentLevel?.id,
+    currentLevel?.audio.mood,
+    currentLevel?.audio.musicTrackId,
+    currentLevel?.audio.musicVolume,
+    currentLevel?.audio.musicFadeInSec,
+    currentLevel?.audio.musicFadeOutSec,
+    currentLevel?.audio.musicLoop,
+    currentLevel?.audio.musicMaxDurationSec,
+    currentLevel?.audio.customSfx,
+    showTitle,
+    paused,
+    finished,
+    dead,
+  ]);
 
   // Keyboard listeners
   useEffect(() => {
@@ -2490,8 +2524,13 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
       if (disposed) return;
 
-      // Preload referenced custom Tripo 3D GLB assets and dialogue voice-overs from IndexedDB
+      // Preload referenced custom Tripo 3D GLB assets, dialogue voice-overs, and Audio Studio clips from IndexedDB
       const preloadTasks: Promise<unknown>[] = [];
+      AudioEngine.setCustomSfxMap(activeLevel.audio.customSfx);
+      const referencedAudioIds = collectReferencedAudioIds([activeLevel]);
+      if (referencedAudioIds.size > 0) {
+        preloadTasks.push(AudioEngine.preloadAudioClips(referencedAudioIds));
+      }
       const referencedVoiceIds = collectReferencedVoiceIds([activeLevel], [
         activeProject.storybook?.prologueVoice,
         activeProject.storybook?.epilogueVoice,
@@ -5003,8 +5042,42 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       const firedCardIds = new Set<string>();
       const cardNearState = new Map<string, boolean>();
       const cardTimerNextAt = new Map<string, number>();
+      const enteredAudioZoneIds = new Set<string>();
+      const firedOnceAudioZoneIds = new Set<string>();
+      const baddieRuleAudioCooldowns = new Map<string, number>();
+      let activeZoneMusicZoneId: string | null = null;
       let levelStartSkitsChecked = false;
       let pendingRehearseSkitId = rehearseSkitIdRef.current;
+
+      const resolveSynthSoundEffect = (raw?: string): SoundEffect => {
+        const clean = (raw ?? '').trim().toLowerCase();
+        const valid: SoundEffect[] = [
+          'coin',
+          'chime',
+          'hit',
+          'hurt',
+          'jump',
+          'step',
+          'creak',
+          'whoosh',
+          'sparkle',
+          'fanfare',
+          'splash',
+          'chop',
+          'bite',
+          'reel',
+          'none',
+        ];
+        const found = valid.find((s) => s.toLowerCase() === clean);
+        return found ?? 'chime';
+      };
+
+      const resolveMusicMood = (raw?: string, fallback: MusicMood = 'adventure'): MusicMood => {
+        const clean = (raw ?? '').trim().toLowerCase();
+        const valid: MusicMood[] = ['calm', 'adventure', 'tense', 'battle', 'mystery', 'triumph', 'none'];
+        const found = valid.find((m) => m.toLowerCase() === clean);
+        return found ?? fallback;
+      };
 
       interface ActiveVillagerSnowball {
         mesh: THREE.Mesh;
@@ -6411,7 +6484,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
 
             if (postSurf.onRamp && postSurf.nearLip && vFwd > 7.2 && heroVelY <= 1.2) {
               heroVelY = Math.max(heroVelY, vFwd * 0.44 * physDef.jumpMult);
-              AudioEngine.playSound(activeLevel.audio.jump);
+              AudioEngine.playLevelEventSound('jump', activeLevel.audio.jump);
               spawnCombatSparks(heroX, floorY + 0.5, heroZ, '#FACC15', 10, 6.4);
             }
 
@@ -6968,7 +7041,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               heroVelY = 8.8;
               heroKnockVX -= Math.sin(heroYaw) * 2.8;
               heroKnockVZ -= Math.cos(heroYaw) * 2.8;
-              AudioEngine.playSound(activeLevel.audio.jump);
+              AudioEngine.playLevelEventSound('jump', activeLevel.audio.jump);
             } else if (!climbingMonkeyBars && vertInput < -0.1 && heroY <= floorY + 0.1) {
               isClimbing = false;
               climbingMonkeyBars = false;
@@ -7133,7 +7206,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 }
               } else if (heroVelY === 0 && stepTimer > (isRunning ? 0.28 : 0.44)) {
                 stepTimer = 0;
-                AudioEngine.playSound(activeLevel.audio.step);
+                AudioEngine.playLevelEventSound('step', activeLevel.audio.step);
               }
             } else {
               stamina = Math.min(maxStamina, stamina + dt * 26 * staminaRegenMult);
@@ -7231,7 +7304,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               }
             } else if (heroVelY === 0 && stepTimer > (isRunning ? 0.28 : 0.44)) {
               stepTimer = 0;
-              AudioEngine.playSound(activeLevel.audio.step);
+              AudioEngine.playLevelEventSound('step', activeLevel.audio.step);
             }
           } else {
             glideBankRoll = THREE.MathUtils.damp(glideBankRoll, 0, 10, dt);
@@ -7338,7 +7411,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 },
                 onPuzzleBlockSolved: (blk: PushableStoneBlock) => {
                   AudioEngine.playSound('chime');
-                  AudioEngine.playSound(activeLevel.audio.door);
+                  AudioEngine.playLevelEventSound('door', activeLevel.audio.door);
                   shakeTimer = Math.max(shakeTimer, 0.26);
                   if (blk.rewardKind === 'chest') {
                     const revealX = blk.startX;
@@ -7730,7 +7803,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               coyoteTimer = 0;
               jumpBufferTimer = 0;
               jumpCountSeq++;
-              AudioEngine.playSound(activeLevel.audio.jump);
+              AudioEngine.playLevelEventSound('jump', activeLevel.audio.jump);
               spawnCombatSparks(heroX, heroY + 0.6, heroZ, '#E2E8F0', 6, 3.2);
             } else if (isSwimming) {
               isSwimming = false;
@@ -7741,7 +7814,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               coyoteTimer = 0;
               jumpBufferTimer = 0;
               jumpCountSeq++;
-              AudioEngine.playSound(activeLevel.audio.jump);
+              AudioEngine.playLevelEventSound('jump', activeLevel.audio.jump);
               AudioEngine.playSound('splash');
             } else if (coyoteTimer > 0) {
               heroVelY = 10.6 * heroEnvEval.jumpMult * stickJumpMult * platStepOut.gravitySign;
@@ -7750,13 +7823,13 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               coyoteTimer = 0;
               jumpBufferTimer = 0;
               jumpCountSeq++;
-              AudioEngine.playSound(activeLevel.audio.jump);
+              AudioEngine.playLevelEventSound('jump', activeLevel.audio.jump);
             } else if (jumpsUsed < maxJumps) {
               heroVelY = 10.0 * heroEnvEval.jumpMult;
               jumpsUsed++;
               airJumpPresses = Math.max(2, airJumpPresses);
               jumpBufferTimer = 0;
-              AudioEngine.playSound(activeLevel.audio.jump);
+              AudioEngine.playLevelEventSound('jump', activeLevel.audio.jump);
             }
           }
 
@@ -9341,7 +9414,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               } else if (roll < 0.55) {
                 const bonus = 5 + Math.floor(Math.random() * 7);
                 coins += bonus;
-                AudioEngine.playSound(activeLevel.audio.coin);
+                AudioEngine.playLevelEventSound('coin', activeLevel.audio.coin);
                 spawnCombatSparks(pRt.x, propY + 0.55, pRt.z, '#FACC15', 10, 5.2);
                 showToast(`Unearthed +${bonus} Gold from ${pRt.name}!`);
               } else {
@@ -9394,7 +9467,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               if (Math.random() < 0.6) {
                 const bonus = 2 + Math.floor(Math.random() * 4);
                 coins += bonus;
-                AudioEngine.playSound(activeLevel.audio.coin);
+                AudioEngine.playLevelEventSound('coin', activeLevel.audio.coin);
                 showToast(`Swept ${pRt.name} clean! Found +${bonus} Gold hidden underneath!`);
               } else {
                 spawnDroppedItem('forest_herbs', 1, pRt.x, propY + 0.35, pRt.z, dirX * 1.4, 3.4, dirZ * 1.4);
@@ -9796,7 +9869,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                     rockRule.qty,
                     collectDef?.category === 'tool'
                   );
-                  AudioEngine.playSound(activeLevel.audio.hit);
+                  AudioEngine.playLevelEventSound('hit', activeLevel.audio.hit);
                   spawnCombatSparks(
                     bestRock.x,
                     bestRock.y + 0.4,
@@ -9879,7 +9952,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                     }
                   } else if (lootRoll < 0.30) {
                     coins += 2;
-                    AudioEngine.playSound(activeLevel.audio.coin);
+                    AudioEngine.playLevelEventSound('coin', activeLevel.audio.coin);
                     spawnCombatSparks(hs.x, hs.y + 0.5, hs.z, '#FACC15', 8, 4.6);
                     showToast('Found +2 hidden Gold in the foliage!');
                   }
@@ -9935,7 +10008,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   if (roll < 0.45) {
                     const bonus = 3 + Math.floor(Math.random() * 4);
                     coins += bonus;
-                    AudioEngine.playSound(activeLevel.audio.coin);
+                    AudioEngine.playLevelEventSound('coin', activeLevel.audio.coin);
                     spawnCombatSparks(rt.x, propY + 0.6, rt.z, '#FACC15', 10, 5.2);
                     showToast(`Smashed ${rt.name}! Found +${bonus} Gold!`);
                   } else if (roll < 0.7 && health < maxHealth) {
@@ -9995,7 +10068,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   targetDesc
                 );
                 rt.health -= meleeOut.damage;
-                AudioEngine.playSound(activeLevel.audio.hit);
+                AudioEngine.playLevelEventSound('hit', activeLevel.audio.hit);
                 if (meleeOut.matchupNote && rt.health > 0) {
                   showToast(`${meleeOut.matchupNote} (${meleeOut.damage} DMG)`);
                 }
@@ -10416,7 +10489,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               droppedPickups.splice(i, 1);
               addItemToBag(dp.itemId, dp.qty, false);
               const def = itemByIdRef.current.get(dp.itemId);
-              AudioEngine.playSound(activeLevel.audio.coin);
+              AudioEngine.playLevelEventSound('coin', activeLevel.audio.coin);
               showToast(`Picked up ${dp.qty > 1 ? `${dp.qty}× ` : ''}${def?.name ?? 'Item'}!`);
             }
           }
@@ -10711,7 +10784,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 if (Math.hypot(rt.x - q.mesh.position.x, rt.z - q.mesh.position.z) <= 1.35) {
                   hit = true;
                   rt.health -= 1;
-                  AudioEngine.playSound(activeLevel.audio.hit);
+                  AudioEngine.playLevelEventSound('hit', activeLevel.audio.hit);
                   const ql = Math.max(0.1, Math.hypot(q.vx, q.vz));
                   rt.vx = (q.vx / ql) * 8.5;
                   rt.vz = (q.vz / ql) * 8.5;
@@ -11051,7 +11124,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   ? Math.max(4, Math.round(boltOut.damage * (b.damageMult ?? 1)))
                   : boltOut.damage;
                 rt.health -= appliedDmg;
-                AudioEngine.playSound(activeLevel.audio.hit);
+                AudioEngine.playLevelEventSound('hit', activeLevel.audio.hit);
                 const bLen = Math.max(0.1, Math.hypot(b.vx, b.vz));
                 const bnx = b.vx / bLen;
                 const bnz = b.vz / bLen;
@@ -11174,7 +11247,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 if (!rt || !rt.alive || rt.aiState === 'dying') return;
                 const dmg = kind === 'boulder' ? Math.max(3, heroAttackDamage + 2) : Math.max(2, heroAttackDamage);
                 rt.health -= dmg;
-                AudioEngine.playSound(activeLevel.audio.hit);
+                AudioEngine.playLevelEventSound('hit', activeLevel.audio.hit);
 
                 // Directional rock/boulder knockback!
                 const bFwdX = Math.sin(rt.mesh.rotation.y);
@@ -11776,7 +11849,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   rt.opened = !rt.opened;
                   if (rt.opened) openedDoorIds.add(rt.id);
                   else openedDoorIds.delete(rt.id);
-                  AudioEngine.playSound(activeLevel.audio.door);
+                  AudioEngine.playLevelEventSound('door', activeLevel.audio.door);
                   showToast(
                     rt.opened
                       ? `${rt.name} door opened — walk inside to explore!`
@@ -11901,7 +11974,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                     } else {
                       rt.chestOpenTimer = 0.95;
                     }
-                    AudioEngine.playSound(activeLevel.audio.door);
+                    AudioEngine.playLevelEventSound('door', activeLevel.audio.door);
                     AudioEngine.playSound('sparkle');
                     spawnCombatSparks(
                       rt.x,
@@ -12108,7 +12181,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               const isToolOrWeapon =
                 itemDef?.category === 'tool' || itemDef?.category === 'weapon';
               addItemToBag(targetItemId, rt.pickupQty, isToolOrWeapon);
-              AudioEngine.playSound(activeLevel.audio.coin);
+              AudioEngine.playLevelEventSound('coin', activeLevel.audio.coin);
               spawnCombatSparks(rt.x, rtBaseY + 0.8, rt.z, itemDef?.colorHex ?? '#FACC15', 7, 4.5);
               if (itemDef?.toolKind === 'axe') {
                 showToast(`Found ${itemDef.name}! Equipped — press F near trees to chop.`);
@@ -12126,7 +12199,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               if (rt.pickupable && rt.pickupItemId) {
                 addItemToBag(rt.pickupItemId, rt.pickupQty, false);
               }
-              AudioEngine.playSound(activeLevel.audio.coin);
+              AudioEngine.playLevelEventSound('coin', activeLevel.audio.coin);
               showToast(`Picked up ${rt.name}!`);
             } else if (rt.buildingBlock?.shape === 'trapdoor') {
               if (dist < 2.25 && vertOk) {
@@ -12139,7 +12212,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   rt.opened = !rt.opened;
                   if (rt.opened) openedDoorIds.add(rt.id);
                   else openedDoorIds.delete(rt.id);
-                  AudioEngine.playSound(activeLevel.audio.door);
+                  AudioEngine.playLevelEventSound('door', activeLevel.audio.door);
                   showToast(`${rt.name} ${rt.opened ? 'opened' : 'closed'}`);
                 }
               }
@@ -12158,7 +12231,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 rt.pickupQty,
                 itemDef?.category === 'tool' || itemDef?.category === 'weapon'
               );
-              AudioEngine.playSound(activeLevel.audio.coin);
+              AudioEngine.playLevelEventSound('coin', activeLevel.audio.coin);
               showToast(
                 `Picked up ${rt.pickupQty > 1 ? `${rt.pickupQty}× ` : ''}${itemDef?.name ?? rt.name}!`
               );
@@ -13507,7 +13580,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                     rt.opened = !rt.opened;
                     if (rt.opened) openedDoorIds.add(rt.id);
                     else openedDoorIds.delete(rt.id);
-                    AudioEngine.playSound(activeLevel.audio.door);
+                    AudioEngine.playLevelEventSound('door', activeLevel.audio.door);
                     showToast(`${rt.name} ${rt.opened ? 'opened' : 'closed'}`);
                   }
                 } else if (!rt.opened && (didInteract || (keys > 0 && dist < 2.2))) {
@@ -13516,7 +13589,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                     keys -= 1;
                     rt.opened = true;
                     openedDoorIds.add(rt.id);
-                    AudioEngine.playSound(activeLevel.audio.door);
+                    AudioEngine.playLevelEventSound('door', activeLevel.audio.door);
                     showToast(`${rt.name} unlocked!`);
                   } else if (didInteract) {
                     showToast('Locked! Find a key first.');
@@ -13724,6 +13797,57 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                       if (!rt.enraged) {
                         rt.enraged = true;
                         showToast(`${rt.name} erupts with fury!`);
+                      }
+                    } else if (act.key === 'playSound') {
+                      const cdKey = `${rt.id}:${card.id}:${act.id}`;
+                      const lastPlay = baddieRuleAudioCooldowns.get(cdKey) ?? -999;
+                      if (gameElapsed - lastPlay >= 1.2) {
+                        baddieRuleAudioCooldowns.set(cdKey, gameElapsed);
+                        if (act.audioClipId) {
+                          void AudioEngine.playClip(act.audioClipId, {
+                            channelKey: `rule_${act.id}`,
+                            loop: act.audioMode === 'loop',
+                            maxDurationSec: act.audioDurationSec,
+                            fadeInSec: act.audioFadeInSec,
+                            fadeOutSec: act.audioFadeOutSec,
+                            volume: act.audioVolume ?? 1,
+                          });
+                        } else {
+                          AudioEngine.playSound(resolveSynthSoundEffect(act.detail));
+                        }
+                      }
+                    } else if (act.key === 'playMusic') {
+                      const cdKey = `${rt.id}:${card.id}:${act.id}`;
+                      const lastPlay = baddieRuleAudioCooldowns.get(cdKey) ?? -999;
+                      if (gameElapsed - lastPlay >= 2.0) {
+                        baddieRuleAudioCooldowns.set(cdKey, gameElapsed);
+                        ruleMusicOverrideUntilRef.current =
+                          act.audioDurationSec && act.audioDurationSec > 0
+                            ? performance.now() + act.audioDurationSec * 1000
+                            : Number.POSITIVE_INFINITY;
+                        activeZoneMusicZoneId = null;
+                        AudioEngine.playMusicTrack({
+                          clipId: act.audioClipId,
+                          mood: !act.audioClipId
+                            ? resolveMusicMood(act.detail, activeLevel.audio.mood)
+                            : activeLevel.audio.mood,
+                          loop: act.audioMode !== 'oneOff',
+                          maxDurationSec: act.audioDurationSec,
+                          fadeInSec: act.audioFadeInSec ?? 0.65,
+                          fadeOutSec: act.audioFadeOutSec ?? 0.65,
+                          volume: act.audioVolume ?? 0.9,
+                          sourceKey: `rule_${act.id}`,
+                        });
+                      }
+                    } else if (act.key === 'stopAudio') {
+                      const cdKey = `${rt.id}:${card.id}:${act.id}`;
+                      const lastPlay = baddieRuleAudioCooldowns.get(cdKey) ?? -999;
+                      if (gameElapsed - lastPlay >= 1.2) {
+                        baddieRuleAudioCooldowns.set(cdKey, gameElapsed);
+                        ruleMusicOverrideUntilRef.current = Number.POSITIVE_INFINITY;
+                        activeZoneMusicZoneId = null;
+                        AudioEngine.stopMusic(act.audioFadeOutSec ?? 0.35);
+                        AudioEngine.stopAllChannels(act.audioFadeOutSec ?? 0.2);
                       }
                     }
                   }
@@ -15307,6 +15431,42 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                     const chosen =
                       act.detail?.trim() || pool[Math.floor(Math.random() * pool.length)];
                     triggerEntityMotionSlot(rt, chosen);
+                  } else if (act.key === 'playSound') {
+                    if (act.audioClipId) {
+                      void AudioEngine.playClip(act.audioClipId, {
+                        channelKey: `rule_${act.id}`,
+                        loop: act.audioMode === 'loop',
+                        maxDurationSec: act.audioDurationSec,
+                        fadeInSec: act.audioFadeInSec,
+                        fadeOutSec: act.audioFadeOutSec,
+                        volume: act.audioVolume ?? 1,
+                      });
+                    } else {
+                      AudioEngine.playSound(resolveSynthSoundEffect(act.detail));
+                    }
+                  } else if (act.key === 'playMusic') {
+                    ruleMusicOverrideUntilRef.current =
+                      act.audioDurationSec && act.audioDurationSec > 0
+                        ? performance.now() + act.audioDurationSec * 1000
+                        : Number.POSITIVE_INFINITY;
+                    activeZoneMusicZoneId = null;
+                    AudioEngine.playMusicTrack({
+                      clipId: act.audioClipId,
+                      mood: !act.audioClipId
+                        ? resolveMusicMood(act.detail, activeLevel.audio.mood)
+                        : activeLevel.audio.mood,
+                      loop: act.audioMode !== 'oneOff',
+                      maxDurationSec: act.audioDurationSec,
+                      fadeInSec: act.audioFadeInSec ?? 0.65,
+                      fadeOutSec: act.audioFadeOutSec ?? 0.65,
+                      volume: act.audioVolume ?? 0.9,
+                      sourceKey: `rule_${act.id}`,
+                    });
+                  } else if (act.key === 'stopAudio') {
+                    ruleMusicOverrideUntilRef.current = Number.POSITIVE_INFINITY;
+                    activeZoneMusicZoneId = null;
+                    AudioEngine.stopMusic(act.audioFadeOutSec ?? 0.35);
+                    AudioEngine.stopAllChannels(act.audioFadeOutSec ?? 0.2);
                   }
                 }
               }
@@ -15314,6 +15474,104 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           }
           recentMisfitUsed = null;
           recentSolvedPuzzleIds.clear();
+
+          // 2b. Evaluate Map / Section Audio Zones
+          const levelAudioZones = activeLevel.audio.zones ?? [];
+          if (levelAudioZones.length > 0) {
+            const nowMs = performance.now();
+            if (
+              ruleMusicOverrideUntilRef.current > 0 &&
+              ruleMusicOverrideUntilRef.current !== Number.POSITIVE_INFINITY &&
+              nowMs >= ruleMusicOverrideUntilRef.current
+            ) {
+              ruleMusicOverrideUntilRef.current = 0;
+            }
+
+            let bestWhileInsideMusicZone: (typeof levelAudioZones)[number] | null = null;
+            let bestMusicZoneDist = Number.POSITIVE_INFINITY;
+
+            for (const zone of levelAudioZones) {
+              if (!zone.clipId && !(zone.kind === 'music' && zone.fallbackMood && zone.fallbackMood !== 'none')) {
+                continue;
+              }
+              const [zwx, zwz] = levelBoardToWorld(activeLevel, zone.position);
+              const dZone = Math.hypot(heroX - zwx, heroZ - zwz);
+              const inside = dZone <= Math.max(1.5, zone.radiusMeters);
+              const wasInside = enteredAudioZoneIds.has(zone.id);
+              if (inside) enteredAudioZoneIds.add(zone.id);
+              else enteredAudioZoneIds.delete(zone.id);
+
+              if (zone.kind === 'sfx' && zone.clipId) {
+                if (inside && !wasInside) {
+                  if (!zone.once || !firedOnceAudioZoneIds.has(zone.id)) {
+                    if (zone.once) firedOnceAudioZoneIds.add(zone.id);
+                    void AudioEngine.playClip(zone.clipId, {
+                      channelKey: `zone_${zone.id}`,
+                      loop: zone.trigger === 'whileInside' ? zone.loop : false,
+                      maxDurationSec: zone.maxDurationSec,
+                      fadeInSec: zone.fadeInSec,
+                      fadeOutSec: zone.fadeOutSec,
+                      volume: zone.volume,
+                    });
+                  }
+                } else if (!inside && wasInside && zone.trigger === 'whileInside') {
+                  AudioEngine.stopChannel(`zone_${zone.id}`, zone.fadeOutSec ?? 0.25);
+                }
+              } else if (zone.kind === 'music') {
+                if (zone.trigger === 'onEnter') {
+                  if (inside && !wasInside && (!zone.once || !firedOnceAudioZoneIds.has(zone.id))) {
+                    if (zone.once) firedOnceAudioZoneIds.add(zone.id);
+                    ruleMusicOverrideUntilRef.current =
+                      zone.maxDurationSec && zone.maxDurationSec > 0
+                        ? nowMs + zone.maxDurationSec * 1000
+                        : Number.POSITIVE_INFINITY;
+                    activeZoneMusicZoneId = null;
+                    AudioEngine.playMusicTrack({
+                      clipId: zone.clipId,
+                      mood: zone.fallbackMood ?? activeLevel.audio.mood,
+                      volume: zone.volume,
+                      fadeInSec: zone.fadeInSec ?? 0.7,
+                      fadeOutSec: zone.fadeOutSec ?? 0.7,
+                      loop: zone.loop,
+                      maxDurationSec: zone.maxDurationSec,
+                      sourceKey: `zone_enter_${zone.id}`,
+                    });
+                  }
+                } else if (inside && dZone < bestMusicZoneDist) {
+                  bestMusicZoneDist = dZone;
+                  bestWhileInsideMusicZone = zone;
+                }
+              }
+            }
+
+            if (ruleMusicOverrideUntilRef.current === 0) {
+              if (bestWhileInsideMusicZone && activeZoneMusicZoneId !== bestWhileInsideMusicZone.id) {
+                activeZoneMusicZoneId = bestWhileInsideMusicZone.id;
+                AudioEngine.playMusicTrack({
+                  clipId: bestWhileInsideMusicZone.clipId,
+                  mood: bestWhileInsideMusicZone.fallbackMood ?? activeLevel.audio.mood,
+                  volume: bestWhileInsideMusicZone.volume,
+                  fadeInSec: bestWhileInsideMusicZone.fadeInSec ?? 0.75,
+                  fadeOutSec: bestWhileInsideMusicZone.fadeOutSec ?? 0.75,
+                  loop: bestWhileInsideMusicZone.loop,
+                  maxDurationSec: bestWhileInsideMusicZone.maxDurationSec,
+                  sourceKey: `zone_${bestWhileInsideMusicZone.id}`,
+                });
+              } else if (!bestWhileInsideMusicZone && activeZoneMusicZoneId !== null) {
+                activeZoneMusicZoneId = null;
+                AudioEngine.playMusicTrack({
+                  clipId: activeLevel.audio.musicTrackId,
+                  mood: activeLevel.audio.mood,
+                  volume: activeLevel.audio.musicVolume,
+                  fadeInSec: activeLevel.audio.musicFadeInSec ?? 0.75,
+                  fadeOutSec: activeLevel.audio.musicFadeOutSec ?? 0.75,
+                  loop: activeLevel.audio.musicLoop,
+                  maxDurationSec: activeLevel.audio.musicMaxDurationSec,
+                  sourceKey: `level_${activeLevel.id}`,
+                });
+              }
+            }
+          }
 
           // 3. Step active Cutaway Skit beats
           if (activeCutaway) {
@@ -15540,7 +15798,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 ip.ropePullOffset = -0.32;
                 ip.ropePullVel = -1.6;
               }
-              AudioEngine.playSound(activeLevel.audio.door);
+              AudioEngine.playLevelEventSound('door', activeLevel.audio.door);
               spawnCombatSparks(pRt.x, propY + 1.1, pRt.z, ip.pulled ? '#4ADE80' : '#FACC15', 10, 4.8);
               const flagName = pRt.puzzleFlag?.trim() || (ip.kind === 'pullLever' ? 'lever_pulled' : 'rope_pulled');
               if (ip.pulled) {
@@ -15820,7 +16078,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 nearestScatterRule.qty,
                 collectDef?.category === 'tool'
               );
-              AudioEngine.playSound(activeLevel.audio.coin);
+              AudioEngine.playLevelEventSound('coin', activeLevel.audio.coin);
               spawnCombatSparks(
                 nearestScatter.x,
                 nearestScatter.y + 0.45,
@@ -16128,7 +16386,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   }
                 } else if (!floorDraftTriggered) {
                   floorDraftTriggered = true;
-                  AudioEngine.playSound('fanfare');
+                  AudioEngine.playLevelEventSound('portal', activeLevel.audio.portal || 'fanfare');
                   const choiceCount = Math.max(
                     1,
                     Math.min(
@@ -16177,7 +16435,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   showToast(`Drive through all checkpoint arches first (${carCheckpointsHit}/${drivingCheckpointsTotal})!`);
                 }
               } else {
-                AudioEngine.playSound('fanfare');
+                AudioEngine.playLevelEventSound('portal', activeLevel.audio.portal || 'fanfare');
                 setElapsedSec(Math.round(gameElapsed));
                 setFinished(true);
               }

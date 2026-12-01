@@ -495,6 +495,64 @@ export interface ExportedVoiceBundle {
   base64Audio: string;
 }
 
+export type AudioAssetKind = 'sfx' | 'music';
+
+export type AudioSfxCategory =
+  | 'jump'
+  | 'hit'
+  | 'pickup'
+  | 'ui'
+  | 'magic'
+  | 'environment'
+  | 'impact'
+  | 'custom';
+
+export type AudioMusicCategory =
+  | 'adventure'
+  | 'battle'
+  | 'victory'
+  | 'calm'
+  | 'mystery'
+  | 'tense'
+  | 'custom';
+
+export type AudioCategory = AudioSfxCategory | AudioMusicCategory;
+
+export type AudioFadeCurve = 'smooth' | 'linear';
+export type AudioBeatSignature = 3 | 4;
+
+export interface AudioClipMeta {
+  id: string;
+  name: string;
+  kind: AudioAssetKind;
+  category: AudioCategory;
+  source: 'library' | 'uploaded' | 'edited' | 'recorded';
+  mimeType: string;
+  byteSize: number;
+  durationSec: number;
+  loop: boolean;
+  trimStartSec?: number;
+  trimEndSec?: number;
+  fadeInSec?: number;
+  fadeOutSec?: number;
+  fadeCurve?: AudioFadeCurve;
+  loopCrossfadeSec?: number;
+  volume?: number;
+  bpm?: number;
+  beatOffsetSec?: number;
+  beatsPerBar?: AudioBeatSignature;
+  waveformPeaks?: number[];
+  parentClipId?: string;
+  builtinPresetId?: string;
+  createdAt: string;
+}
+
+export interface ExportedAudioBundle {
+  meta: AudioClipMeta;
+  mimeType: string;
+  base64Audio: string;
+}
+
 export type SceneryTextureSlot =
   | 'treeCanopy'
   | 'treeBark'
@@ -629,6 +687,7 @@ export type StageTab =
   | 'cast'
   | 'motion'
   | 'logic'
+  | 'audio'
   | 'interface';
 
 export type MotionStudioSection = 'gait' | 'pose' | 'chain' | 'actions';

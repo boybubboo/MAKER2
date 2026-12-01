@@ -65,6 +65,7 @@ import type {
   EntityMaterialVariant,
   EntitySection,
   ExportedAssetBundle,
+  ExportedAudioBundle,
   ExportedTextureBundle,
   ExportedVoiceBundle,
   FlowerMakerRecipe,
@@ -196,6 +197,12 @@ import {
   saveVoiceRecord,
 } from '../utils/voiceVault';
 import {
+  collectReferencedAudioIds,
+  getAudioBlobRecord,
+  getAudioMeta,
+  saveAudioRecord,
+} from '../utils/audioVault';
+import {
   deletePresetRecord,
   downloadSavePresetsFile,
   listSavedPresets,
@@ -212,6 +219,7 @@ import {
   triggerBlobDownload,
   type CompressedMakerResult,
   type ZipAssetEntry,
+  type ZipAudioEntry,
   type ZipProjectExportResult,
   type ZipTextureEntry,
   type ZipVoiceEntry,
@@ -3556,7 +3564,8 @@ export function useMakerStore() {
       project.storybook?.prologueVoice,
       project.storybook?.epilogueVoice,
     ]);
-    return { usedIds, usedTexIds, usedVoiceIds };
+    const usedAudioIds = collectReferencedAudioIds(project.levels);
+    return { usedIds, usedTexIds, usedVoiceIds, usedAudioIds };
   }, []);
 
   const exportProjectJSON = useCallback(
@@ -3564,8 +3573,9 @@ export function useMakerStore() {
       const assets: ExportedAssetBundle[] = [];
       const textures: ExportedTextureBundle[] = [];
       const voiceOvers: ExportedVoiceBundle[] = [];
+      const audioClips: ExportedAudioBundle[] = [];
       if (includeAssets) {
-        const { usedIds, usedTexIds, usedVoiceIds } = collectProjectResourceIds(project);
+        const { usedIds, usedTexIds, usedVoiceIds, usedAudioIds } = collectProjectResourceIds(project);
         for (const assetId of usedIds) {
           const meta = customAssets.find((a) => a.id === assetId);
           if (!meta) continue;
@@ -3597,11 +3607,22 @@ export function useMakerStore() {
             base64Audio: arrayBufferToBase64(rec.buffer),
           });
         }
+        for (const aid of usedAudioIds) {
+          const meta = await getAudioMeta(aid);
+          if (!meta || meta.source === 'library') continue;
+          const rec = await getAudioBlobRecord(aid);
+          if (!rec) continue;
+          audioClips.push({
+            meta,
+            mimeType: rec.mimeType || meta.mimeType,
+            base64Audio: arrayBufferToBase64(rec.buffer),
+          });
+        }
       }
 
       const bundle = {
         format:
-          assets.length > 0 || textures.length > 0 || voiceOvers.length > 0
+          assets.length > 0 || textures.length > 0 || voiceOvers.length > 0 || audioClips.length > 0
             ? 'maker.game.v2'
             : 'maker.game.v1',
         title: project.name,
@@ -3611,6 +3632,7 @@ export function useMakerStore() {
         assets: assets.length > 0 ? assets : undefined,
         textures: textures.length > 0 ? textures : undefined,
         voiceOvers: voiceOvers.length > 0 ? voiceOvers : undefined,
+        audioClips: audioClips.length > 0 ? audioClips : undefined,
       };
       return JSON.stringify(bundle, null, 2);
     },
@@ -3654,6 +3676,18 @@ export function useMakerStore() {
               const buffer = base64ToArrayBuffer(entry.base64Audio);
               await saveVoiceRecord(
                 { ...entry.meta, mimeType: entry.mimeType || entry.meta.mimeType || 'audio/webm' },
+                buffer
+              );
+            }
+          }
+        }
+
+        if (Array.isArray(parsed.audioClips)) {
+          for (const entry of parsed.audioClips as ExportedAudioBundle[]) {
+            if (entry?.meta?.id && entry.base64Audio) {
+              const buffer = base64ToArrayBuffer(entry.base64Audio);
+              await saveAudioRecord(
+                { ...entry.meta, mimeType: entry.mimeType || entry.meta.mimeType || 'audio/wav' },
                 buffer
               );
             }
@@ -3706,9 +3740,10 @@ export function useMakerStore() {
       const assets: ZipAssetEntry[] = [];
       const textures: ZipTextureEntry[] = [];
       const voiceOvers: ZipVoiceEntry[] = [];
+      const audioClips: ZipAudioEntry[] = [];
 
       if (includeAssets) {
-        const { usedIds, usedTexIds, usedVoiceIds } = collectProjectResourceIds(project);
+        const { usedIds, usedTexIds, usedVoiceIds, usedAudioIds } = collectProjectResourceIds(project);
         for (const assetId of usedIds) {
           const meta = customAssets.find((a) => a.id === assetId);
           if (!meta) continue;
@@ -3737,6 +3772,17 @@ export function useMakerStore() {
             buffer: rec.buffer,
           });
         }
+        for (const aid of usedAudioIds) {
+          const meta = await getAudioMeta(aid);
+          if (!meta || meta.source === 'library') continue;
+          const rec = await getAudioBlobRecord(aid);
+          if (!rec) continue;
+          audioClips.push({
+            meta,
+            mimeType: rec.mimeType || meta.mimeType,
+            buffer: rec.buffer,
+          });
+        }
       }
 
       const result = await buildProjectZipArchive({
@@ -3745,6 +3791,7 @@ export function useMakerStore() {
         assets,
         textures,
         voiceOvers,
+        audioClips,
       });
       triggerBlobDownload(result.blob, result.filename);
       return result;

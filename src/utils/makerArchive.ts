@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
 import type {
+  AudioClipMeta,
   CustomAssetMeta,
   CustomTextureAssetMeta,
   GameProject,
@@ -32,6 +33,12 @@ export interface ZipVoiceEntry {
   buffer: ArrayBuffer;
 }
 
+export interface ZipAudioEntry {
+  meta: AudioClipMeta;
+  mimeType: string;
+  buffer: ArrayBuffer;
+}
+
 export interface ZipProjectExportResult {
   blob: Blob;
   filename: string;
@@ -40,6 +47,7 @@ export interface ZipProjectExportResult {
   assetCount: number;
   textureCount: number;
   voiceCount: number;
+  audioCount?: number;
 }
 
 interface ZipManifestAssetRef {
@@ -62,6 +70,13 @@ interface ZipManifestVoiceRef {
   meta: VoiceClipMeta;
 }
 
+interface ZipManifestAudioRef {
+  id: string;
+  file: string;
+  mimeType: string;
+  meta: AudioClipMeta;
+}
+
 interface MakerZipManifest {
   format: 'maker.zip.v1';
   app: 'Maker';
@@ -74,6 +89,7 @@ interface MakerZipManifest {
   assets: ZipManifestAssetRef[];
   textures: ZipManifestTextureRef[];
   voiceOvers: ZipManifestVoiceRef[];
+  audioClips?: ZipManifestAudioRef[];
 }
 
 function slugifySegment(value: string, fallback = 'item'): string {
@@ -160,11 +176,13 @@ export async function buildProjectZipArchive(params: {
   assets?: ZipAssetEntry[];
   textures?: ZipTextureEntry[];
   voiceOvers?: ZipVoiceEntry[];
+  audioClips?: ZipAudioEntry[];
 }): Promise<ZipProjectExportResult> {
   const { project, sharedBy } = params;
   const assets = params.assets ?? [];
   const textures = params.textures ?? [];
   const voiceOvers = params.voiceOvers ?? [];
+  const audioClips = params.audioClips ?? [];
 
   const zip = new JSZip();
   const exportedAt = new Date().toISOString();
@@ -221,6 +239,21 @@ export async function buildProjectZipArchive(params: {
     });
   }
 
+  const manifestAudio: ZipManifestAudioRef[] = [];
+  for (const entry of audioClips) {
+    const safeName = slugifySegment(entry.meta.name || 'audio', 'audio');
+    const ext = extensionFromMime(entry.mimeType, 'wav');
+    const path = `audio/${entry.meta.id}-${safeName}.${ext}`;
+    zip.file(path, entry.buffer);
+    fileCount += 1;
+    manifestAudio.push({
+      id: entry.meta.id,
+      file: path,
+      mimeType: entry.mimeType,
+      meta: entry.meta,
+    });
+  }
+
   const manifest: MakerZipManifest = {
     format: 'maker.zip.v1',
     app: 'Maker',
@@ -233,6 +266,7 @@ export async function buildProjectZipArchive(params: {
     assets: manifestAssets,
     textures: manifestTextures,
     voiceOvers: manifestVoices,
+    ...(manifestAudio.length > 0 ? { audioClips: manifestAudio } : {}),
   };
 
   zip.file('manifest.json', JSON.stringify(manifest, null, 2));
@@ -257,6 +291,7 @@ export async function buildProjectZipArchive(params: {
     `3D Models:  ${assets.length}`,
     `Textures:   ${textures.length}`,
     `Voiceovers: ${voiceOvers.length}`,
+    `Audio:      ${audioClips.length}`,
     ...(targetProject.sharedBy ? [`Creator:    ${targetProject.sharedBy}`] : []),
     '',
     'Levels:',
@@ -268,6 +303,7 @@ export async function buildProjectZipArchive(params: {
     ...(assets.length > 0 ? ['  - assets/          Custom 3D .glb models'] : []),
     ...(textures.length > 0 ? ['  - textures/        Custom surface/foliage textures'] : []),
     ...(voiceOvers.length > 0 ? ['  - voiceovers/      Recorded dialogue & story voiceovers'] : []),
+    ...(audioClips.length > 0 ? ['  - audio/           Custom & edited music and sound effects'] : []),
     '',
     'To reopen this 3D adventure in Maker, click Open in the Project Browser and select this .zip file.',
     '',
@@ -290,6 +326,7 @@ export async function buildProjectZipArchive(params: {
     assetCount: assets.length,
     textureCount: textures.length,
     voiceCount: voiceOvers.length,
+    audioCount: audioClips.length,
   };
 }
 
@@ -412,6 +449,18 @@ export async function readMakerZipAsBundleText(file: File): Promise<string> {
     });
   }
 
+  const audioClips = [];
+  for (const ref of manifest?.audioClips ?? []) {
+    const entry = zip.file(ref.file);
+    if (!entry) continue;
+    const ab = await entry.async('arraybuffer');
+    audioClips.push({
+      meta: ref.meta,
+      mimeType: ref.mimeType,
+      base64Audio: arrayBufferToBase64(ab),
+    });
+  }
+
   return JSON.stringify({
     format: 'maker.game.v2',
     sharedBy: manifest?.sharedBy,
@@ -419,5 +468,6 @@ export async function readMakerZipAsBundleText(file: File): Promise<string> {
     ...(assets.length > 0 ? { assets } : {}),
     ...(textures.length > 0 ? { textures } : {}),
     ...(voiceOvers.length > 0 ? { voiceOvers } : {}),
+    ...(audioClips.length > 0 ? { audioClips } : {}),
   });
 }

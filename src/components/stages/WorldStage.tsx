@@ -16,6 +16,7 @@ import {
   MapPin,
   Mountain,
   Move,
+  Music,
   PanelLeftOpen,
   Plus,
   RotateCcw,
@@ -1684,7 +1685,17 @@ export const WorldStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                     </select>
                   </div>
                   <div className="space-y-1">
-                    <FieldLabel text="Music mood" />
+                    <div className="flex items-center justify-between gap-1">
+                      <FieldLabel text="Music & Audio" />
+                      <button
+                        type="button"
+                        onClick={() => store.setSelectedTab('audio')}
+                        className="inline-flex items-center gap-1 text-[10px] font-extrabold text-[#EC4899] hover:underline whitespace-nowrap"
+                      >
+                        <Music size={10} />
+                        <span>Studio</span>
+                      </button>
+                    </div>
                     <select
                       value={currentLevel.audio.mood}
                       onChange={(e) =>
@@ -1697,7 +1708,7 @@ export const WorldStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                     >
                       {MusicMoodOptions.map((m) => (
                         <option key={m.id} value={m.id}>
-                          {m.title}
+                          {currentLevel.audio.musicTrackId ? `Fallback: ${m.title}` : m.title}
                         </option>
                       ))}
                     </select>

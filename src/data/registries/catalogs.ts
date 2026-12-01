@@ -543,6 +543,8 @@ export const BehaviorVocabulary = {
     { key: 'chatWithNeighbor', label: 'greet and chat with nearby villager', needsDetail: true, detailHint: 'wave / talk / listenNod / laugh', symbol: 'bubble.left.fill' },
     { key: 'say', label: 'say something', needsDetail: true, detailHint: 'Welcome, traveller!', symbol: 'bubble.left.fill' },
     { key: 'playSound', label: 'play a sound', needsDetail: true, detailHint: 'coin chime', symbol: 'speaker.wave.2.fill' },
+    { key: 'playMusic', label: 'play or switch music', needsDetail: true, detailHint: 'battle / victory', symbol: 'speaker.wave.2.fill' },
+    { key: 'stopAudio', label: 'stop music or sound', needsDetail: false, detailHint: '', symbol: 'speaker.slash.fill' },
     { key: 'openDoor', label: 'open the door', needsDetail: false, detailHint: '', symbol: 'lock.open.fill' },
     { key: 'activateMechanism', label: 'activate object mechanism', needsDetail: true, detailHint: 'lever_pulled', symbol: 'interaction.designer' },
     { key: 'unlockMisfitPower', label: 'unlock misfit power', needsDetail: true, detailHint: 'porcupineQuills', symbol: 'sparkles' },
@@ -715,13 +717,21 @@ export function ruleSentence(card: BehaviorCard): string {
   if (card.actions.length === 0) {
     pieces.push('then nothing yet');
   } else {
-    const words = card.actions.map((a) =>
-      phrase(
+    const words = card.actions.map((a) => {
+      const base = phrase(
         BehaviorVocabulary.actions.find((d) => d.key === a.key),
         a.detail,
         'do something'
-      )
-    );
+      );
+      if (a.key === 'playSound' || a.key === 'playMusic') {
+        const extras: string[] = [];
+        if (a.audioMode === 'loop') extras.push('loop');
+        else if (a.audioMode === 'oneOff') extras.push('one-off');
+        if (a.audioDurationSec && a.audioDurationSec > 0) extras.push(`for ${a.audioDurationSec}s`);
+        return extras.length > 0 ? `${base} [${extras.join(', ')}]` : base;
+      }
+      return base;
+    });
     pieces.push(`then ${joinList(words)}`);
   }
   let text = pieces.join(', ') + '.';

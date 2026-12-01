@@ -25,6 +25,7 @@ import {
 import type { MakerStore } from '../../store/useMakerStore';
 import type { StageTab } from '../../types/maker';
 import { PlayModeView } from '../play/PlayModeView';
+import { AudioStage } from '../stages/AudioStage';
 import { CastStage } from '../stages/CastStage';
 import { InterfaceStage } from '../stages/InterfaceStage';
 import { LogicStage } from '../stages/LogicStage';
@@ -77,6 +78,7 @@ const STAGE_TABS: {
   { id: 'cast', title: 'Cast', symbol: 'person.2.fill', accent: '#0284C7' },
   { id: 'motion', title: 'Motion', symbol: 'motion.studio', accent: '#6D4AFF' },
   { id: 'logic', title: 'Logic', symbol: 'arrow.triangle.branch', accent: '#9333EA' },
+  { id: 'audio', title: 'Audio', symbol: 'speaker.wave.2.fill', accent: '#EC4899' },
   { id: 'interface', title: 'Interface', symbol: 'slider.horizontal.3', accent: '#D97706' },
 ];
 
@@ -601,6 +603,7 @@ export const EditorShell: React.FC<{ store: MakerStore }> = ({ store }) => {
           {store.selectedTab === 'cast' && <CastStage store={store} />}
           {store.selectedTab === 'motion' && <MotionStage store={store} />}
           {store.selectedTab === 'logic' && <LogicStage store={store} />}
+          {store.selectedTab === 'audio' && <AudioStage store={store} />}
           {store.selectedTab === 'interface' && <InterfaceStage store={store} />}
         </div>
       </Profiler>

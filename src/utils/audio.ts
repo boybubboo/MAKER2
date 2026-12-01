@@ -1,4 +1,11 @@
-import type { MusicMood, SoundEffect } from '../types/maker';
+import type {
+  AudioClipMeta,
+  AudioFadeCurve,
+  LevelSfxSlot,
+  MusicMood,
+  SoundEffect,
+} from '../types/maker';
+import { getAudioBlobRecord, getAudioMeta } from './audioVault';
 import { getVoiceBlobRecord } from './voiceVault';
 
 export interface PlayVoiceOptions {
@@ -9,10 +16,44 @@ export interface PlayVoiceOptions {
   onEnded?: () => void;
 }
 
+export interface PlayClipOptions {
+  channelKey?: string;
+  loop?: boolean;
+  trimStartSec?: number;
+  trimEndSec?: number;
+  fadeInSec?: number;
+  fadeOutSec?: number;
+  fadeCurve?: AudioFadeCurve;
+  maxDurationSec?: number;
+  volume?: number;
+  playbackRate?: number;
+  isMusic?: boolean;
+  onEnded?: () => void;
+  onProgress?: (sec: number) => void;
+}
+
+export interface PlayMusicTrackOptions {
+  clipId?: string;
+  mood?: MusicMood;
+  volume?: number;
+  fadeInSec?: number;
+  fadeOutSec?: number;
+  loop?: boolean;
+  maxDurationSec?: number;
+  sourceKey?: string;
+}
+
 interface ActiveVoicePlayback {
   ownerKey?: string;
   token: number;
   stop: () => void;
+}
+
+interface ActiveChannelPlayback {
+  key: string;
+  token: number;
+  isMusic: boolean;
+  stop: (fadeOutSec?: number) => void;
 }
 
 class MakerAudioEngine {
@@ -26,6 +67,17 @@ class MakerAudioEngine {
   private rawVoiceCache = new Map<string, { buffer: ArrayBuffer; mimeType: string }>();
   private activeVoice: ActiveVoicePlayback | null = null;
   private voiceTokenCounter = 0;
+
+  private decodedClipCache = new Map<string, AudioBuffer>();
+  private clipMetaCache = new Map<string, AudioClipMeta>();
+  private activeChannels = new Map<string, ActiveChannelPlayback>();
+  private channelTokenCounter = 0;
+
+  private activeMusicSignature: string | null = null;
+  private activeMusicClipChannelKey = '__music_main__';
+  private activeMusicMaxTimer: number | null = null;
+
+  private customSfxMap: Partial<Record<LevelSfxSlot, string>> = {};
   private splashNoiseBuffer: AudioBuffer | null = null;
   private chopNoiseBuffer: AudioBuffer | null = null;
 
@@ -44,16 +96,25 @@ class MakerAudioEngine {
     return this.ctx;
   }
 
+  public getContext(): AudioContext | null {
+    return this.ensureContext();
+  }
+
   public setMuted(muted: boolean) {
     this.muted = muted;
     if (muted) {
-      this.stopMusic();
+      this.stopMusic(0);
       this.stopVoice();
+      this.stopAllChannels(0);
     }
   }
 
   public isMuted(): boolean {
     return this.muted;
+  }
+
+  public setCustomSfxMap(map?: Partial<Record<LevelSfxSlot, string>>) {
+    this.customSfxMap = map ? { ...map } : {};
   }
 
   public clearVoiceCache(clipId?: string) {
@@ -64,6 +125,50 @@ class MakerAudioEngine {
       this.decodedVoiceCache.clear();
       this.rawVoiceCache.clear();
     }
+  }
+
+  public clearAudioClipCache(clipId?: string) {
+    if (clipId) {
+      this.decodedClipCache.delete(clipId);
+      this.clipMetaCache.delete(clipId);
+    } else {
+      this.decodedClipCache.clear();
+      this.clipMetaCache.clear();
+    }
+  }
+
+  public async getClipBuffer(clipId: string): Promise<{ buffer: AudioBuffer | null; meta: AudioClipMeta | null }> {
+    if (!clipId) return { buffer: null, meta: null };
+    let meta = this.clipMetaCache.get(clipId) ?? null;
+    if (!meta) {
+      meta = await getAudioMeta(clipId);
+      if (meta) this.clipMetaCache.set(clipId, meta);
+    }
+    let buffer = this.decodedClipCache.get(clipId) ?? null;
+    if (!buffer) {
+      const rec = await getAudioBlobRecord(clipId);
+      const ctx = this.ensureContext();
+      if (rec && ctx) {
+        try {
+          buffer = await ctx.decodeAudioData(rec.buffer.slice(0));
+          this.decodedClipCache.set(clipId, buffer);
+        } catch {
+          buffer = null;
+        }
+      }
+    }
+    return { buffer, meta };
+  }
+
+  public async preloadAudioClips(clipIds: Iterable<string>): Promise<void> {
+    const ids = Array.from(new Set(clipIds)).filter(Boolean);
+    if (ids.length === 0) return;
+    await Promise.all(
+      ids.map(async (id) => {
+        if (this.decodedClipCache.has(id)) return;
+        await this.getClipBuffer(id);
+      })
+    );
   }
 
   public async preloadVoiceClips(clipIds: Iterable<string>): Promise<void> {
@@ -118,7 +223,6 @@ class MakerAudioEngine {
       this.rawVoiceCache.set(clipId, raw);
     }
 
-    // Abort if muted or superseded while loading from IndexedDB
     if (this.muted || myToken !== this.voiceTokenCounter) return false;
 
     const ctx = this.ensureContext();
@@ -233,6 +337,221 @@ class MakerAudioEngine {
     return false;
   }
 
+  public stopChannel(channelKey: string, fadeOutSec = 0.08): void {
+    const ch = this.activeChannels.get(channelKey);
+    if (!ch) return;
+    this.activeChannels.delete(channelKey);
+    ch.stop(fadeOutSec);
+  }
+
+  public stopAllChannels(fadeOutSec = 0.08): void {
+    const entries = Array.from(this.activeChannels.values());
+    this.activeChannels.clear();
+    for (const ch of entries) {
+      ch.stop(fadeOutSec);
+    }
+  }
+
+  /**
+   * Plays a Sound FX or Music clip from the IndexedDB Audio Library with non-destructive
+   * trim, fade-in, fade-out, loop, and max-duration enforcement.
+   */
+  public async playClip(clipId: string, opts: PlayClipOptions = {}): Promise<boolean> {
+    if (!clipId || this.muted) return false;
+    const channelKey = opts.channelKey ?? `sfx_${clipId}_${++this.channelTokenCounter}`;
+    const myToken = ++this.channelTokenCounter;
+
+    // Replace same channel cleanly (with smooth fade-out if crossfading music)
+    if (opts.channelKey && this.activeChannels.has(opts.channelKey)) {
+      this.stopChannel(opts.channelKey, opts.isMusic ? 0.28 : 0.04);
+    }
+
+    const { buffer, meta } = await this.getClipBuffer(clipId);
+    if (!buffer || this.muted) return false;
+    const ctx = this.ensureContext();
+    if (!ctx) return false;
+
+    // Abort if superseded on named channel while awaiting IndexedDB decode
+    if (opts.channelKey && this.activeChannels.has(opts.channelKey)) return false;
+
+    const totalDur = buffer.duration;
+    const trimStart = Math.max(
+      0,
+      Math.min(totalDur - 0.02, opts.trimStartSec ?? meta?.trimStartSec ?? 0)
+    );
+    const trimEnd = Math.max(
+      trimStart + 0.02,
+      Math.min(totalDur, opts.trimEndSec ?? meta?.trimEndSec ?? totalDur)
+    );
+    const span = Math.max(0.02, trimEnd - trimStart);
+    const shouldLoop = opts.loop ?? meta?.loop ?? false;
+    const rate = Math.max(0.4, Math.min(2.0, opts.playbackRate ?? 1));
+    const targetGain = Math.max(
+      0.01,
+      Math.min(1.5, (opts.volume ?? meta?.volume ?? 1.0) * (opts.isMusic ? 0.45 : 0.85))
+    );
+    const fadeIn = Math.max(0, Math.min(span * 0.48, opts.fadeInSec ?? meta?.fadeInSec ?? 0));
+    const fadeOut = Math.max(0, Math.min(span * 0.48, opts.fadeOutSec ?? meta?.fadeOutSec ?? 0));
+    const maxDur = opts.maxDurationSec && opts.maxDurationSec > 0 ? opts.maxDurationSec : 0;
+
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.playbackRate.value = rate;
+
+    const envGain = ctx.createGain();
+    const duckGain = ctx.createGain();
+    duckGain.gain.setValueAtTime(1, ctx.currentTime);
+
+    const now = ctx.currentTime;
+    if (fadeIn > 0.005) {
+      envGain.gain.setValueAtTime(0.0001, now);
+      envGain.gain.linearRampToValueAtTime(targetGain, now + fadeIn);
+    } else {
+      envGain.gain.setValueAtTime(targetGain, now);
+    }
+
+    src.connect(envGain);
+    envGain.connect(duckGain);
+    duckGain.connect(ctx.destination);
+
+    let rafId: number | null = null;
+    let maxDurTimer: number | null = null;
+    let duckTimer: number | null = null;
+    let stopped = false;
+
+    if (opts.isMusic) {
+      duckTimer = window.setInterval(() => {
+        if (!this.ctx || stopped) return;
+        const t = this.ctx.currentTime;
+        const targetDuck = this.activeVoice ? 0.32 : 1.0;
+        duckGain.gain.setTargetAtTime(targetDuck, t, 0.08);
+      }, 120);
+    }
+
+    if (opts.onProgress) {
+      const startedPerf = performance.now();
+      const tickProgress = () => {
+        if (stopped) return;
+        const elapsed = ((performance.now() - startedPerf) / 1000) * rate;
+        const pos = shouldLoop ? trimStart + (elapsed % span) : Math.min(trimEnd, trimStart + elapsed);
+        opts.onProgress?.(pos);
+        if (shouldLoop || trimStart + elapsed < trimEnd) {
+          rafId = window.requestAnimationFrame(tickProgress);
+        }
+      };
+      rafId = window.requestAnimationFrame(tickProgress);
+    }
+
+    const cleanupNodes = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      if (maxDurTimer !== null) {
+        window.clearTimeout(maxDurTimer);
+        maxDurTimer = null;
+      }
+      if (duckTimer !== null) {
+        window.clearInterval(duckTimer);
+        duckTimer = null;
+      }
+      if (this.activeChannels.get(channelKey)?.token === myToken) {
+        this.activeChannels.delete(channelKey);
+      }
+      try {
+        src.disconnect();
+        envGain.disconnect();
+        duckGain.disconnect();
+      } catch {
+        // already disconnected
+      }
+    };
+
+    const stopPlayback = (fadeSec = 0.05) => {
+      if (stopped) return;
+      stopped = true;
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      if (maxDurTimer !== null) {
+        window.clearTimeout(maxDurTimer);
+        maxDurTimer = null;
+      }
+      if (duckTimer !== null) {
+        window.clearInterval(duckTimer);
+        duckTimer = null;
+      }
+      const f = Math.max(0.015, fadeSec);
+      const tNow = ctx.currentTime;
+      try {
+        envGain.gain.cancelScheduledValues(tNow);
+        envGain.gain.setValueAtTime(Math.max(0.0001, envGain.gain.value), tNow);
+        envGain.gain.linearRampToValueAtTime(0.0001, tNow + f);
+        src.stop(tNow + f + 0.02);
+      } catch {
+        cleanupNodes();
+      }
+    };
+
+    const channelRecord: ActiveChannelPlayback = {
+      key: channelKey,
+      token: myToken,
+      isMusic: Boolean(opts.isMusic),
+      stop: stopPlayback,
+    };
+    this.activeChannels.set(channelKey, channelRecord);
+
+    src.onended = () => {
+      const wasStopped = stopped;
+      stopped = true;
+      cleanupNodes();
+      if (!wasStopped) {
+        opts.onEnded?.();
+      }
+    };
+
+    if (shouldLoop) {
+      src.loop = true;
+      src.loopStart = trimStart;
+      src.loopEnd = trimEnd;
+      src.start(now, trimStart);
+      if (maxDur > 0) {
+        const stopAtMs = Math.max(40, maxDur * 1000);
+        const fadeMs = Math.min(stopAtMs * 0.45, Math.max(40, fadeOut * 1000));
+        maxDurTimer = window.setTimeout(() => {
+          stopPlayback(fadeMs / 1000);
+        }, Math.max(20, stopAtMs - fadeMs));
+      }
+    } else {
+      const playSpan = maxDur > 0 ? Math.min(span / rate, maxDur) : span / rate;
+      if (fadeOut > 0.005 && playSpan > fadeOut + 0.02) {
+        const fadeStart = now + playSpan - fadeOut;
+        envGain.gain.setValueAtTime(targetGain, fadeStart);
+        envGain.gain.linearRampToValueAtTime(0.0001, now + playSpan);
+      }
+      src.start(now, trimStart, playSpan * rate);
+    }
+
+    return true;
+  }
+
+  /**
+   * Plays a level gameplay event sound (coin, hit, door, portal, jump, step),
+   * preferring custom mapped SFX clips from the Audio Library when assigned.
+   */
+  public playLevelEventSound(slot: LevelSfxSlot, fallback: SoundEffect) {
+    if (this.muted) return;
+    const customId = this.customSfxMap[slot];
+    if (customId) {
+      void this.playClip(customId, { channelKey: `slot_${slot}_${++this.channelTokenCounter}` }).then((ok) => {
+        if (!ok) this.playSound(fallback);
+      });
+      return;
+    }
+    this.playSound(fallback);
+  }
+
   public playSound(effect: SoundEffect) {
     if (this.muted || effect === 'none') return;
     const ctx = this.ensureContext();
@@ -304,7 +623,6 @@ class MakerAudioEngine {
         tone(1046.5, 1046.5, 0.42, 'triangle', 0.16, 0.38);
         break;
       case 'splash': {
-        // Soft filtered water burst + bubbly droplet blips (cached noise buffer per AudioContext)
         let buf = this.splashNoiseBuffer;
         if (!buf || buf.sampleRate !== ctx.sampleRate) {
           const bufLen = Math.floor(ctx.sampleRate * 0.22);
@@ -334,7 +652,6 @@ class MakerAudioEngine {
         break;
       }
       case 'chop': {
-        // Crisp woody axe thwack + short fibrous crack (cached noise buffer per AudioContext)
         let buf = this.chopNoiseBuffer;
         if (!buf || buf.sampleRate !== ctx.sampleRate) {
           const bufLen = Math.floor(ctx.sampleRate * 0.11);
@@ -363,21 +680,74 @@ class MakerAudioEngine {
         tone(340, 140, 0.06, 'sawtooth', 0.08, 0.015);
         break;
       }
-      case 'bite': {
-        // Lively bobber tug + bright attention chime
+      case 'bite':
         tone(380, 210, 0.09, 'sine', 0.15, 0);
         tone(760, 1180, 0.11, 'triangle', 0.13, 0.05);
         tone(1040, 1420, 0.14, 'sine', 0.11, 0.12);
         break;
-      }
-      case 'reel': {
-        // Quick fishing reel ratchet clicks ascending
+      case 'reel':
         for (let i = 0; i < 6; i++) {
           tone(520 + i * 75, 480 + i * 75, 0.035, 'triangle', 0.08, i * 0.045);
         }
         break;
-      }
     }
+  }
+
+  public playMusicTrack(opts: PlayMusicTrackOptions) {
+    if (this.muted) {
+      this.stopMusic(0);
+      return;
+    }
+    const sig = `${opts.clipId ?? ''}|${opts.mood ?? 'none'}|${opts.sourceKey ?? ''}|${opts.loop ?? true}|${opts.maxDurationSec ?? 0}`;
+    if (this.activeMusicSignature === sig) return;
+
+    if (this.activeMusicMaxTimer !== null) {
+      window.clearTimeout(this.activeMusicMaxTimer);
+      this.activeMusicMaxTimer = null;
+    }
+
+    if (opts.clipId) {
+      this.stopSynthMusicTimer();
+      this.activeMusicSignature = sig;
+      void this.playClip(opts.clipId, {
+        channelKey: this.activeMusicClipChannelKey,
+        loop: opts.loop ?? true,
+        volume: opts.volume ?? 0.9,
+        fadeInSec: opts.fadeInSec ?? 0.65,
+        fadeOutSec: opts.fadeOutSec ?? 0.65,
+        maxDurationSec: opts.maxDurationSec,
+        isMusic: true,
+      }).then((ok) => {
+        if (!ok && opts.mood && opts.mood !== 'none') {
+          this.activeMusicSignature = null;
+          this.startMusic(opts.mood);
+        }
+      });
+      return;
+    }
+
+    const mood = opts.mood ?? 'none';
+    if (mood === 'none') {
+      this.stopMusic(opts.fadeOutSec ?? 0.35);
+      return;
+    }
+
+    this.stopChannel(this.activeMusicClipChannelKey, opts.fadeOutSec ?? 0.35);
+    this.activeMusicSignature = sig;
+    this.startMusic(mood);
+    if (opts.maxDurationSec && opts.maxDurationSec > 0) {
+      this.activeMusicMaxTimer = window.setTimeout(() => {
+        this.stopMusic(opts.fadeOutSec ?? 0.5);
+      }, opts.maxDurationSec * 1000);
+    }
+  }
+
+  private stopSynthMusicTimer() {
+    if (this.musicTimer !== null) {
+      window.clearInterval(this.musicTimer);
+      this.musicTimer = null;
+    }
+    this.currentMood = 'none';
   }
 
   public startMusic(mood: MusicMood) {
@@ -386,7 +756,8 @@ class MakerAudioEngine {
       return;
     }
     if (this.currentMood === mood && this.musicTimer !== null) return;
-    this.stopMusic();
+    this.stopChannel(this.activeMusicClipChannelKey, 0.35);
+    this.stopSynthMusicTimer();
     this.currentMood = mood;
     this.step = 0;
 
@@ -412,7 +783,6 @@ class MakerAudioEngine {
       osc.type = config.wave;
       osc.frequency.setValueAtTime(freq, now);
       const dur = (config.tempoMs / 1000) * 0.85;
-      // Softly duck background music while a character voice-over is speaking
       const duckMult = this.activeVoice ? 0.32 : 1.0;
       const noteVol = Math.max(0.002, config.vol * duckMult);
       gain.gain.setValueAtTime(0.0005, now);
@@ -429,12 +799,14 @@ class MakerAudioEngine {
     this.ensureContext();
   }
 
-  public stopMusic() {
-    if (this.musicTimer !== null) {
-      window.clearInterval(this.musicTimer);
-      this.musicTimer = null;
+  public stopMusic(fadeOutSec = 0.25) {
+    this.stopSynthMusicTimer();
+    this.stopChannel(this.activeMusicClipChannelKey, fadeOutSec);
+    if (this.activeMusicMaxTimer !== null) {
+      window.clearTimeout(this.activeMusicMaxTimer);
+      this.activeMusicMaxTimer = null;
     }
-    this.currentMood = 'none';
+    this.activeMusicSignature = null;
   }
 }
 
