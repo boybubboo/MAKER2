@@ -825,8 +825,24 @@ export class SdfFieldEvaluator {
 
     // Accumulate bone influences in a small flat array (characters typically have 18-32 bones)
     const boneAcc = new Float32Array(Math.max(1, boneCount));
-    const bridgeStart = Math.max(0.012, this.blendK * 0.25);
-    const bridgeEnd = Math.max(0.036, this.blendK * 0.65);
+    const bridgeStart = Math.min(0.012, Math.max(0.004, this.blendK * 0.15));
+    const bridgeEnd = Math.min(0.028, Math.max(0.015, this.blendK * 0.36));
+
+    let bestCoreBridgeGroup = -1;
+    let bestCoreBridgeD = 99;
+    let secondCoreBridgeD = 99;
+    if (this.hasSkinGroups) {
+      for (let g = 1; g < bridgeMinD.length; g++) {
+        const bgd = bridgeMinD[g];
+        if (bgd < bestCoreBridgeD) {
+          secondCoreBridgeD = bestCoreBridgeD;
+          bestCoreBridgeD = bgd;
+          bestCoreBridgeGroup = g;
+        } else if (bgd < secondCoreBridgeD) {
+          secondCoreBridgeD = bgd;
+        }
+      }
+    }
 
     for (let i = 0; i < adds.length; i++) {
       const di = dists[i];
@@ -835,75 +851,111 @@ export class SdfFieldEvaluator {
 
       // Strict anatomical skin/color group isolation:
       // Arms (1..4) and Legs (5..8) never leak weights/colors onto each other or across armpit/crotch;
-      // cross-group blending is gated strictly to shoulder sockets (arms <-> torso) and hip sockets (legs <-> hips).
-      let groupGate = 1.0;
-      if (this.hasSkinGroups && p.skinGroup !== winnerSkinGroup) {
+      // cross-group skinning is gated strictly to each limb's own joint socket, never overlapping torso/hips.
+      let colorGate = 1.0;
+      let skinGate = 1.0;
+      if (this.hasSkinGroups) {
         const pg = p.skinGroup;
         const wg = winnerSkinGroup;
-        const pIsArm = pg >= 1 && pg <= 4;
-        const wIsArm = wg >= 1 && wg <= 4;
-        const pIsLeg = pg >= 5;
-        const wIsLeg = wg >= 5;
-
-        if (wg === 0 && pIsArm) {
-          // Core body vertex: only upperArm right at the shoulder socket may bridge with torso/socket
-          if (p.skinJointBridgeGroup === 0 && (winnerPartIdx === 5 || winnerIsBridgeSocket)) {
-            const bd = bridgeMinD[pg];
-            groupGate = bd < 50 ? 1 - THREE.MathUtils.smoothstep(bd, bridgeStart, bridgeEnd) : 0;
-          } else {
-            groupGate = 0;
-          }
-        } else if (wIsArm && pg === 0) {
-          // Arm vertex: only shoulder socket / upper torso right at shoulder socket may bridge
-          if (p.skinJointBridgeGroup === wg || p.partIdx === 5) {
-            const bd = bridgeMinD[wg];
-            groupGate = bd < 50 ? 1 - THREE.MathUtils.smoothstep(bd, bridgeStart, bridgeEnd) : 0;
-          } else {
-            groupGate = 0;
-          }
-        } else if (wg === 0 && pIsLeg) {
-          // Core body vertex: only upperLeg right at the hip socket may bridge with hips/socket
-          if (p.skinJointBridgeGroup === 0 && (winnerPartIdx === 7 || winnerIsBridgeSocket)) {
-            const bd = bridgeMinD[pg];
-            groupGate = bd < 50 ? 1 - THREE.MathUtils.smoothstep(bd, bridgeStart, bridgeEnd) : 0;
-          } else {
-            groupGate = 0;
-          }
-        } else if (wIsLeg && pg === 0) {
-          // Leg vertex: only hip socket / pelvis right at hip socket may bridge
-          if (p.skinJointBridgeGroup === wg || p.partIdx === 7) {
-            const bd = bridgeMinD[wg];
-            groupGate = bd < 50 ? 1 - THREE.MathUtils.smoothstep(bd, bridgeStart, bridgeEnd) : 0;
-          } else {
-            groupGate = 0;
+        if (pg === wg) {
+          // On core body (wg === 0), prevent Left & Right joint sockets from leaking across the midline
+          // or onto the opposite side / lower crotch pelvis.
+          if (wg === 0 && p.skinJointBridgeGroup > 0) {
+            const bpg = p.skinJointBridgeGroup;
+            if (bpg !== bestCoreBridgeGroup) {
+              colorGate = 0;
+              skinGate = 0;
+            } else {
+              const bd = bridgeMinD[bpg];
+              const prox = bd < 50 ? 1 - THREE.MathUtils.smoothstep(bd, bridgeStart, bridgeEnd) : 0;
+              const midlineSep = THREE.MathUtils.clamp((secondCoreBridgeD - bd) / 0.018, 0, 1);
+              colorGate = prox;
+              skinGate = prox * midlineSep;
+            }
           }
         } else {
-          // Disallow all limb-to-limb leakage (leftLeg <-> rightLeg, arm <-> leg, leftArm <-> rightArm)
-          groupGate = 0;
+          const pIsArm = pg >= 1 && pg <= 4;
+          const wIsArm = wg >= 1 && wg <= 4;
+          const pIsLeg = pg >= 5;
+          const wIsLeg = wg >= 5;
+
+          if (wg === 0 && pIsArm) {
+            if (
+              p.skinJointBridgeGroup === 0 &&
+              pg === bestCoreBridgeGroup &&
+              (winnerPartIdx === 5 || winnerIsBridgeSocket)
+            ) {
+              const bd = bridgeMinD[pg];
+              const prox = bd < 50 ? 1 - THREE.MathUtils.smoothstep(bd, bridgeStart, bridgeEnd) : 0;
+              const midlineSep = THREE.MathUtils.clamp((secondCoreBridgeD - bd) / 0.018, 0, 1);
+              colorGate = prox;
+              skinGate = prox * midlineSep;
+            } else {
+              colorGate = 0;
+              skinGate = 0;
+            }
+          } else if (wIsArm && pg === 0) {
+            const bd = bridgeMinD[wg];
+            const prox = bd < 50 ? 1 - THREE.MathUtils.smoothstep(bd, bridgeStart, bridgeEnd) : 0;
+            colorGate = p.skinJointBridgeGroup === wg || p.partIdx === 5 ? prox : 0;
+            skinGate = p.skinJointBridgeGroup === wg ? prox * 0.55 : 0;
+          } else if (wg === 0 && pIsLeg) {
+            if (
+              p.skinJointBridgeGroup === 0 &&
+              pg === bestCoreBridgeGroup &&
+              (winnerPartIdx === 7 || winnerIsBridgeSocket)
+            ) {
+              const bd = bridgeMinD[pg];
+              const prox = bd < 50 ? 1 - THREE.MathUtils.smoothstep(bd, bridgeStart, bridgeEnd) : 0;
+              const midlineSep = THREE.MathUtils.clamp((secondCoreBridgeD - bd) / 0.018, 0, 1);
+              colorGate = prox;
+              skinGate = prox * midlineSep;
+            } else {
+              colorGate = 0;
+              skinGate = 0;
+            }
+          } else if (wIsLeg && pg === 0) {
+            const bd = bridgeMinD[wg];
+            const prox = bd < 50 ? 1 - THREE.MathUtils.smoothstep(bd, bridgeStart, bridgeEnd) : 0;
+            colorGate = p.skinJointBridgeGroup === wg || p.partIdx === 7 ? prox : 0;
+            skinGate = p.skinJointBridgeGroup === wg ? prox * 0.55 : 0;
+          } else {
+            // Disallow all limb-to-limb leakage (leftLeg <-> rightLeg, arm <-> leg, leftArm <-> rightArm)
+            colorGate = 0;
+            skinGate = 0;
+          }
         }
       }
-      if (groupGate <= 1e-4) continue;
+      if (colorGate <= 1e-4 && skinGate <= 1e-4) continue;
 
       const delta = Math.max(0, di - minD);
 
-      const cw = Math.exp(-delta * sharpnessColor / Math.max(0.35, p.blendScale)) * groupGate;
-      if (cw > 1e-4) {
-        rAcc += p.r * cw;
-        gAcc += p.g * cw;
-        bAcc += p.b * cw;
-        cWeightSum += cw;
+      if (colorGate > 1e-4) {
+        const cw = Math.exp(-delta * sharpnessColor / Math.max(0.35, p.blendScale)) * colorGate;
+        if (cw > 1e-4) {
+          rAcc += p.r * cw;
+          gAcc += p.g * cw;
+          bAcc += p.b * cw;
+          cWeightSum += cw;
+        }
       }
 
-      const sw = Math.exp(-delta * sharpnessSkin) * groupGate;
-      if (sw > 1e-4) {
-        const bA = Math.min(boneCount - 1, Math.max(0, p.boneA));
-        const bB = Math.min(boneCount - 1, Math.max(0, p.boneB));
-        if (p.boneLerp > 0 && bA !== bB) {
-          const lerpFrac = THREE.MathUtils.clamp(ts[i] * p.boneLerp, 0, 1);
-          boneAcc[bA] += sw * (1 - lerpFrac);
-          boneAcc[bB] += sw * lerpFrac;
-        } else {
-          boneAcc[bA] += sw;
+      if (skinGate > 1e-4) {
+        const skinDelta =
+          this.hasSkinGroups && p.skinGroup === 0 && winnerSkinGroup > 0
+            ? Math.max(0.008, di - minD)
+            : delta;
+        const sw = Math.exp(-skinDelta * sharpnessSkin) * skinGate;
+        if (sw > 1e-4) {
+          const bA = Math.min(boneCount - 1, Math.max(0, p.boneA));
+          const bB = Math.min(boneCount - 1, Math.max(0, p.boneB));
+          if (p.boneLerp > 0 && bA !== bB) {
+            const lerpFrac = THREE.MathUtils.clamp(ts[i] * p.boneLerp, 0, 1);
+            boneAcc[bA] += sw * (1 - lerpFrac);
+            boneAcc[bB] += sw * lerpFrac;
+          } else {
+            boneAcc[bA] += sw;
+          }
         }
       }
     }

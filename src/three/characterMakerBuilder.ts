@@ -580,6 +580,34 @@ export function buildCharacterRigAndMesh(
     partKey: 'hips',
   });
 
+  // Clean pelvic crotch clearance on the core body island (sdfGroup: 0) ONLY:
+  // prevents deep hip capsule bottom caps from hanging into the inter-thigh gap and dragging mid-legs together.
+  const hipsBottomY = hipY - doc.hips.length * 0.15 - doc.hips.startRadius;
+  const crotchArchTopY =
+    hipY - Math.min(0.032, doc.upperLeg.length * 0.16, doc.upperLeg.startRadius * 0.42);
+  if (hipX > 0.015 && hipsBottomY < crotchArchTopY - 0.008) {
+    const cutBotY = Math.min(crotchArchTopY - 0.04, hipsBottomY - 0.035);
+    const cutCenterY = (crotchArchTopY + cutBotY) * 0.5;
+    const cutHalfH = Math.max(0.025, (crotchArchTopY - cutBotY) * 0.5);
+    const cutHalfW = Math.max(0.024, hipX * 0.84);
+    const cutHalfD = Math.max(0.14, doc.hips.startRadius * (doc.hips.squashZ ?? 0.92) * 1.45);
+    prims.push({
+      kind: 'roundedBox',
+      op: 'sub',
+      sdfGroup: 0,
+      a: [0, cutCenterY, 0],
+      b: [cutHalfW, cutHalfH, cutHalfD],
+      roundness: Math.min(0.024, cutHalfW * 0.48, cutHalfH * 0.45),
+      startRadius: 0.02,
+      midRadius: 0.02,
+      endRadius: 0.02,
+      curvature: 0,
+      blendScale: 0.28,
+      color: [0, 0, 0],
+      boneA: hipsB.index,
+    });
+  }
+
   // Belly / Lower Torso
   prims.push({
     kind: 'capsule',
@@ -1100,7 +1128,7 @@ export function buildCharacterRigAndMesh(
       color: hexToRgbTuple(upProf.color),
       boneA: isExtra ? spineB.index : chestB.index,
       boneB: upIdx,
-      boneLerp: 0.55,
+      boneLerp: 0.65,
       partKey: upPartKey,
       seamZone: isExtra ? undefined : 14,
       sdfGroup: 0,
@@ -1440,18 +1468,18 @@ export function buildCharacterRigAndMesh(
     // High-seated hip socket anchor inside the pelvis so each leg attaches seamlessly at the hip
     // while keeping Left Leg and Right Leg in completely separate SDF islands (zero crotch/knee webbing)
     const hipSocketIn = new THREE.Vector3(
-      hip.x * 0.45,
-      hip.y + Math.min(0.025, upProf.startRadius * 0.22),
+      hip.x * 0.48,
+      hip.y + Math.min(0.028, upProf.startRadius * 0.26),
       hip.z
     );
     const hipSocketOut = new THREE.Vector3(
       hip.x * 0.94,
-      hip.y + Math.min(0.014, upProf.startRadius * 0.1),
+      hip.y + Math.min(0.018, upProf.startRadius * 0.16),
       hip.z
     );
     const hipSocketR = Math.max(
       0.022,
-      Math.min(upProf.startRadius * 0.98, doc.hips.startRadius * 1.02)
+      Math.min(upProf.startRadius * 0.88, doc.hips.startRadius * 0.94)
     );
     prims.push({
       kind: 'capsule',
@@ -1465,7 +1493,7 @@ export function buildCharacterRigAndMesh(
       color: hexToRgbTuple(doc.hips.color),
       boneA: hipsB.index,
       boneB: upIdx,
-      boneLerp: 0.45,
+      boneLerp: 0.65,
       partKey: 'hips',
       sdfGroup: 0,
       skinGroup: 0,

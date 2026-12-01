@@ -64,7 +64,7 @@ const CLIP_SLOTS: { slot: CustomClipSlot; label: string; short: string }[] = [
   { slot: 'jump', label: 'Jump', short: 'Jump' },
   { slot: 'swim', label: 'Swim', short: 'Swim' },
   { slot: 'attack', label: 'Attack', short: 'Attack' },
-  { slot: 'interact', label: 'Interact / Wave', short: 'Wave' },
+  { slot: 'interact', label: 'Interact', short: 'Interact' },
 ];
 
 const CATEGORIES: { id: AssetCategory; label: string; hint: string }[] = [

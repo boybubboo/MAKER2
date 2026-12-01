@@ -9,10 +9,8 @@ import {
   Camera,
   Check,
   CheckCircle2,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ChevronUp,
   CircleDot,
   Compass,
   Copy,
@@ -20,7 +18,6 @@ import {
   FlipHorizontal2,
   Ghost,
   GitCompare,
-  Info,
   KeyRound,
   LayoutGrid,
   Layers,
@@ -130,7 +127,6 @@ import {
 import { SavedPosesSidebar } from '../shared/SavedPosesSidebar';
 import {
   buildStandardMotionPresetTemplate,
-  getMotionGuideInfo,
   getSlotsForActorCategory,
   MOTION_SLOT_META_BY_SLOT,
   STANDARD_MOTION_SLOTS,
@@ -166,7 +162,7 @@ const SLOT_OPTIONS: { slot: CustomClipSlot; label: string; short: string; group:
     label: s.label,
     short:
       s.slot === 'interact'
-        ? 'Wave'
+        ? 'Interact'
         : s.slot === 'climbVertical'
         ? 'Climb V.'
         : s.slot === 'climbStairs'
@@ -176,6 +172,20 @@ const SLOT_OPTIONS: { slot: CustomClipSlot; label: string; short: string; group:
         : s.label.replace(/ \(.*\)$/, ''),
     group: s.group,
   }));
+
+function getPresetBadgeLabel(preset: CustomMotionPreset): string {
+  const catLabel = preset.category
+    ? MOTION_LIBRARY_CATEGORIES.find((c) => c.id === preset.category)?.label
+    : undefined;
+  if (preset.slot === 'interact') {
+    return catLabel ?? 'Interact';
+  }
+  const slotShort =
+    SLOT_OPTIONS.find((s) => s.slot === preset.slot)?.short ??
+    MOTION_SLOT_META_BY_SLOT[preset.slot]?.label.replace(/\s*\([^)]*\)\s*/g, '').trim() ??
+    preset.slot;
+  return slotShort;
+}
 
 const CATEGORY_TABS: { id: MotionActorCategory | 'all'; label: string }[] = [
   { id: 'all', label: 'All Cast' },
@@ -754,7 +764,6 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   const [activeSavedPoseId, setActiveSavedPoseId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [draggingKeyframeId, setDraggingKeyframeId] = useState<string | null>(null);
-  const [motionGuideOpen, setMotionGuideOpen] = useState<boolean>(false);
   const keyframeDragRef = useRef<{ id: string; startX: number; moved: boolean } | null>(null);
 
   // Chained Logic Motions Inspector state
@@ -3513,6 +3522,7 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                       const isDefault = resolvedActorLibrary.defaultSlotPresets?.[preset.slot] === preset.id;
                       const slotShort =
                         SLOT_OPTIONS.find((s) => s.slot === preset.slot)?.short ?? preset.slot;
+                      const badgeLabel = getPresetBadgeLabel(preset);
                       return (
                         <div
                           key={preset.id}
@@ -3530,7 +3540,7 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                             >
                               <div className="text-xs font-extrabold truncate">{preset.name}</div>
                               <div className="text-[10px] text-slate-500 dark:text-[#949BB0] tabular-nums">
-                                {slotShort} · {preset.duration.toFixed(1)}s · {preset.keyframes.length} keys
+                                {badgeLabel} · {preset.duration.toFixed(1)}s · {preset.keyframes.length} keys
                               </div>
                             </button>
                             <button
@@ -3634,14 +3644,13 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                         return rank(a) - rank(b);
                       })
                       .map((preset) => {
-                        const slotShort =
-                          SLOT_OPTIONS.find((s) => s.slot === preset.slot)?.short ?? preset.slot;
+                        const badgeLabel = getPresetBadgeLabel(preset);
                         const isAssigned =
                           resolvedActorLibrary.defaultSlotPresets?.[preset.slot] === preset.id;
                         return (
                           <option key={preset.id} value={`preset:${preset.id}`}>
                             {isAssigned ? '★ ' : ''}
-                            {preset.name} ({slotShort})
+                            {preset.name} ({badgeLabel})
                           </option>
                         );
                       })}
@@ -3819,146 +3828,6 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                 <span>Attack Zone</span>
               </button>
             )}
-
-            {/* Separated Motion Guide & Chain Suggestion Box on Right of Staging Bar */}
-            {(() => {
-              const activeGuideSlot =
-                studioMode === 'chain' && activeChainStep ? activeChainStep.slot : draft.slot;
-              const guide = getMotionGuideInfo(activeGuideSlot);
-              const meta = MOTION_SLOT_META_BY_SLOT[activeGuideSlot];
-              const slotTitle = meta?.label.replace(/ \(.*\)$/, '') ?? activeGuideSlot;
-              return (
-                <div className="relative ml-auto shrink-0">
-                  <div className="rounded-xl bg-[#111521] border border-[#38BDF8]/35 px-2.5 py-1.5 flex flex-col gap-1 shadow-sm max-w-[340px]">
-                    <div className="flex items-center justify-between gap-2.5">
-                      <span className="inline-flex items-center gap-1 text-[10px] font-black tracking-[0.12em] uppercase text-[#38BDF8] truncate">
-                        <Info size={11} className="shrink-0" />
-                        <span className="truncate">Motion Guide · {slotTitle}</span>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setMotionGuideOpen((v) => !v)}
-                        className="px-1.5 py-0.5 rounded-md bg-[#1C2334] hover:bg-[#263047] text-[10px] font-extrabold text-[#BAE6FD] inline-flex items-center gap-0.5 shrink-0 transition-colors"
-                      >
-                        <span>{motionGuideOpen ? 'Hide' : 'Guide'}</span>
-                        {motionGuideOpen ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
-                      </button>
-                    </div>
-                    <div className="flex items-center gap-1 flex-wrap text-[10px]">
-                      <span className="font-bold text-[#8E96AB] shrink-0">Try:</span>
-                      {guide.recommendedChainPrev.slice(0, 1).map((s) => (
-                        <button
-                          key={`bar_prev_${s}`}
-                          type="button"
-                          onClick={() => handleRevealPremadeSlot(s, false)}
-                          title={`Load suggested pre-action: ${MOTION_SLOT_META_BY_SLOT[s]?.label ?? s}`}
-                          className="px-1.5 py-0.5 rounded bg-[#06B6D4]/15 hover:bg-[#06B6D4]/30 text-[#22D3EE] font-bold transition-colors whitespace-nowrap"
-                        >
-                          ← {MOTION_SLOT_META_BY_SLOT[s]?.label.replace(/ \(.*\)$/, '') ?? s}
-                        </button>
-                      ))}
-                      {guide.recommendedChainNext.slice(0, 2).map((s) => (
-                        <button
-                          key={`bar_next_${s}`}
-                          type="button"
-                          onClick={() => handleRevealPremadeSlot(s, false)}
-                          title={`Load suggested follow-up: ${MOTION_SLOT_META_BY_SLOT[s]?.label ?? s}`}
-                          className="px-1.5 py-0.5 rounded bg-[#7C5CFF]/20 hover:bg-[#7C5CFF]/35 text-[#C4B5FD] font-bold transition-colors whitespace-nowrap"
-                        >
-                          → {MOTION_SLOT_META_BY_SLOT[s]?.label.replace(/ \(.*\)$/, '') ?? s}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {motionGuideOpen && (
-                    <div className="absolute right-0 top-full mt-1.5 w-80 sm:w-96 z-40 rounded-2xl bg-[#171B26] border border-[#38BDF8]/40 shadow-2xl p-3 space-y-2.5 text-[11px] leading-relaxed">
-                      <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-white/[0.08]">
-                        <div className="inline-flex items-center gap-1.5 font-extrabold text-white text-xs">
-                          <Info size={13} className="text-[#38BDF8]" />
-                          <span>Motion Guide · {meta?.label ?? activeGuideSlot}</span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setMotionGuideOpen(false)}
-                          className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/15 text-[10px] font-bold text-[#CBD5E1]"
-                        >
-                          Close
-                        </button>
-                      </div>
-
-                      <div>
-                        <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#8E96AB]">
-                          Before Action Starts
-                        </div>
-                        <p className="text-[#E2E8F0]">{guide.preActionState}</p>
-                      </div>
-
-                      <div>
-                        <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#8E96AB]">
-                          How It Triggers &amp; Blends
-                        </div>
-                        <p className="text-[#E2E8F0]">{guide.triggerAndBlend}</p>
-                      </div>
-
-                      {guide.reactiveObjects.length > 0 && (
-                        <div>
-                          <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#8E96AB] mb-1">
-                            Reactive Objects &amp; Tools
-                          </div>
-                          <div className="flex flex-wrap gap-1">
-                            {guide.reactiveObjects.map((obj) => (
-                              <span
-                                key={obj}
-                                className="px-1.5 py-0.5 rounded-md bg-[#F59E0B]/15 text-[#FCD34D] text-[10px] font-semibold"
-                              >
-                                {obj}
-                              </span>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-
-                      <div className="space-y-1">
-                        <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#8E96AB]">
-                          Chain Suggestions (Click to Open)
-                        </div>
-                        <div className="flex flex-wrap items-center gap-1">
-                          <span className="text-[10px] font-bold text-[#8E96AB] mr-0.5">Before:</span>
-                          {guide.recommendedChainPrev.map((s) => (
-                            <button
-                              key={`prev_${s}`}
-                              type="button"
-                              onClick={() => handleRevealPremadeSlot(s, false)}
-                              className="px-1.5 py-0.5 rounded bg-[#06B6D4]/20 hover:bg-[#06B6D4]/35 text-[#22D3EE] text-[10px] font-bold transition-colors"
-                            >
-                              {MOTION_SLOT_META_BY_SLOT[s]?.label.replace(/ \(.*\)$/, '') ?? s}
-                            </button>
-                          ))}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-1">
-                          <span className="text-[10px] font-bold text-[#8E96AB] mr-0.5">After:</span>
-                          {guide.recommendedChainNext.map((s) => (
-                            <button
-                              key={`next_${s}`}
-                              type="button"
-                              onClick={() => handleRevealPremadeSlot(s, false)}
-                              className="px-1.5 py-0.5 rounded bg-[#7C5CFF]/25 hover:bg-[#7C5CFF]/40 text-[#C4B5FD] text-[10px] font-bold transition-colors"
-                            >
-                              {MOTION_SLOT_META_BY_SLOT[s]?.label.replace(/ \(.*\)$/, '') ?? s}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="pt-0.5 text-[10px] font-semibold text-[#34D399]">
-                        {guide.timingTip}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })()}
           </div>
 
           <div className="relative flex-1 min-h-0">
@@ -4098,13 +3967,13 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             </button>
           </div>
 
-          {/* Compact Top-Right Viewport Display Toggles */}
-          <div className="absolute top-3 right-3 flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#171A23]/95 border border-white/[0.12] z-10">
+          {/* Vertical Right-Side Viewport Display Toggles */}
+          <div className="absolute top-3 right-3 flex flex-col items-stretch gap-1 p-1 rounded-xl bg-[#171A23]/95 border border-white/[0.12] z-10">
             {studioMode === 'gait' ? (
               <button
                 type="button"
                 onClick={() => setGaitPaused((p) => !p)}
-                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap ${
+                className={`w-full px-2.5 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap ${
                   gaitPaused ? 'bg-[#F59E0B] text-slate-950' : 'bg-[#20B46A] text-white'
                 }`}
               >
@@ -4115,7 +3984,7 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               <button
                 type="button"
                 onClick={() => setChainPlaying((p) => !p)}
-                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap ${
+                className={`w-full px-2.5 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap ${
                   chainPlaying ? 'bg-[#06B6D4] text-slate-950' : 'bg-[#F59E0B] text-slate-950'
                 }`}
               >
@@ -4128,8 +3997,8 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                   type="button"
                   onClick={() => setOnionEnabled((v) => !v)}
                   title="Toggle ghostly 3D silhouettes of previous (rose) and next (green) keyframes"
-                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap ${
-                    onionEnabled ? 'bg-[#FB7185] text-slate-950' : 'text-[#A5AEC4] hover:text-white'
+                  className={`w-full px-2.5 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap ${
+                    onionEnabled ? 'bg-[#FB7185] text-slate-950' : 'text-[#A5AEC4] hover:text-white hover:bg-white/10'
                   }`}
                 >
                   <Layers size={12} />
@@ -4139,8 +4008,8 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                 <button
                   type="button"
                   onClick={() => setShowGizmo((v) => !v)}
-                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap ${
-                    showGizmo ? 'bg-[#F59E0B] text-slate-950' : 'text-[#A5AEC4] hover:text-white'
+                  className={`w-full px-2.5 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap ${
+                    showGizmo ? 'bg-[#F59E0B] text-slate-950' : 'text-[#A5AEC4] hover:text-white hover:bg-white/10'
                   }`}
                 >
                   <Compass size={12} />
@@ -4150,8 +4019,8 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                 <button
                   type="button"
                   onClick={() => setShowJointDots((v) => !v)}
-                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap ${
-                    showJointDots ? 'bg-[#7C5CFF] text-white' : 'text-[#A5AEC4] hover:text-white'
+                  className={`w-full px-2.5 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap ${
+                    showJointDots ? 'bg-[#7C5CFF] text-white' : 'text-[#A5AEC4] hover:text-white hover:bg-white/10'
                   }`}
                 >
                   <CircleDot size={12} />
@@ -4163,8 +4032,8 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             <button
               type="button"
               onClick={() => setShowSkeleton((v) => !v)}
-              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap ${
-                showSkeleton ? 'bg-[#06B6D4] text-slate-950' : 'text-[#A5AEC4] hover:text-white'
+              className={`w-full px-2.5 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap ${
+                showSkeleton ? 'bg-[#06B6D4] text-slate-950' : 'text-[#A5AEC4] hover:text-white hover:bg-white/10'
               }`}
             >
               <Bone size={12} />
@@ -4175,8 +4044,8 @@ export const MotionStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               <button
                 type="button"
                 onClick={() => setShowLoopGhost((v) => !v)}
-                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap ${
-                  showLoopGhost ? 'bg-[#22D3EE] text-slate-950' : 'text-[#A5AEC4] hover:text-white'
+                className={`w-full px-2.5 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap ${
+                  showLoopGhost ? 'bg-[#22D3EE] text-slate-950' : 'text-[#A5AEC4] hover:text-white hover:bg-white/10'
                 }`}
               >
                 <Ghost size={12} />

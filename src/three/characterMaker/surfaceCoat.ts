@@ -1199,6 +1199,24 @@ export function buildSurfaceCoatAndSpikes(
           }
 
           const domBoneName = bones[domBone]?.name || '';
+          let strandSdfGroup = 0;
+          if (domBoneName.startsWith('ExtraLeftUpperArm') || domBoneName.startsWith('ExtraLeftLowerArm')) {
+            strandSdfGroup = 3;
+          } else if (domBoneName.startsWith('ExtraRightUpperArm') || domBoneName.startsWith('ExtraRightLowerArm')) {
+            strandSdfGroup = 4;
+          } else if (domBoneName.startsWith('LeftUpperArm') || domBoneName.startsWith('LeftLowerArm') || domBoneName.startsWith('LeftHand')) {
+            strandSdfGroup = 1;
+          } else if (domBoneName.startsWith('RightUpperArm') || domBoneName.startsWith('RightLowerArm') || domBoneName.startsWith('RightHand')) {
+            strandSdfGroup = 2;
+          } else if (domBoneName.startsWith('ExtraLeftUpperLeg') || domBoneName.startsWith('ExtraLeftLowerLeg')) {
+            strandSdfGroup = 7;
+          } else if (domBoneName.startsWith('ExtraRightUpperLeg') || domBoneName.startsWith('ExtraRightLowerLeg')) {
+            strandSdfGroup = 8;
+          } else if (domBoneName.startsWith('LeftUpperLeg') || domBoneName.startsWith('LeftLowerLeg') || domBoneName.startsWith('LeftFoot')) {
+            strandSdfGroup = 5;
+          } else if (domBoneName.startsWith('RightUpperLeg') || domBoneName.startsWith('RightLowerLeg') || domBoneName.startsWith('RightFoot')) {
+            strandSdfGroup = 6;
+          }
           const isArmOrWingBone = domBoneName.includes('Arm') || domBoneName.includes('Hand');
           const isHeadRegion =
             tri.isOuterEar ||
@@ -1524,7 +1542,9 @@ export function buildSurfaceCoatAndSpikes(
             if (
               sdfEvaluator &&
               !tri.isOuterEar &&
-              sdfEvaluator.evaluate(bladePos.x, bladePos.y, bladePos.z) < -0.006
+              (sdfEvaluator.hasSdfGroups
+                ? sdfEvaluator.evaluateGroup(bladePos.x, bladePos.y, bladePos.z, strandSdfGroup)
+                : sdfEvaluator.evaluate(bladePos.x, bladePos.y, bladePos.z)) < -0.006
             ) {
               continue;
             }
@@ -1587,17 +1607,25 @@ export function buildSurfaceCoatAndSpikes(
                 .addScaledVector(bladeNormSample, tipTuckNorm);
 
               if (sdfEvaluator) {
-                const dMid = sdfEvaluator.evaluate(pMid.x, pMid.y, pMid.z);
+                const dMid = sdfEvaluator.hasSdfGroups
+                  ? sdfEvaluator.evaluateGroup(pMid.x, pMid.y, pMid.z, strandSdfGroup)
+                  : sdfEvaluator.evaluate(pMid.x, pMid.y, pMid.z);
                 if (dMid < minMidClear) {
-                  const [nx, ny, nz] = sdfEvaluator.evaluateNormal(pMid.x, pMid.y, pMid.z, 0.004);
+                  const [nx, ny, nz] = sdfEvaluator.hasSdfGroups
+                    ? sdfEvaluator.evaluateGroupNormal(pMid.x, pMid.y, pMid.z, 0.004, strandSdfGroup)
+                    : sdfEvaluator.evaluateNormal(pMid.x, pMid.y, pMid.z, 0.004);
                   const push = minMidClear - dMid;
                   pMid.x += nx * push;
                   pMid.y += ny * push;
                   pMid.z += nz * push;
                 }
-                const dTip = sdfEvaluator.evaluate(pTip.x, pTip.y, pTip.z);
+                const dTip = sdfEvaluator.hasSdfGroups
+                  ? sdfEvaluator.evaluateGroup(pTip.x, pTip.y, pTip.z, strandSdfGroup)
+                  : sdfEvaluator.evaluate(pTip.x, pTip.y, pTip.z);
                 if (dTip < minTipClear) {
-                  const [nx, ny, nz] = sdfEvaluator.evaluateNormal(pTip.x, pTip.y, pTip.z, 0.004);
+                  const [nx, ny, nz] = sdfEvaluator.hasSdfGroups
+                    ? sdfEvaluator.evaluateGroupNormal(pTip.x, pTip.y, pTip.z, 0.004, strandSdfGroup)
+                    : sdfEvaluator.evaluateNormal(pTip.x, pTip.y, pTip.z, 0.004);
                   const push = minTipClear - dTip;
                   pTip.x += nx * push;
                   pTip.y += ny * push;
@@ -1616,17 +1644,25 @@ export function buildSurfaceCoatAndSpikes(
 
               // Keep torso/belly feathers from plunging back inside curved belly/chest geometry
               if (isFeathers && !isArmOrWingBone && !tri.isOuterEar && sdfEvaluator) {
-                const dMid = sdfEvaluator.evaluate(pMid.x, pMid.y, pMid.z);
+                const dMid = sdfEvaluator.hasSdfGroups
+                  ? sdfEvaluator.evaluateGroup(pMid.x, pMid.y, pMid.z, strandSdfGroup)
+                  : sdfEvaluator.evaluate(pMid.x, pMid.y, pMid.z);
                 if (dMid < minMidClear) {
-                  const [nx, ny, nz] = sdfEvaluator.evaluateNormal(pMid.x, pMid.y, pMid.z, 0.004);
+                  const [nx, ny, nz] = sdfEvaluator.hasSdfGroups
+                    ? sdfEvaluator.evaluateGroupNormal(pMid.x, pMid.y, pMid.z, 0.004, strandSdfGroup)
+                    : sdfEvaluator.evaluateNormal(pMid.x, pMid.y, pMid.z, 0.004);
                   const push = minMidClear - dMid;
                   pMid.x += nx * push;
                   pMid.y += ny * push;
                   pMid.z += nz * push;
                 }
-                const dTip = sdfEvaluator.evaluate(pTip.x, pTip.y, pTip.z);
+                const dTip = sdfEvaluator.hasSdfGroups
+                  ? sdfEvaluator.evaluateGroup(pTip.x, pTip.y, pTip.z, strandSdfGroup)
+                  : sdfEvaluator.evaluate(pTip.x, pTip.y, pTip.z);
                 if (dTip < minTipClear) {
-                  const [nx, ny, nz] = sdfEvaluator.evaluateNormal(pTip.x, pTip.y, pTip.z, 0.004);
+                  const [nx, ny, nz] = sdfEvaluator.hasSdfGroups
+                    ? sdfEvaluator.evaluateGroupNormal(pTip.x, pTip.y, pTip.z, 0.004, strandSdfGroup)
+                    : sdfEvaluator.evaluateNormal(pTip.x, pTip.y, pTip.z, 0.004);
                   const push = minTipClear - dTip;
                   pTip.x += nx * push;
                   pTip.y += ny * push;
@@ -1681,10 +1717,26 @@ export function buildSurfaceCoatAndSpikes(
               tri.sourceSkinW &&
               (sampleLimbWeight > 0.02 || shoulderRimT > 0.02 || sampleUpperArmWeight > 0.02);
             const midSkin = useJointFlexSkin
-              ? sdfEvaluator.evaluateColorAndWeights(pMid.x, pMid.y, pMid.z, bones.length)
+              ? sdfEvaluator.evaluateColorAndWeights(
+                  pMid.x,
+                  pMid.y,
+                  pMid.z,
+                  bones.length,
+                  undefined,
+                  0,
+                  strandSdfGroup
+                )
               : null;
             const tipSkin = useJointFlexSkin
-              ? sdfEvaluator.evaluateColorAndWeights(pTip.x, pTip.y, pTip.z, bones.length)
+              ? sdfEvaluator.evaluateColorAndWeights(
+                  pTip.x,
+                  pTip.y,
+                  pTip.z,
+                  bones.length,
+                  undefined,
+                  0,
+                  strandSdfGroup
+                )
               : null;
 
             // Smooth normals tilted slightly side-to-side across the V-fold for velvet sheen

@@ -120,7 +120,7 @@ const SLOT_OPTIONS: { slot: CustomClipSlot; label: string }[] = [
   { slot: 'jump', label: 'Jump' },
   { slot: 'swim', label: 'Swim' },
   { slot: 'attack', label: 'Attack' },
-  { slot: 'interact', label: 'Wave / Interact' },
+  { slot: 'interact', label: 'Interact' },
 ];
 
 export interface QuickJointItem {

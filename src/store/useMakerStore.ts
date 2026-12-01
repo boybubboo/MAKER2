@@ -688,6 +688,60 @@ export function useMakerStore() {
         }
       }
       if (active) setCustomAssets(finalRows);
+
+      const rebakeSdfKey = 'maker.rebakeSdfIsolatedGlbs.v2';
+      if (typeof localStorage !== 'undefined' && localStorage.getItem(rebakeSdfKey) !== '1') {
+        const recipeTargets = finalRows.filter((m) => Boolean(m.characterRecipe));
+        if (recipeTargets.length === 0) {
+          try {
+            localStorage.setItem(rebakeSdfKey, '1');
+          } catch {
+            // ignore
+          }
+        } else {
+          try {
+            const { buildAndExportCharacterDocToGlb } = await import(
+              '../three/characterMakerBuilder'
+            );
+            let allSucceeded = true;
+            for (const meta of recipeTargets) {
+              if (!active || !meta.characterRecipe) {
+                allSucceeded = false;
+                break;
+              }
+              try {
+                const { buffer: nextBuf } = await buildAndExportCharacterDocToGlb(
+                  meta.characterRecipe,
+                  54
+                );
+                const nextMeta: CustomAssetMeta = {
+                  ...meta,
+                  byteSize: nextBuf.byteLength,
+                };
+                await saveAssetRecord(nextMeta, nextBuf);
+                evictCachedAsset(meta.id);
+                if (active) {
+                  setCustomAssets((prev) =>
+                    prev.map((a) => (a.id === nextMeta.id ? nextMeta : a))
+                  );
+                }
+              } catch {
+                allSucceeded = false;
+              }
+              await new Promise<void>((r) => window.setTimeout(r, 0));
+            }
+            if (active && allSucceeded) {
+              try {
+                localStorage.setItem(rebakeSdfKey, '1');
+              } catch {
+                // ignore
+              }
+            }
+          } catch {
+            // Non-fatal if WebGL/exporter unavailable during headless runs
+          }
+        }
+      }
     });
     listTextureMetas().then((rows) => {
       if (active) setCustomTextures(rows);

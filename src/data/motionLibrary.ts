@@ -227,7 +227,7 @@ export const STANDARD_MOTION_SLOTS: StandardMotionSlotOption[] = [
   { slot: 'swim', label: 'Swim', group: 'core', hint: 'Water stroke and kick' },
   { slot: 'attack', label: 'Attack (Sword Swing)', group: 'core', hint: 'Primary forehand melee strike' },
   { slot: 'block', label: 'Shield Lift (Block)', group: 'core', hint: 'Hold shield up defensively in front of torso' },
-  { slot: 'interact', label: 'Interact / Wave', group: 'core', hint: 'General hand wave / use emote' },
+  { slot: 'interact', label: 'Interact / Inspect', group: 'core', hint: 'General hand interaction / use emote' },
   // Object interactions
   { slot: 'sit', label: 'Sit', group: 'object', hint: 'Seated hip & knee bend for chairs, logs, rocks, stumps' },
   { slot: 'hold', label: 'Hold / Carry', group: 'object', hint: 'Grip pose for held items' },

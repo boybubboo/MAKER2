@@ -153,7 +153,7 @@ export function getNeutralSlotForCategory(
     return PLEASURE_SLOTS.has(currentSlot) ? currentSlot : 'dance';
   }
   if (category === 'social') {
-    return SOCIAL_SLOTS.has(currentSlot) ? currentSlot : 'wave';
+    return SOCIAL_SLOTS.has(currentSlot) ? currentSlot : 'interact';
   }
   // 'custom' (Uncategorized): clear mistaken combat/sword fallback so no weapon spawns
   return currentSlot === 'attack' || currentSlot === 'bowPull' ? 'interact' : currentSlot;
