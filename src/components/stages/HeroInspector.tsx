@@ -21,6 +21,7 @@ import {
   DEFAULT_HERO_STATS,
   HERO_ARCHETYPE_PRESETS,
   HERO_SKILL_CATALOG,
+  applyHeroAssetSkillDefaults,
   resolveHeroProfile,
 } from '../../data/heroTraits';
 import { PresetLibrary } from '../../data/registries';
@@ -138,7 +139,10 @@ export const HeroInspector: React.FC<{
   const { currentProject } = store;
   const [activeTab, setActiveTab] = useState<HeroInspectorTab>('stats');
 
-  const profile = useMemo(() => resolveHeroProfile(currentProject), [currentProject]);
+  const profile = useMemo(
+    () => resolveHeroProfile(currentProject, store.customAssets),
+    [currentProject, store.customAssets]
+  );
 
   if (!currentProject) return null;
 
@@ -155,7 +159,7 @@ export const HeroInspector: React.FC<{
       label,
       (proj) => ({
         ...proj,
-        heroProfile: updater(resolveHeroProfile(proj)),
+        heroProfile: updater(resolveHeroProfile(proj, store.customAssets)),
       }),
       recordHistory
     );
@@ -183,7 +187,18 @@ export const HeroInspector: React.FC<{
       const nextSkills = exists
         ? prev.skills.filter((s) => s !== skillId)
         : [...prev.skills, skillId];
-      return { ...prev, archetype: 'Custom', skills: nextSkills };
+      const prevDisabled = prev.disabledDefaultSkills ?? [];
+      const nextDisabled = exists
+        ? prevDisabled.includes(skillId)
+          ? prevDisabled
+          : [...prevDisabled, skillId]
+        : prevDisabled.filter((s) => s !== skillId);
+      return {
+        ...prev,
+        archetype: 'Custom',
+        skills: nextSkills,
+        disabledDefaultSkills: nextDisabled,
+      };
     });
   };
 
@@ -800,12 +815,15 @@ export const HeroInspector: React.FC<{
               </div>
               <select
                 value={currentProject.heroCustomAssetId ?? ''}
-                onChange={(e) =>
-                  store.updateProject('change hero 3D model', (p) => ({
-                    ...p,
-                    heroCustomAssetId: e.target.value || undefined,
-                  }))
-                }
+                onChange={(e) => {
+                  const chosenId = e.target.value || undefined;
+                  const chosenAsset = chosenId
+                    ? store.customAssets.find((a) => a.id === chosenId) ?? null
+                    : null;
+                  store.updateProject('change hero 3D model', (p) =>
+                    applyHeroAssetSkillDefaults(p, chosenAsset)
+                  );
+                }}
                 className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#171A23] text-xs font-semibold border border-slate-200/70 dark:border-white/[0.08]"
               >
                 <option value="">Native Look ({currentProject.heroBody})</option>

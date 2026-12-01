@@ -281,9 +281,14 @@ function compilePrimitives(
   blendK: number
 ): {
   addPrims: CompiledPrimitive[];
+  addPrimsByGroup: CompiledPrimitive[][];
   subPrims: CompiledPrimitive[];
+  subPrimsByGroup: CompiledPrimitive[][];
+  socketPrimsByGroup: CompiledPrimitive[][];
   paintPrims: CompiledPrimitive[];
   bounds: THREE.Box3;
+  groupBounds: THREE.Box3[];
+  maxSdfGroup: number;
   seamZoneBySlot: number[];
   seamPartIdxBySlot: number[];
 } {
@@ -291,10 +296,12 @@ function compilePrimitives(
   const subPrims: CompiledPrimitive[] = [];
   const paintPrims: CompiledPrimitive[] = [];
   const bounds = new THREE.Box3();
+  const groupBounds: THREE.Box3[] = [];
   const padMargin = Math.max(0.08, blendK * 1.6);
   const seamSlotMap = new Map<number, number>();
   const seamZoneBySlot: number[] = [];
   const seamPartIdxBySlot: number[] = [];
+  let maxSdfGroup = 0;
 
   for (let i = 0; i < primitives.length; i++) {
     const p = primitives[i];
@@ -422,20 +429,59 @@ function compilePrimitives(
       subPrims.push(compiled);
     } else {
       addPrims.push(compiled);
-      bounds.expandByPoint(new THREE.Vector3(minX, minY, minZ));
-      bounds.expandByPoint(new THREE.Vector3(maxX, maxY, maxZ));
+      if (compiled.sdfGroup > maxSdfGroup) maxSdfGroup = compiled.sdfGroup;
+      while (groupBounds.length <= compiled.sdfGroup) {
+        groupBounds.push(new THREE.Box3());
+      }
+      const pMin = new THREE.Vector3(minX, minY, minZ);
+      const pMax = new THREE.Vector3(maxX, maxY, maxZ);
+      bounds.expandByPoint(pMin);
+      bounds.expandByPoint(pMax);
+      groupBounds[compiled.sdfGroup].expandByPoint(pMin);
+      groupBounds[compiled.sdfGroup].expandByPoint(pMax);
     }
   }
 
   // Sort larger-blend core primitives first so finer details (fingers/claws) fillet smoothly onto them
   addPrims.sort((a, b) => b.blendScale - a.blendScale);
 
-  return { addPrims, subPrims, paintPrims, bounds, seamZoneBySlot, seamPartIdxBySlot };
+  const addPrimsByGroup: CompiledPrimitive[][] = Array.from({ length: maxSdfGroup + 1 }, () => []);
+  const subPrimsByGroup: CompiledPrimitive[][] = Array.from({ length: maxSdfGroup + 1 }, () => []);
+  const socketPrimsByGroup: CompiledPrimitive[][] = Array.from({ length: maxSdfGroup + 1 }, () => []);
+  for (let i = 0; i < addPrims.length; i++) {
+    const p = addPrims[i];
+    addPrimsByGroup[p.sdfGroup].push(p);
+    if (p.sdfGroup === 0 && p.skinJointBridgeGroup > 0 && p.skinJointBridgeGroup <= maxSdfGroup) {
+      socketPrimsByGroup[p.skinJointBridgeGroup].push(p);
+    }
+  }
+  for (let i = 0; i < subPrims.length; i++) {
+    const s = subPrims[i];
+    const g = s.sdfGroup <= maxSdfGroup ? s.sdfGroup : 0;
+    subPrimsByGroup[g].push(s);
+  }
+
+  return {
+    addPrims,
+    addPrimsByGroup,
+    subPrims,
+    subPrimsByGroup,
+    socketPrimsByGroup,
+    paintPrims,
+    bounds,
+    groupBounds,
+    maxSdfGroup,
+    seamZoneBySlot,
+    seamPartIdxBySlot,
+  };
 }
 
 export class SdfFieldEvaluator {
   private readonly addPrims: CompiledPrimitive[];
+  private readonly addPrimsByGroup: CompiledPrimitive[][];
   private readonly subPrims: CompiledPrimitive[];
+  private readonly subPrimsByGroup: CompiledPrimitive[][];
+  private readonly socketPrimsByGroup: CompiledPrimitive[][];
   private readonly paintPrims: CompiledPrimitive[];
   private readonly blendK: number;
   private readonly seamZoneBySlot: number[];
@@ -443,7 +489,9 @@ export class SdfFieldEvaluator {
   private readonly _partMinD = new Float32Array(CHARACTER_PART_KEYS.length);
   private readonly _seamMinD: Float32Array;
   private readonly _sdfGroupD: Float64Array;
-  private readonly hasSdfGroups: boolean;
+  public readonly hasSdfGroups: boolean;
+  public readonly maxSdfGroup: number;
+  public readonly groupBounds: THREE.Box3[];
   private readonly _bridgeMinD: Float32Array;
   private readonly hasSkinGroups: boolean;
   public readonly bounds: THREE.Box3;
@@ -452,24 +500,77 @@ export class SdfFieldEvaluator {
     this.blendK = Math.max(0.005, blendK);
     const compiled = compilePrimitives(primitives, this.blendK);
     this.addPrims = compiled.addPrims;
+    this.addPrimsByGroup = compiled.addPrimsByGroup;
     this.subPrims = compiled.subPrims;
+    this.subPrimsByGroup = compiled.subPrimsByGroup;
+    this.socketPrimsByGroup = compiled.socketPrimsByGroup;
     this.paintPrims = compiled.paintPrims;
     this.bounds = compiled.bounds;
+    this.groupBounds = compiled.groupBounds;
+    this.maxSdfGroup = compiled.maxSdfGroup;
     this.seamZoneBySlot = compiled.seamZoneBySlot;
     this.seamPartIdxBySlot = compiled.seamPartIdxBySlot;
     this._seamMinD = new Float32Array(Math.max(1, this.seamZoneBySlot.length));
-    let maxSdfGroup = 0;
     let maxSkinGroup = 0;
     for (let i = 0; i < this.addPrims.length; i++) {
       const p = this.addPrims[i];
-      if (p.sdfGroup > maxSdfGroup) maxSdfGroup = p.sdfGroup;
       if (p.skinGroup > maxSkinGroup) maxSkinGroup = p.skinGroup;
       if (p.skinJointBridgeGroup > maxSkinGroup) maxSkinGroup = p.skinJointBridgeGroup;
     }
-    this.hasSdfGroups = maxSdfGroup > 0;
-    this._sdfGroupD = new Float64Array(maxSdfGroup + 1);
+    this.hasSdfGroups = compiled.maxSdfGroup > 0;
+    this._sdfGroupD = new Float64Array(compiled.maxSdfGroup + 1);
     this.hasSkinGroups = maxSkinGroup > 0;
     this._bridgeMinD = new Float32Array(maxSkinGroup + 1);
+  }
+
+  public hasGroupPrimitives(groupId: number): boolean {
+    return groupId >= 0 && groupId < this.addPrimsByGroup.length && this.addPrimsByGroup[groupId].length > 0;
+  }
+
+  /**
+   * Evaluates ONLY a single anatomical SDF island (e.g. core body = 0, left arm = 1, left leg = 5)
+   * so closely-spaced limbs never smooth-union or topologically weld across air gaps.
+   */
+  public evaluateGroup(px: number, py: number, pz: number, groupId: number): number {
+    const adds = this.addPrimsByGroup[groupId];
+    if (!adds || adds.length === 0) return 10;
+
+    let d = 1e6;
+    const baseK = this.blendK;
+    for (let i = 0; i < adds.length; i++) {
+      const p = adds[i];
+      const kLocal = baseK * p.blendScale;
+      if (d < 1e4) {
+        const dx = px < p.minX ? p.minX - px : px > p.maxX ? px - p.maxX : 0;
+        const dy = py < p.minY ? p.minY - py : py > p.maxY ? py - p.maxY : 0;
+        const dz = pz < p.minZ ? p.minZ - pz : pz > p.maxZ ? pz - p.maxZ : 0;
+        if (dx * dx + dy * dy + dz * dz > (Math.max(0, d) + kLocal + 0.05) ** 2) {
+          continue;
+        }
+      }
+      const { d: pd } = evalPrimitiveDist(p, px, py, pz);
+      d = d > 1e4 ? pd : sminPoly(d, pd, kLocal);
+    }
+
+    const subs = this.subPrimsByGroup[groupId];
+    if (subs && subs.length > 0) {
+      for (let i = 0; i < subs.length; i++) {
+        const s = subs[i];
+        if (
+          px < s.minX ||
+          px > s.maxX ||
+          py < s.minY ||
+          py > s.maxY ||
+          pz < s.minZ ||
+          pz > s.maxZ
+        ) {
+          continue;
+        }
+        const { d: sd } = evalPrimitiveDist(s, px, py, pz);
+        d = smaxPoly(d, -sd, baseK * s.blendScale);
+      }
+    }
+    return d;
   }
 
   public evaluate(px: number, py: number, pz: number): number {
@@ -516,12 +617,10 @@ export class SdfFieldEvaluator {
         groupD[g] = curD > 1e4 ? pd : sminPoly(curD, pd, kLocal);
       }
       d = groupD[0];
-      const crossK = Math.min(0.01, baseK * 0.14);
+      // Exact sharp CSG union across independent limb islands (zero cross-limb metaball webbing)
       for (let g = 1; g < groupD.length; g++) {
         const dg = groupD[g];
-        if (dg < 1e4) {
-          d = d > 1e4 ? dg : sminPoly(d, dg, crossK);
-        }
+        if (dg < d) d = dg;
       }
     }
 
@@ -554,8 +653,97 @@ export class SdfFieldEvaluator {
   }
 
   /**
+   * Evaluates shading normal for a specific SDF island. Right around an anatomical joint socket
+   * (shoulder or hip anchor), smoothly blends the lighting normal with the core+limb smooth-union
+   * gradient so the joint looks sculpted and seamless while keeping zero topological webbing
+   * anywhere in the armpit, mid-arm, crotch, or inner thighs.
+   */
+  public evaluateGroupNormal(
+    px: number,
+    py: number,
+    pz: number,
+    eps: number,
+    groupId: number
+  ): [number, number, number] {
+    const gx = this.evaluateGroup(px + eps, py, pz, groupId) - this.evaluateGroup(px - eps, py, pz, groupId);
+    const gy = this.evaluateGroup(px, py + eps, pz, groupId) - this.evaluateGroup(px, py - eps, pz, groupId);
+    const gz = this.evaluateGroup(px, py, pz + eps, groupId) - this.evaluateGroup(px, py, pz - eps, groupId);
+    const len = Math.sqrt(gx * gx + gy * gy + gz * gz);
+    const nx0 = len < 1e-8 ? 0 : gx / len;
+    const ny0 = len < 1e-8 ? 1 : gy / len;
+    const nz0 = len < 1e-8 ? 0 : gz / len;
+
+    if (!this.hasSdfGroups) return [nx0, ny0, nz0];
+
+    const socketBlendStart = Math.max(0.008, this.blendK * 0.16);
+    const socketBlendEnd = Math.max(0.032, this.blendK * 0.62);
+
+    const minSocketDistFor = (limbG: number): number => {
+      const sPrims = this.socketPrimsByGroup[limbG];
+      if (!sPrims || sPrims.length === 0) return 99;
+      let best = 99;
+      for (let i = 0; i < sPrims.length; i++) {
+        const sp = sPrims[i];
+        if (
+          px < sp.minX ||
+          px > sp.maxX ||
+          py < sp.minY ||
+          py > sp.maxY ||
+          pz < sp.minZ ||
+          pz > sp.maxZ
+        ) {
+          continue;
+        }
+        const d = evalPrimitiveDist(sp, px, py, pz).d;
+        if (d < best) best = d;
+      }
+      return best;
+    };
+
+    let partnerLimbG = -1;
+    let bestSocketD = 99;
+    if (groupId > 0) {
+      bestSocketD = minSocketDistFor(groupId);
+      if (bestSocketD < socketBlendEnd) partnerLimbG = groupId;
+    } else {
+      for (let g = 1; g <= this.maxSdfGroup; g++) {
+        const d = minSocketDistFor(g);
+        if (d < bestSocketD) {
+          bestSocketD = d;
+          partnerLimbG = g;
+        }
+      }
+      if (bestSocketD >= socketBlendEnd) partnerLimbG = -1;
+    }
+
+    if (partnerLimbG <= 0) return [nx0, ny0, nz0];
+
+    const wSocket = 1 - THREE.MathUtils.smoothstep(bestSocketD, socketBlendStart, socketBlendEnd);
+    if (wSocket <= 0.01) return [nx0, ny0, nz0];
+
+    const kJoint = Math.max(0.016, this.blendK * 0.42);
+    const evalJoint = (x: number, y: number, z: number) =>
+      sminPoly(this.evaluateGroup(x, y, z, 0), this.evaluateGroup(x, y, z, partnerLimbG), kJoint);
+
+    const jx = evalJoint(px + eps, py, pz) - evalJoint(px - eps, py, pz);
+    const jy = evalJoint(px, py + eps, pz) - evalJoint(px, py - eps, pz);
+    const jz = evalJoint(px, py, pz + eps) - evalJoint(px, py, pz - eps);
+    const jLen = Math.sqrt(jx * jx + jy * jy + jz * jz);
+    if (jLen < 1e-8) return [nx0, ny0, nz0];
+
+    const bx = nx0 + (jx / jLen - nx0) * wSocket;
+    const by = ny0 + (jy / jLen - ny0) * wSocket;
+    const bz = nz0 + (jz / jLen - nz0) * wSocket;
+    const bLen = Math.sqrt(bx * bx + by * by + bz * bz);
+    if (bLen < 1e-8) return [nx0, ny0, nz0];
+    return [bx / bLen, by / bLen, bz / bLen];
+  }
+
+  /**
    * Computes smoothly blended vertex color AND top-4 bone weights from nearby primitives,
    * and optionally computes per-part glow weights + segment seam zone/gap for editor overlays.
+   * When `forcedSdfGroup >= 0`, locks anatomical ownership to that island so closely-spaced
+   * limbs can never steal weights/colors from each other even when touching.
    */
   public evaluateColorAndWeights(
     px: number,
@@ -563,7 +751,8 @@ export class SdfFieldEvaluator {
     pz: number,
     boneCount: number,
     outPartWeights?: Uint8Array,
-    outPartOffset = 0
+    outPartOffset = 0,
+    forcedSdfGroup = -1
   ): {
     color: [number, number, number];
     skinIndices: [number, number, number, number];
@@ -574,9 +763,10 @@ export class SdfFieldEvaluator {
     const adds = this.addPrims;
     const sharpnessColor = 1 / Math.max(0.02, this.blendK * 0.55);
     const sharpnessSkin = 1 / Math.max(0.035, this.blendK * 0.9 + 0.035);
+    const lockOwnerGroup = this.hasSkinGroups && forcedSdfGroup >= 0;
 
     let minD = 1e6;
-    let winnerSkinGroup = 0;
+    let winnerSkinGroup = lockOwnerGroup ? forcedSdfGroup : 0;
     let winnerPartIdx = 0;
     let winnerIsBridgeSocket = false;
     const dists: number[] = new Array(adds.length);
@@ -607,16 +797,18 @@ export class SdfFieldEvaluator {
       const res = evalPrimitiveDist(p, px, py, pz);
       dists[i] = res.d;
       ts[i] = res.t;
-      if (res.d < minD) {
-        minD = res.d;
-        winnerSkinGroup = p.skinGroup;
-        winnerPartIdx = p.partIdx;
-        winnerIsBridgeSocket = p.skinJointBridgeGroup > 0;
+      if (!lockOwnerGroup || p.skinGroup === winnerSkinGroup) {
+        if (res.d < minD) {
+          minD = res.d;
+          if (!lockOwnerGroup) winnerSkinGroup = p.skinGroup;
+          winnerPartIdx = p.partIdx;
+          winnerIsBridgeSocket = p.skinJointBridgeGroup > 0;
+        }
       }
       if (this.hasSkinGroups && p.skinJointBridgeGroup > 0 && res.d < bridgeMinD[p.skinJointBridgeGroup]) {
         bridgeMinD[p.skinJointBridgeGroup] = res.d;
       }
-      if (outPartWeights) {
+      if (outPartWeights && (!lockOwnerGroup || p.skinGroup === winnerSkinGroup)) {
         if (p.partIdx >= 0 && res.d < partMinD[p.partIdx]) {
           partMinD[p.partIdx] = res.d;
         }
@@ -641,35 +833,52 @@ export class SdfFieldEvaluator {
       if (di > 50) continue;
       const p = adds[i];
 
-      // Anatomical skin/color group isolation:
-      // Arms (1..4) never leak weights/colors onto belly/hips/thighs (0, 5..8), and vice versa,
-      // blending smoothly ONLY across the upper-chest shoulder socket (skinJointBridgeGroup).
+      // Strict anatomical skin/color group isolation:
+      // Arms (1..4) and Legs (5..8) never leak weights/colors onto each other or across armpit/crotch;
+      // cross-group blending is gated strictly to shoulder sockets (arms <-> torso) and hip sockets (legs <-> hips).
       let groupGate = 1.0;
       if (this.hasSkinGroups && p.skinGroup !== winnerSkinGroup) {
         const pg = p.skinGroup;
         const wg = winnerSkinGroup;
+        const pIsArm = pg >= 1 && pg <= 4;
+        const wIsArm = wg >= 1 && wg <= 4;
         const pIsLeg = pg >= 5;
         const wIsLeg = wg >= 5;
-        if ((pg === 0 && wIsLeg) || (wg === 0 && pIsLeg)) {
-          // Body/hips (0) <-> Legs (5..8) blend smoothly at hip joints; disallow cross-leg leakage
-          groupGate = 1.0;
-        } else if (wg === 0 && pg >= 1 && pg <= 4) {
-          // Vertex is on core body (torso/belly/hips): only upperArm right at shoulder socket may bridge with torso/socket
+
+        if (wg === 0 && pIsArm) {
+          // Core body vertex: only upperArm right at the shoulder socket may bridge with torso/socket
           if (p.skinJointBridgeGroup === 0 && (winnerPartIdx === 5 || winnerIsBridgeSocket)) {
             const bd = bridgeMinD[pg];
-            groupGate = 1 - THREE.MathUtils.smoothstep(bd, bridgeStart, bridgeEnd);
+            groupGate = bd < 50 ? 1 - THREE.MathUtils.smoothstep(bd, bridgeStart, bridgeEnd) : 0;
           } else {
             groupGate = 0;
           }
-        } else if (wg >= 1 && wg <= 4 && pg === 0) {
-          // Vertex is on an arm: only shoulder socket / upper torso right at shoulder socket may bridge
+        } else if (wIsArm && pg === 0) {
+          // Arm vertex: only shoulder socket / upper torso right at shoulder socket may bridge
           if (p.skinJointBridgeGroup === wg || p.partIdx === 5) {
             const bd = bridgeMinD[wg];
-            groupGate = 1 - THREE.MathUtils.smoothstep(bd, bridgeStart, bridgeEnd);
+            groupGate = bd < 50 ? 1 - THREE.MathUtils.smoothstep(bd, bridgeStart, bridgeEnd) : 0;
+          } else {
+            groupGate = 0;
+          }
+        } else if (wg === 0 && pIsLeg) {
+          // Core body vertex: only upperLeg right at the hip socket may bridge with hips/socket
+          if (p.skinJointBridgeGroup === 0 && (winnerPartIdx === 7 || winnerIsBridgeSocket)) {
+            const bd = bridgeMinD[pg];
+            groupGate = bd < 50 ? 1 - THREE.MathUtils.smoothstep(bd, bridgeStart, bridgeEnd) : 0;
+          } else {
+            groupGate = 0;
+          }
+        } else if (wIsLeg && pg === 0) {
+          // Leg vertex: only hip socket / pelvis right at hip socket may bridge
+          if (p.skinJointBridgeGroup === wg || p.partIdx === 7) {
+            const bd = bridgeMinD[wg];
+            groupGate = bd < 50 ? 1 - THREE.MathUtils.smoothstep(bd, bridgeStart, bridgeEnd) : 0;
           } else {
             groupGate = 0;
           }
         } else {
+          // Disallow all limb-to-limb leakage (leftLeg <-> rightLeg, arm <-> leg, leftArm <-> rightArm)
           groupGate = 0;
         }
       }
@@ -1010,37 +1219,6 @@ export function polygonizeSdfToGeometry(
   const maxSpan = Math.max(size.x, size.y, size.z);
   const cellSize = maxSpan / res;
 
-  let nx = Math.max(9, Math.ceil(size.x / cellSize) + 2);
-  if (nx % 2 === 0) nx += 1;
-  const ny = Math.max(8, Math.ceil(size.y / cellSize) + 2);
-  const nz = Math.max(8, Math.ceil(size.z / cellSize) + 2);
-
-  const originX = -((nx - 1) * 0.5) * cellSize;
-  const originY = bounds.min.y - cellSize * 0.5;
-  const originZ = bounds.min.z - cellSize * 0.5;
-
-  const strideY = nx;
-  const strideZ = nx * ny;
-  const totalVoxels = nx * ny * nz;
-  const field = new Float32Array(totalVoxels);
-
-  // Sample SDF on grid
-  for (let z = 0; z < nz; z++) {
-    const wz = originZ + z * cellSize;
-    const zOff = z * strideZ;
-    for (let y = 0; y < ny; y++) {
-      const wy = originY + y * cellSize;
-      const yOff = zOff + y * strideY;
-      for (let x = 0; x < nx; x++) {
-        const wx = originX + x * cellSize;
-        field[yOff + x] = evaluator.evaluate(wx, wy, wz);
-      }
-    }
-  }
-
-  // Deduplicated vertex storage keyed by edge ID:
-  // edgeKey = (axis << 24) | (z * strideZ + y * strideY + x) -> safe up to ~16M cells
-  const edgeVertexMap = new Map<number, number>();
   const positions: number[] = [];
   const normals: number[] = [];
   const uvs: number[] = [];
@@ -1055,130 +1233,238 @@ export function polygonizeSdfToGeometry(
 
   const gradEps = Math.max(0.004, cellSize * 0.45);
   const tmpColor = new THREE.Color();
-
-  const getOrCreateEdgeVertex = (
-    axis: 0 | 1 | 2,
-    ix: number,
-    iy: number,
-    iz: number,
-    d0: number,
-    d1: number
-  ): number => {
-    const baseIdx = iz * strideZ + iy * strideY + ix;
-    const key = axis * 16_777_216 + baseIdx;
-    const existing = edgeVertexMap.get(key);
-    if (existing !== undefined) return existing;
-
-    const denom = d1 - d0;
-    const mu = Math.abs(denom) > 1e-7 ? THREE.MathUtils.clamp(-d0 / denom, 0, 1) : 0.5;
-
-    const px = originX + (ix + (axis === 0 ? mu : 0)) * cellSize;
-    const py = originY + (iy + (axis === 1 ? mu : 0)) * cellSize;
-    const pz = originZ + (iz + (axis === 2 ? mu : 0)) * cellSize;
-
-    const [nxv, nyv, nzv] = evaluator.evaluateNormal(px, py, pz, gradEps);
-    const {
-      color,
-      skinIndices: si,
-      skinWeights: sw,
-      seamZone,
-      seamGap,
-    } = evaluator.evaluateColorAndWeights(px, py, pz, boneCount, scratchPartW, 0);
-
-    const vIdx = positions.length / 3;
-    positions.push(px, py, pz);
-    normals.push(nxv, nyv, nzv);
-
-    // Seamless symmetric UV projection (no back seam jump; smooth pole blend on crowns/shoulders)
-    const radialXZ = Math.hypot(px, pz);
-    const uAz = Math.abs(Math.atan2(px, pz)) / Math.PI;
-    const uPlanar = 0.5 + THREE.MathUtils.clamp(px * 1.8, -0.5, 0.5);
-    const poleBlend = THREE.MathUtils.smoothstep(radialXZ, 0.015, 0.08);
-    const u = THREE.MathUtils.lerp(uPlanar, uAz, poleBlend);
-    const v = (py - bounds.min.y) * 1.35 + (1 - poleBlend) * Math.abs(pz) * 0.6;
-    uvs.push(u, v);
-
-    // Store linear RGB for MeshStandardMaterial vertexColors
-    tmpColor.setRGB(color[0], color[1], color[2], THREE.SRGBColorSpace);
-    colors.push(tmpColor.r, tmpColor.g, tmpColor.b);
-
-    skinIndices.push(si[0], si[1], si[2], si[3]);
-    skinWeights.push(sw[0], sw[1], sw[2], sw[3]);
-
-    if (partWeightsList && scratchPartW && seamZonesList && seamGapsList) {
-      for (let k = 0; k < scratchPartW.length; k++) {
-        partWeightsList.push(scratchPartW[k]);
-      }
-      seamZonesList.push(seamZone);
-      seamGapsList.push(seamGap);
-    }
-
-    edgeVertexMap.set(key, vIdx);
-    return vIdx;
-  };
-
   const cellVerts = new Int32Array(12);
 
-  for (let z = 0; z < nz - 1; z++) {
-    const zOff = z * strideZ;
-    for (let y = 0; y < ny - 1; y++) {
-      const yOff = zOff + y * strideY;
-      for (let x = 0; x < nx - 1; x++) {
-        const q = yOff + x;
-        const q1 = q + 1;
-        const qy = q + strideY;
-        const q1y = q1 + strideY;
-        const qz = q + strideZ;
-        const q1z = q1 + strideZ;
-        const qyz = qy + strideZ;
-        const q1yz = q1y + strideZ;
+  /**
+   * Runs Marching Cubes over a single voxel box for either the whole field (groupId = -1)
+   * or an isolated anatomical SDF island (groupId >= 0) so close limbs never bridge topologically.
+   */
+  const runMarchingCubesPass = (
+    originX: number,
+    originY: number,
+    originZ: number,
+    nx: number,
+    ny: number,
+    nz: number,
+    groupId: number
+  ) => {
+    const strideY = nx;
+    const strideZ = nx * ny;
+    const totalVoxels = nx * ny * nz;
+    const field = new Float32Array(totalVoxels);
 
-        const f0 = field[q];
-        const f1 = field[q1];
-        const f2 = field[qy];
-        const f3 = field[q1y];
-        const f4 = field[qz];
-        const f5 = field[q1z];
-        const f6 = field[qyz];
-        const f7 = field[q1yz];
+    for (let z = 0; z < nz; z++) {
+      const wz = originZ + z * cellSize;
+      const zOff = z * strideZ;
+      for (let y = 0; y < ny; y++) {
+        const wy = originY + y * cellSize;
+        const yOff = zOff + y * strideY;
+        for (let x = 0; x < nx; x++) {
+          const wx = originX + x * cellSize;
+          field[yOff + x] =
+            groupId >= 0
+              ? evaluator.evaluateGroup(wx, wy, wz, groupId)
+              : evaluator.evaluate(wx, wy, wz);
+        }
+      }
+    }
 
-        let cubeindex = 0;
-        if (f0 > 0) cubeindex |= 1;
-        if (f1 > 0) cubeindex |= 2;
-        if (f3 > 0) cubeindex |= 4;
-        if (f2 > 0) cubeindex |= 8;
-        if (f4 > 0) cubeindex |= 16;
-        if (f5 > 0) cubeindex |= 32;
-        if (f7 > 0) cubeindex |= 64;
-        if (f6 > 0) cubeindex |= 128;
+    // Fresh per-pass edge deduplication map ensures distinct islands never share vertices
+    const edgeVertexMap = new Map<number, number>();
+    const getOrCreateEdgeVertex = (
+      axis: 0 | 1 | 2,
+      ix: number,
+      iy: number,
+      iz: number,
+      d0: number,
+      d1: number
+    ): number => {
+      const baseIdx = iz * strideZ + iy * strideY + ix;
+      const key = axis * 16_777_216 + baseIdx;
+      const existing = edgeVertexMap.get(key);
+      if (existing !== undefined) return existing;
 
-        const bits = edgeTable[cubeindex];
-        if (bits === 0) continue;
+      const denom = d1 - d0;
+      const mu = Math.abs(denom) > 1e-7 ? THREE.MathUtils.clamp(-d0 / denom, 0, 1) : 0.5;
 
-        if (bits & 1) cellVerts[0] = getOrCreateEdgeVertex(0, x, y, z, f0, f1);
-        if (bits & 2) cellVerts[1] = getOrCreateEdgeVertex(1, x + 1, y, z, f1, f3);
-        if (bits & 4) cellVerts[2] = getOrCreateEdgeVertex(0, x, y + 1, z, f2, f3);
-        if (bits & 8) cellVerts[3] = getOrCreateEdgeVertex(1, x, y, z, f0, f2);
+      const px = originX + (ix + (axis === 0 ? mu : 0)) * cellSize;
+      const py = originY + (iy + (axis === 1 ? mu : 0)) * cellSize;
+      const pz = originZ + (iz + (axis === 2 ? mu : 0)) * cellSize;
 
-        if (bits & 16) cellVerts[4] = getOrCreateEdgeVertex(0, x, y, z + 1, f4, f5);
-        if (bits & 32) cellVerts[5] = getOrCreateEdgeVertex(1, x + 1, y, z + 1, f5, f7);
-        if (bits & 64) cellVerts[6] = getOrCreateEdgeVertex(0, x, y + 1, z + 1, f6, f7);
-        if (bits & 128) cellVerts[7] = getOrCreateEdgeVertex(1, x, y, z + 1, f4, f6);
+      const [nxv, nyv, nzv] =
+        groupId >= 0
+          ? evaluator.evaluateGroupNormal(px, py, pz, gradEps, groupId)
+          : evaluator.evaluateNormal(px, py, pz, gradEps);
+      const {
+        color,
+        skinIndices: si,
+        skinWeights: sw,
+        seamZone,
+        seamGap,
+      } = evaluator.evaluateColorAndWeights(
+        px,
+        py,
+        pz,
+        boneCount,
+        scratchPartW,
+        0,
+        groupId
+      );
 
-        if (bits & 256) cellVerts[8] = getOrCreateEdgeVertex(2, x, y, z, f0, f4);
-        if (bits & 512) cellVerts[9] = getOrCreateEdgeVertex(2, x + 1, y, z, f1, f5);
-        if (bits & 1024) cellVerts[10] = getOrCreateEdgeVertex(2, x + 1, y + 1, z, f3, f7);
-        if (bits & 2048) cellVerts[11] = getOrCreateEdgeVertex(2, x, y + 1, z, f2, f6);
+      const vIdx = positions.length / 3;
+      positions.push(px, py, pz);
+      normals.push(nxv, nyv, nzv);
 
-        const row = cubeindex << 4;
-        for (let i = 0; triTable[row + i] !== -1; i += 3) {
-          const i0 = cellVerts[triTable[row + i]];
-          const i1 = cellVerts[triTable[row + i + 1]];
-          const i2 = cellVerts[triTable[row + i + 2]];
-          if (i0 !== i1 && i1 !== i2 && i0 !== i2) {
-            indices.push(i0, i1, i2);
+      // Seamless symmetric UV projection (no back seam jump; smooth pole blend on crowns/shoulders)
+      const radialXZ = Math.hypot(px, pz);
+      const uAz = Math.abs(Math.atan2(px, pz)) / Math.PI;
+      const uPlanar = 0.5 + THREE.MathUtils.clamp(px * 1.8, -0.5, 0.5);
+      const poleBlend = THREE.MathUtils.smoothstep(radialXZ, 0.015, 0.08);
+      const u = THREE.MathUtils.lerp(uPlanar, uAz, poleBlend);
+      const v = (py - bounds.min.y) * 1.35 + (1 - poleBlend) * Math.abs(pz) * 0.6;
+      uvs.push(u, v);
+
+      // Store linear RGB for MeshStandardMaterial vertexColors
+      tmpColor.setRGB(color[0], color[1], color[2], THREE.SRGBColorSpace);
+      colors.push(tmpColor.r, tmpColor.g, tmpColor.b);
+
+      skinIndices.push(si[0], si[1], si[2], si[3]);
+      skinWeights.push(sw[0], sw[1], sw[2], sw[3]);
+
+      if (partWeightsList && scratchPartW && seamZonesList && seamGapsList) {
+        for (let k = 0; k < scratchPartW.length; k++) {
+          partWeightsList.push(scratchPartW[k]);
+        }
+        seamZonesList.push(seamZone);
+        seamGapsList.push(seamGap);
+      }
+
+      edgeVertexMap.set(key, vIdx);
+      return vIdx;
+    };
+
+    for (let z = 0; z < nz - 1; z++) {
+      const zOff = z * strideZ;
+      for (let y = 0; y < ny - 1; y++) {
+        const yOff = zOff + y * strideY;
+        for (let x = 0; x < nx - 1; x++) {
+          const q = yOff + x;
+          const q1 = q + 1;
+          const qy = q + strideY;
+          const q1y = q1 + strideY;
+          const qz = q + strideZ;
+          const q1z = q1 + strideZ;
+          const qyz = qy + strideZ;
+          const q1yz = q1y + strideZ;
+
+          const f0 = field[q];
+          const f1 = field[q1];
+          const f2 = field[qy];
+          const f3 = field[q1y];
+          const f4 = field[qz];
+          const f5 = field[q1z];
+          const f6 = field[qyz];
+          const f7 = field[q1yz];
+
+          let cubeindex = 0;
+          if (f0 > 0) cubeindex |= 1;
+          if (f1 > 0) cubeindex |= 2;
+          if (f3 > 0) cubeindex |= 4;
+          if (f2 > 0) cubeindex |= 8;
+          if (f4 > 0) cubeindex |= 16;
+          if (f5 > 0) cubeindex |= 32;
+          if (f7 > 0) cubeindex |= 64;
+          if (f6 > 0) cubeindex |= 128;
+
+          const bits = edgeTable[cubeindex];
+          if (bits === 0) continue;
+
+          if (bits & 1) cellVerts[0] = getOrCreateEdgeVertex(0, x, y, z, f0, f1);
+          if (bits & 2) cellVerts[1] = getOrCreateEdgeVertex(1, x + 1, y, z, f1, f3);
+          if (bits & 4) cellVerts[2] = getOrCreateEdgeVertex(0, x, y + 1, z, f2, f3);
+          if (bits & 8) cellVerts[3] = getOrCreateEdgeVertex(1, x, y, z, f0, f2);
+
+          if (bits & 16) cellVerts[4] = getOrCreateEdgeVertex(0, x, y, z + 1, f4, f5);
+          if (bits & 32) cellVerts[5] = getOrCreateEdgeVertex(1, x + 1, y, z + 1, f5, f7);
+          if (bits & 64) cellVerts[6] = getOrCreateEdgeVertex(0, x, y + 1, z + 1, f6, f7);
+          if (bits & 128) cellVerts[7] = getOrCreateEdgeVertex(1, x, y, z + 1, f4, f6);
+
+          if (bits & 256) cellVerts[8] = getOrCreateEdgeVertex(2, x, y, z, f0, f4);
+          if (bits & 512) cellVerts[9] = getOrCreateEdgeVertex(2, x + 1, y, z, f1, f5);
+          if (bits & 1024) cellVerts[10] = getOrCreateEdgeVertex(2, x + 1, y + 1, z, f3, f7);
+          if (bits & 2048) cellVerts[11] = getOrCreateEdgeVertex(2, x, y + 1, z, f2, f6);
+
+          const row = cubeindex << 4;
+          for (let i = 0; triTable[row + i] !== -1; i += 3) {
+            const i0 = cellVerts[triTable[row + i]];
+            const i1 = cellVerts[triTable[row + i + 1]];
+            const i2 = cellVerts[triTable[row + i + 2]];
+            if (i0 !== i1 && i1 !== i2 && i0 !== i2) {
+              indices.push(i0, i1, i2);
+            }
           }
         }
+      }
+    }
+  };
+
+  if (!evaluator.hasSdfGroups) {
+    let nx = Math.max(9, Math.ceil(size.x / cellSize) + 2);
+    if (nx % 2 === 0) nx += 1;
+    const ny = Math.max(8, Math.ceil(size.y / cellSize) + 2);
+    const nz = Math.max(8, Math.ceil(size.z / cellSize) + 2);
+    const originX = -((nx - 1) * 0.5) * cellSize;
+    const originY = bounds.min.y - cellSize * 0.5;
+    const originZ = bounds.min.z - cellSize * 0.5;
+    runMarchingCubesPass(originX, originY, originZ, nx, ny, nz, -1);
+  } else {
+    // Polygonize each articulated anatomical island (core body, left/right arms, left/right legs)
+    // on its own tight lattice-aligned box so close limbs NEVER form webbing blobs across gaps.
+    const limbPad = cellSize * 2.2 + 0.035;
+    for (let g = 0; g <= evaluator.maxSdfGroup; g++) {
+      if (!evaluator.hasGroupPrimitives(g)) continue;
+      const gb = evaluator.groupBounds[g];
+      if (!gb || gb.isEmpty()) continue;
+
+      if (g === 0) {
+        const gMaxX = Math.max(Math.abs(gb.min.x), Math.abs(gb.max.x), 0.15) + limbPad;
+        let nx = Math.max(9, Math.ceil((gMaxX * 2) / cellSize) + 2);
+        if (nx % 2 === 0) nx += 1;
+        const iyMin = Math.floor((gb.min.y - limbPad) / cellSize);
+        const iyMax = Math.ceil((gb.max.y + limbPad) / cellSize);
+        const izMin = Math.floor((gb.min.z - limbPad) / cellSize);
+        const izMax = Math.ceil((gb.max.z + limbPad) / cellSize);
+        const ny = Math.max(6, iyMax - iyMin + 1);
+        const nz = Math.max(6, izMax - izMin + 1);
+        runMarchingCubesPass(
+          -((nx - 1) * 0.5) * cellSize,
+          iyMin * cellSize,
+          izMin * cellSize,
+          nx,
+          ny,
+          nz,
+          0
+        );
+      } else {
+        // Snap limb bounds to global 0-centered lattice so left/right limb pairs stay 100% mirror-symmetric
+        const ixMin = Math.floor((gb.min.x - limbPad) / cellSize);
+        const ixMax = Math.ceil((gb.max.x + limbPad) / cellSize);
+        const iyMin = Math.floor((gb.min.y - limbPad) / cellSize);
+        const iyMax = Math.ceil((gb.max.y + limbPad) / cellSize);
+        const izMin = Math.floor((gb.min.z - limbPad) / cellSize);
+        const izMax = Math.ceil((gb.max.z + limbPad) / cellSize);
+        const nx = Math.max(5, ixMax - ixMin + 1);
+        const ny = Math.max(5, iyMax - iyMin + 1);
+        const nz = Math.max(5, izMax - izMin + 1);
+        runMarchingCubesPass(
+          ixMin * cellSize,
+          iyMin * cellSize,
+          izMin * cellSize,
+          nx,
+          ny,
+          nz,
+          g
+        );
       }
     }
   }

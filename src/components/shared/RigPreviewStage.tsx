@@ -319,7 +319,11 @@ export interface RigPreviewStageProps {
   onGizmoRotateBone: (boneName: string, angles: BonePoseAngles) => void;
   onPlayheadTick: (timeNorm: number) => void;
   captureLivePoseRef: React.MutableRefObject<
-    ((slot: CustomClipSlot) => { bones: Record<string, BonePoseAngles>; hipsOffsetY: number } | null) | null
+    ((
+      slot: CustomClipSlot,
+      canonicalArmRestDeg?: number,
+      isMixamoSource?: boolean
+    ) => { bones: Record<string, BonePoseAngles>; hipsOffsetY: number } | null) | null
   >;
   capturePoseThumbnailRef?: React.MutableRefObject<(() => string | null) | null>;
   measureChainSeamRef?: React.MutableRefObject<
@@ -456,17 +460,25 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
     onTestStatusChange,
   };
 
-  // Expose live pose capture function so "Grab Live Pose" can snapshot Idle/Walk/Run/Attack/Wave
+  // Expose live pose capture function so "Grab Live Pose" & "Snap 0% to Idle" capture crisp canonical poses
   useEffect(() => {
-    captureLivePoseRef.current = (slot: CustomClipSlot) => {
+    captureLivePoseRef.current = (
+      slot: CustomClipSlot,
+      canonicalArmRestDeg?: number,
+      isMixamoSource = false
+    ) => {
       const inst = stageRef.current?.instance;
       if (!inst?.proceduralRig) return null;
       const prevOverride = stateRef.current.testOverride;
       const prevSlot = inst.currentSlot;
       inst.setTestOverride(null);
+      inst.proceduralRig.clearPoseSmoothing();
       inst.setAction(slot, 0);
       inst.update(0.05, 1);
-      const snapshot = inst.proceduralRig.captureCurrentCharSpacePose();
+      const snapshot = inst.proceduralRig.captureCurrentCharSpacePose(
+        canonicalArmRestDeg,
+        isMixamoSource
+      );
       inst.setAction(prevSlot, 0);
       inst.setTestOverride(prevOverride);
       inst.update(0, 1);
@@ -951,7 +963,14 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
             cur.actorArchetype ?? 'humanoid',
             inst.rigSettings.armRelaxAngle ?? 0
           );
-      inst.proceduralRig.applyCharSpaceBoneAngles(cur.highlightBoneName, nextAngles);
+      const poseSnap =
+        cur.testOverride?.kind === 'poseSnapshot' ? cur.testOverride : null;
+      inst.proceduralRig.applyCharSpaceBoneAngles(
+        cur.highlightBoneName,
+        nextAngles,
+        poseSnap?.canonicalArmRestDeg,
+        poseSnap?.isMixamoSource ?? false
+      );
       if (!isUnlocked) {
         inst.proceduralRig.getBoneGizmoWorldTransform(
           cur.highlightBoneName,
@@ -1843,10 +1862,14 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
         }
       }
       if (cur.ghostStartPose && inst.proceduralRig) {
+        const poseSnap =
+          cur.testOverride?.kind === 'poseSnapshot' ? cur.testOverride : null;
         const { linePositions, jointPositions } =
           inst.proceduralRig.computePoseSkeletonSegments(
             cur.ghostStartPose.bones,
-            cur.ghostStartPose.hipsOffsetY
+            cur.ghostStartPose.hipsOffsetY,
+            poseSnap?.canonicalArmRestDeg,
+            poseSnap?.isMixamoSource ?? false
           );
         refs.ghostLines.geometry.setAttribute(
           'position',
@@ -2209,10 +2232,14 @@ export const RigPreviewStage: React.FC<RigPreviewStageProps> = ({
       refs.ghostPoints.visible = false;
       return;
     }
+    const poseSnap =
+      testOverride?.kind === 'poseSnapshot' ? testOverride : null;
     const { linePositions, jointPositions } =
       refs.instance.proceduralRig.computePoseSkeletonSegments(
         ghostStartPose.bones,
-        ghostStartPose.hipsOffsetY
+        ghostStartPose.hipsOffsetY,
+        poseSnap?.canonicalArmRestDeg,
+        poseSnap?.isMixamoSource ?? false
       );
     refs.ghostLines.geometry.setAttribute(
       'position',

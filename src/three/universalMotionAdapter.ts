@@ -8,6 +8,11 @@ import {
   type HeroRig,
 } from './proceduralModels';
 import {
+  buildCharacterRigAndMesh,
+  computeCharacterMakerRigSettings,
+  createCharacterPresetDoc,
+} from './characterMakerBuilder';
+import {
   buildQuadrupedMonsterMesh,
   createDefaultMonsterBlueprint,
   MONSTER_PRESETS,
@@ -117,6 +122,8 @@ const BUDDY_CREATURE_SPECIES: CreatureBodyId[] = [
 
 export function describeTargetKey(t: MotionActorTarget): string {
   switch (t.kind) {
+    case 'standardHumanoid':
+      return 'standardHumanoid';
     case 'builtInHero':
       return 'builtInHero';
     case 'proceduralNpc':
@@ -139,7 +146,16 @@ export function listStudioActors(
 ): StudioActorDescriptor[] {
   const list: StudioActorDescriptor[] = [];
 
-  // 1. HERO
+  // 1. HERO (Standard Humanoid first as the clean default studio mannequin)
+  list.push({
+    id: 'standardHumanoid',
+    label: 'Standard Humanoid',
+    subtitle: 'Articulated humanoid rig · Full skeleton (Default)',
+    category: 'hero',
+    archetype: 'humanoid',
+    target: { kind: 'standardHumanoid', category: 'hero', label: 'Standard Humanoid' },
+  });
+
   list.push({
     id: 'builtInHero',
     label: 'Built-In Hero',
@@ -451,12 +467,15 @@ function createVirtualInstanceWrapper(opts: {
   modelNode: THREE.Group;
   customAnimations: CustomMotionPreset[];
   defaultSlotPresets: Partial<Record<CustomClipSlot, string>>;
+  rigSettingsOverride?: CustomRigSettings;
 }): CustomModelInstance {
-  const { rootObject, modelNode, customAnimations, defaultSlotPresets } = opts;
+  const { rootObject, modelNode, customAnimations, defaultSlotPresets, rigSettingsOverride } = opts;
   const inspection = inspectModelSkeleton(modelNode);
-  const rigSettings = createDefaultRigSettings(inspection, false);
-  // Zero arm relax on procedural rigs whose bind pose already rests naturally at sides
-  rigSettings.armRelaxAngle = 0;
+  const rigSettings = rigSettingsOverride ?? createDefaultRigSettings(inspection, false);
+  if (!rigSettingsOverride) {
+    // Zero arm relax on procedural rigs whose bind pose already rests naturally at sides
+    rigSettings.armRelaxAngle = 0;
+  }
 
   const controller = new ProceduralRigController(
     rootObject,
@@ -559,11 +578,13 @@ export function resolveStudioCustomAnimationsAndDefaults(
 
   if (target.kind === 'customAsset') {
     const meta = customAssets.find((a) => a.id === target.assetId);
+    const heroOverlay =
+      project?.heroCustomAssetId === target.assetId ? project.heroMotionSlots ?? {} : {};
     if (meta && isStorybookAnimalMeta(meta)) {
       const fullLib = buildStorybookFullMotionLibrary(
         meta.rigSettings?.boneMap ?? {},
         meta.customAnimations,
-        meta.defaultSlotPresets
+        { ...(meta.defaultSlotPresets ?? {}), ...heroOverlay }
       );
       const mergedPresets = mergePresetsById(fullLib.customAnimations, projectLib);
       return {
@@ -575,12 +596,12 @@ export function resolveStudioCustomAnimationsAndDefaults(
     const mergedPresets = mergePresetsById(meta?.customAnimations ?? [], projectLib);
     return {
       customAnimations: mergedPresets,
-      defaultSlotPresets: { ...(meta?.defaultSlotPresets ?? {}) },
+      defaultSlotPresets: { ...(meta?.defaultSlotPresets ?? {}), ...heroOverlay },
       assetMeta: meta,
     };
   }
 
-  if (target.kind === 'builtInHero') {
+  if (target.kind === 'builtInHero' || target.kind === 'standardHumanoid') {
     const entityPresets = mergePresetsById(projectLib, []);
     return {
       customAnimations: entityPresets,
@@ -763,8 +784,20 @@ export function instantiateStudioActor(
   let baddieRig: BaddieRig | undefined;
   let quadrupedRig: QuadrupedMonsterRig | undefined;
   let telegraphGroup: THREE.Group | undefined;
+  let rigSettingsOverride: CustomRigSettings | undefined;
 
-  if (target.kind === 'builtInHero') {
+  if (target.kind === 'standardHumanoid') {
+    const humanoidDoc = createCharacterPresetDoc('standardHumanoid');
+    const builtHumanoid = buildCharacterRigAndMesh(humanoidDoc, 48, false);
+    rootGroup = new THREE.Group();
+    rootGroup.name = 'StudioStandardHumanoidRoot';
+    rootGroup.add(builtHumanoid.root);
+    modelNode = builtHumanoid.root;
+    rootGroup.updateMatrixWorld(true);
+    const skelInfo = inspectModelSkeleton(modelNode);
+    const baseDefaults = createDefaultRigSettings(skelInfo, false);
+    rigSettingsOverride = computeCharacterMakerRigSettings(humanoidDoc, baseDefaults, undefined, true);
+  } else if (target.kind === 'builtInHero') {
     const style = project?.heroColors ?? {
       tunic: '#2D9CDB',
       cloak: '#27AE60',
@@ -772,7 +805,7 @@ export function instantiateStudioActor(
       skin: '#F3C7A4',
     };
     heroRig = buildHeroModel(project?.heroBody || 'Adventurer', style);
-    applyContextPropsToHeroRig(heroRig, contextProps ?? { weapon: 'sword', shield: true, showTelegraph: false });
+    applyContextPropsToHeroRig(heroRig, contextProps ?? { weapon: 'none', shield: false, showTelegraph: false });
     rootGroup = heroRig.group;
     modelNode = heroRig.group;
     shadowDisc = heroRig.shadowDisc;
@@ -817,6 +850,7 @@ export function instantiateStudioActor(
     modelNode,
     customAnimations: resolved.customAnimations,
     defaultSlotPresets: resolved.defaultSlotPresets,
+    rigSettingsOverride,
   });
 
   rootGroup.updateMatrixWorld(true);

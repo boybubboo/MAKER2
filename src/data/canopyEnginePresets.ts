@@ -357,7 +357,7 @@ export function createDefaultSpeciesConfig(
     // Fruit defaults
     fruitEnabled: false,
     fruitCount: 10,
-    fruitSize: 0.17,
+    fruitSize: 0.132,
     fruitColor: '#D93B3B',
     fruitDistribution: 'outerCrown',
     fruitGlow: 0,

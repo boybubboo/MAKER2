@@ -88,8 +88,9 @@ export const MixamoImportModal: React.FC<MixamoImportModalProps> = ({
   const [source, setSource] = useState<ParsedMotionSource | null>(null);
   const [selectedClipIdx, setSelectedClipIdx] = useState<number>(0);
   const [moveName, setMoveName] = useState<string>('');
-  const [slot, setSlot] = useState<CustomClipSlot>('walk');
-  const [category, setCategory] = useState<MotionLibraryCategory>('travel');
+  const [slot, setSlot] = useState<CustomClipSlot>('interact');
+  const [category, setCategory] = useState<MotionLibraryCategory>('custom');
+  const [autoCategorize, setAutoCategorize] = useState<boolean>(false);
   const [targetKeyframes, setTargetKeyframes] = useState<number>(16);
   const [loop, setLoop] = useState<boolean>(true);
   const [upperBodyFriendly, setUpperBodyFriendly] = useState<boolean>(false);
@@ -119,12 +120,16 @@ export const MixamoImportModal: React.FC<MixamoImportModalProps> = ({
     [targetCategory, targetArchetype]
   );
 
-  const applyClipSelection = (src: ParsedMotionSource, idx: number) => {
+  const applyClipSelection = (src: ParsedMotionSource, idx: number, useAutoGuess = autoCategorize) => {
     const diag = src.diagnostics[idx];
     const clipTitle = diag?.name || src.clips[idx]?.name || 'Mixamo Motion';
     const cleanTitle = clipTitle.replace(/^mixamo\.com$/i, src.fileName.replace(/\.(fbx|glb|gltf)$/i, '') || 'Mixamo Motion');
-    const guessedSlot = suggestSlotForMotionClip(`${src.fileName} ${cleanTitle}`);
-    const guessedCat = guessMotionCategory(`${src.fileName} ${cleanTitle}`, guessedSlot);
+    const guessedSlot: CustomClipSlot = useAutoGuess
+      ? suggestSlotForMotionClip(`${src.fileName} ${cleanTitle}`)
+      : 'interact';
+    const guessedCat: MotionLibraryCategory = useAutoGuess
+      ? guessMotionCategory(`${src.fileName} ${cleanTitle}`, guessedSlot)
+      : 'custom';
     setSelectedClipIdx(idx);
     setMoveName(cleanTitle);
     setSlot(guessedSlot);
@@ -189,7 +194,8 @@ export const MixamoImportModal: React.FC<MixamoImportModalProps> = ({
       try {
         const parsedBatch = await parseAndInspectBulkMotionFiles(
           animFiles,
-          (done, total, file) => setBulkProgress({ done, total, file })
+          (done, total, file) => setBulkProgress({ done, total, file }),
+          { autoCategorize }
         );
         setBulkItems((prev) => [...prev, ...parsedBatch]);
       } catch (err) {
@@ -565,6 +571,18 @@ export const MixamoImportModal: React.FC<MixamoImportModalProps> = ({
                       className="accent-[#7C5CFF]"
                     />
                     <span>Lock Forward Facing</span>
+                  </label>
+                  <label
+                    className="inline-flex items-center gap-1.5 cursor-pointer font-semibold"
+                    title="When off, imported Mixamo clips start in Uncategorized with no auto-assigned weapon/prop"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={autoCategorize}
+                      onChange={(e) => setAutoCategorize(e.target.checked)}
+                      className="accent-[#7C5CFF]"
+                    />
+                    <span>Auto-Guess Category</span>
                   </label>
                 </div>
 

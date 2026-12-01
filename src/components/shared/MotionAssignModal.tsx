@@ -26,6 +26,7 @@ import type {
 
 export interface MotionAssignModalProps {
   preset: CustomMotionPreset;
+  initialSlot?: CustomClipSlot;
   target: MotionActorTarget;
   category: MotionActorCategory;
   archetype: MotionRigArchetype;
@@ -51,6 +52,7 @@ export interface MotionAssignModalProps {
 
 function getDefaultScopeForTarget(target: MotionActorTarget): MotionAssignmentScope {
   switch (target.kind) {
+    case 'standardHumanoid':
     case 'builtInHero':
       return 'heroDefault';
     case 'proceduralNpc':
@@ -68,6 +70,7 @@ function getDefaultScopeForTarget(target: MotionActorTarget): MotionAssignmentSc
 
 export const MotionAssignModal: React.FC<MotionAssignModalProps> = ({
   preset,
+  initialSlot,
   target,
   category,
   archetype,
@@ -80,7 +83,7 @@ export const MotionAssignModal: React.FC<MotionAssignModalProps> = ({
   onRestoreDefault,
   onClose,
 }) => {
-  const [slot, setSlot] = useState<CustomClipSlot>(preset.slot);
+  const [slot, setSlot] = useState<CustomClipSlot>(initialSlot ?? preset.slot);
   const [scope, setScope] = useState<MotionAssignmentScope>(() => getDefaultScopeForTarget(target));
   const [selectedEntityId, setSelectedEntityId] = useState<string>(() => {
     if ('entityId' in target && target.entityId) return target.entityId;
@@ -125,7 +128,11 @@ export const MotionAssignModal: React.FC<MotionAssignModalProps> = ({
 
   const scopeChoices = useMemo(() => {
     const items: { scope: MotionAssignmentScope; label: string; hint: string }[] = [];
-    if (category === 'hero' || target.kind === 'builtInHero') {
+    if (
+      category === 'hero' ||
+      target.kind === 'builtInHero' ||
+      target.kind === 'standardHumanoid'
+    ) {
       items.push({
         scope: 'heroDefault',
         label: 'Hero Action Slot Default',
@@ -179,8 +186,8 @@ export const MotionAssignModal: React.FC<MotionAssignModalProps> = ({
     }
     items.push({
       scope: 'allCharacters',
-      label: 'Everyone (Hero, NPCs, Buddies & Cast)',
-      hint: 'Assigns this motion across the Hero, all NPCs, Buddies, Monsters, and placed level characters.',
+      label: 'Everyone (New Default for Hero, NPCs, Buddies & Cast)',
+      hint: 'Replaces the built-in procedural default for this move across Hero, NPCs, Buddies, Custom Characters, Monsters, and placed cast.',
     });
     return items;
   }, [category, target, monsterBp, levelCharacters.length, customAsset]);

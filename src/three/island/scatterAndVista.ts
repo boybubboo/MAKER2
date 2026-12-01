@@ -367,6 +367,13 @@ export function createScatterBuildPlan(
     (level.gameplayMode === 'rpg' && level.biome === 'swamp');
   const isRpgInterior = Boolean(level.rpgConfig?.isInterior);
 
+  // Deterministically pick ~30% of oak trees evenly across the island (3 out of every 10 oaks)
+  const isOrchardOakIndex = (oakOrdinal: number): boolean => {
+    const m = ((oakOrdinal % 10) + 10) % 10;
+    return m === 0 || m === 3 || m === 7;
+  };
+  let stylizedOakCount = 0;
+
   for (const item of scatter) {
     if (isRpgInterior && Math.hypot(item.x, item.z) < 34) {
       continue;
@@ -402,10 +409,12 @@ export function createScatterBuildPlan(
     if (item.kind === 'pine' || item.kind === 'tree') {
       if (canopyActive && canopyCfg && (canopyCfg.targetTrees === 'all' || canopyCfg.targetTrees === 'matching')) {
         const { y: groundY } = groundAt(item.x, item.z, 0.25);
+        const rawPineCfg =
+          canopyCfg.targetTrees === 'matching' && coniferProfile ? coniferProfile : canopyCfg;
         stylizedCanopyTrees.push({
           item,
           y: groundY,
-          config: canopyCfg.targetTrees === 'matching' && coniferProfile ? coniferProfile : canopyCfg,
+          config: rawPineCfg.fruitEnabled ? { ...rawPineCfg, fruitEnabled: false } : rawPineCfg,
         });
       } else {
         pines.push(item);
@@ -420,10 +429,23 @@ export function createScatterBuildPlan(
           canopyCfg.targetTrees === 'all')
       ) {
         const { y: groundY } = groundAt(item.x, item.z, 0.25);
+        const rawOakCfg =
+          canopyCfg.targetTrees === 'matching' && oakProfile ? oakProfile : canopyCfg;
+        const oakOrdinal = stylizedOakCount++;
+        const allowOrchardFruit = isOrchardOakIndex(oakOrdinal);
+        const effectiveOakCfg = rawOakCfg.fruitEnabled
+          ? allowOrchardFruit
+            ? {
+                ...rawOakCfg,
+                fruitEnabled: true,
+                fruitSize: Math.min(rawOakCfg.fruitSize ?? 0.132, 0.132),
+              }
+            : { ...rawOakCfg, fruitEnabled: false }
+          : rawOakCfg;
         stylizedCanopyTrees.push({
           item,
           y: groundY,
-          config: canopyCfg.targetTrees === 'matching' && oakProfile ? oakProfile : canopyCfg,
+          config: effectiveOakCfg,
         });
       } else {
         oaks.push(item);
@@ -437,10 +459,12 @@ export function createScatterBuildPlan(
           canopyCfg.targetTrees === 'all')
       ) {
         const { y: groundY } = groundAt(item.x, item.z, 0.22);
+        const rawBirchCfg =
+          canopyCfg.targetTrees === 'matching' && birchProfile ? birchProfile : canopyCfg;
         stylizedCanopyTrees.push({
           item,
           y: groundY,
-          config: canopyCfg.targetTrees === 'matching' && birchProfile ? birchProfile : canopyCfg,
+          config: rawBirchCfg.fruitEnabled ? { ...rawBirchCfg, fruitEnabled: false } : rawBirchCfg,
         });
       } else {
         birches.push(item);
@@ -472,15 +496,55 @@ export function createScatterBuildPlan(
     records: ReturnType<typeof buildProceduralCanopyForest>['records']
   ) => {
     const dummyApple = new THREE.Object3D();
+    // Shared slightly smaller orchard apple geometry & materials for oak canopy fruit
+    let sharedAppleGeo: THREE.BufferGeometry | null = null;
+    let sharedAppleMat: THREE.MeshStandardMaterial | null = null;
+    let sharedStemGeo: THREE.BufferGeometry | null = null;
+    let sharedStemMat: THREE.MeshStandardMaterial | null = null;
+    const ensureSharedOrchardAssets = () => {
+      if (!sharedAppleGeo) {
+        sharedAppleGeo = new THREE.SphereGeometry(0.112, 10, 8);
+        sharedAppleGeo.scale(1, 0.92, 1);
+      }
+      if (!sharedAppleMat) {
+        sharedAppleMat = new THREE.MeshStandardMaterial({
+          color: '#DF3A2F',
+          roughness: 0.32,
+          metalness: 0.05,
+        });
+      }
+      if (!sharedStemGeo) {
+        sharedStemGeo = new THREE.CylinderGeometry(0.011, 0.011, 0.11, 5);
+      }
+      if (!sharedStemMat) {
+        sharedStemMat = new THREE.MeshStandardMaterial({
+          color: '#594230',
+          roughness: 0.85,
+        });
+      }
+    };
+
+    const leafBoundsBox = new THREE.Box3();
+    const childBox = new THREE.Box3();
+    let forestOakOrdinal = 0;
+
     for (let rIdx = 0; rIdx < records.length; rIdx++) {
       const rec = records[rIdx];
       const kind = rec.item.kind === 'pine' ? 'pine' : rec.item.kind === 'birch' ? 'birch' : 'oak';
+      const oakOrdinal = kind === 'oak' ? forestOakOrdinal++ : -1;
+      const treeScale = rec.treeGroup.scale.y || 1;
+
       let hasFruit = false;
       let fruitMeshes: THREE.InstancedMesh[] = [];
       let fruitStemMesh: THREE.InstancedMesh | null = null;
       let fruitInstanceCount = 0;
       rec.treeGroup.traverse((ch) => {
         if (ch.name === 'canopy-fruit-group') {
+          if (kind !== 'oak') {
+            // Restrict orchard fruit strictly to default oak trees
+            ch.visible = false;
+            return;
+          }
           hasFruit = true;
           const ims = ch.userData.fruitInstMeshes as THREE.InstancedMesh[] | undefined;
           if (ims && ims.length > 0) {
@@ -491,50 +555,139 @@ export function createScatterBuildPlan(
           if (sm) fruitStemMesh = sm;
         }
       });
-      // Give natural woodland oaks/birches occasional wild orchard fruit so climbing trees is rewarding!
-      const naturalOrchard = !hasFruit && kind !== 'pine' && rIdx % 3 === 0;
+
+      // Compute raised canopy local vertical bounds for accurate fruit placement & Play Mode climbing
+      const storedBounds = rec.treeGroup.userData.canopyBounds as
+        | { minY: number; maxY: number }
+        | undefined;
+      const storedPuffs = rec.treeGroup.userData.canopyPuffs as
+        | { x: number; y: number; z: number; scaleX: number; scaleY: number; scaleZ: number }[]
+        | undefined;
+
+      let localCanopyMinY = storedBounds?.minY ?? 4.65;
+      let localCanopyMaxY = storedBounds?.maxY ?? 6.85;
+      let localCanopyCenterX = 0;
+      let localCanopyCenterZ = 0;
+      let localCanopyRadius = 1.45;
+
+      if (!storedBounds || !storedPuffs || storedPuffs.length === 0) {
+        // Measure leaf meshes directly in local tree space (handles EZ-Tree leaf cards & custom GLB oaks)
+        const prevPos = rec.treeGroup.position.clone();
+        const prevRot = rec.treeGroup.rotation.clone();
+        const prevScale = rec.treeGroup.scale.clone();
+        rec.treeGroup.position.set(0, 0, 0);
+        rec.treeGroup.rotation.set(0, 0, 0);
+        rec.treeGroup.scale.set(1, 1, 1);
+        rec.treeGroup.updateMatrixWorld(true);
+        leafBoundsBox.makeEmpty();
+        rec.treeGroup.traverse((ch) => {
+          const m = ch as THREE.Mesh;
+          if (!m.isMesh || !m.geometry) return;
+          if (m.userData.paintPart === 'leaves') {
+            childBox.setFromObject(m);
+            if (!childBox.isEmpty()) leafBoundsBox.union(childBox);
+          }
+        });
+        if (leafBoundsBox.isEmpty()) {
+          childBox.setFromObject(rec.treeGroup);
+          if (!childBox.isEmpty()) {
+            const totalH = childBox.max.y - childBox.min.y;
+            leafBoundsBox.set(
+              new THREE.Vector3(childBox.min.x, childBox.min.y + totalH * 0.56, childBox.min.z),
+              childBox.max.clone()
+            );
+          }
+        }
+        rec.treeGroup.position.copy(prevPos);
+        rec.treeGroup.rotation.copy(prevRot);
+        rec.treeGroup.scale.copy(prevScale);
+        rec.treeGroup.updateMatrixWorld(true);
+
+        if (!leafBoundsBox.isEmpty()) {
+          localCanopyMinY = Math.max(3.6, leafBoundsBox.min.y);
+          localCanopyMaxY = Math.max(localCanopyMinY + 1.2, leafBoundsBox.max.y);
+          localCanopyCenterX = (leafBoundsBox.min.x + leafBoundsBox.max.x) * 0.5;
+          localCanopyCenterZ = (leafBoundsBox.min.z + leafBoundsBox.max.z) * 0.5;
+          localCanopyRadius = Math.max(
+            0.95,
+            Math.max(
+              leafBoundsBox.max.x - leafBoundsBox.min.x,
+              leafBoundsBox.max.z - leafBoundsBox.min.z
+            ) * 0.44
+          );
+        }
+      }
+
+      // Populate ~30% of default oak trees with crisp, slightly smaller apples nestled inside the raised canopy!
+      const naturalOrchard = !hasFruit && kind === 'oak' && isOrchardOakIndex(oakOrdinal);
       if (naturalOrchard) {
+        ensureSharedOrchardAssets();
+        const appleCount = 5;
         const orchardGrp = new THREE.Group();
         orchardGrp.name = 'canopy-fruit-group';
-        const appleGeo = new THREE.SphereGeometry(0.145, 10, 8);
-        appleGeo.scale(1, 0.92, 1);
-        const appleMat = new THREE.MeshStandardMaterial({
-          color: '#E03C31',
-          roughness: 0.34,
-          metalness: 0.05,
-        });
-        const stemGeo = new THREE.CylinderGeometry(0.015, 0.015, 0.16, 5);
-        const stemMat = new THREE.MeshStandardMaterial({ color: '#594230', roughness: 0.85 });
-        const appleIm = new THREE.InstancedMesh(appleGeo, appleMat, 3);
-        const stemIm = new THREE.InstancedMesh(stemGeo, stemMat, 3);
+        const appleIm = new THREE.InstancedMesh(sharedAppleGeo!, sharedAppleMat!, appleCount);
+        const stemIm = new THREE.InstancedMesh(sharedStemGeo!, sharedStemMat!, appleCount);
         appleIm.castShadow = true;
-        const offsets: [number, number, number][] = [
-          [0.72, 2.72, 0.36],
-          [-0.68, 2.86, 0.42],
-          [0.14, 2.64, -0.76],
-        ];
-        for (let ai = 0; ai < 3; ai++) {
-          const [ax, ay, az] = offsets[ai];
+        appleIm.userData.noVertexPaint = true;
+        stemIm.userData.noVertexPaint = true;
+
+        const seedHash =
+          ((oakOrdinal + 1) * 2654435761) ^ Math.round(rec.item.x * 13 + rec.item.z * 29);
+        const pseudo = (n: number) => {
+          const x = Math.sin(seedHash * 0.001 + n * 12.9898) * 43758.5453;
+          return x - Math.floor(x);
+        };
+
+        for (let ai = 0; ai < appleCount; ai++) {
+          let ax = 0;
+          let ay = localCanopyMinY + (localCanopyMaxY - localCanopyMinY) * 0.35;
+          let az = 0;
+
+          if (storedPuffs && storedPuffs.length > 0) {
+            const puff = storedPuffs[(ai * 2 + oakOrdinal) % storedPuffs.length];
+            const theta = (ai / appleCount) * Math.PI * 2 + pseudo(ai + 1) * 0.85;
+            // Lower-outer sunlit rim of the raised canopy puff (clearly visible from below & isometric camera!)
+            const phi = -0.34 + pseudo(ai + 11) * 0.56;
+            const surfR = 0.82 + pseudo(ai + 23) * 0.14;
+            ax = puff.x + Math.cos(theta) * Math.cos(phi) * puff.scaleX * surfR;
+            ay = puff.y + Math.sin(phi) * puff.scaleY * surfR;
+            az = puff.z + Math.sin(theta) * Math.cos(phi) * puff.scaleZ * surfR;
+          } else {
+            const theta = (ai / appleCount) * Math.PI * 2 + pseudo(ai + 3) * 0.7;
+            const r = localCanopyRadius * (0.66 + pseudo(ai + 17) * 0.24);
+            const canopyH = Math.max(1.2, localCanopyMaxY - localCanopyMinY);
+            ax = localCanopyCenterX + Math.cos(theta) * r;
+            ay = localCanopyMinY + canopyH * (0.2 + pseudo(ai + 29) * 0.38);
+            az = localCanopyCenterZ + Math.sin(theta) * r;
+          }
+
+          const appleScale = 0.9 + pseudo(ai + 41) * 0.2;
           dummyApple.position.set(ax, ay, az);
-          dummyApple.rotation.set(0, ai * 1.1, 0);
-          dummyApple.scale.setScalar(1);
+          dummyApple.rotation.set(0, ai * 1.15, 0);
+          dummyApple.scale.setScalar(appleScale);
           dummyApple.updateMatrix();
           appleIm.setMatrixAt(ai, dummyApple.matrix);
-          dummyApple.position.set(ax, ay + 0.14, az);
+
+          dummyApple.position.set(ax, ay + 0.105 * appleScale, az);
+          dummyApple.rotation.set(0, ai * 1.15, 0);
+          dummyApple.scale.setScalar(appleScale);
           dummyApple.updateMatrix();
           stemIm.setMatrixAt(ai, dummyApple.matrix);
         }
         appleIm.instanceMatrix.needsUpdate = true;
         stemIm.instanceMatrix.needsUpdate = true;
+        appleIm.computeBoundingSphere();
+        stemIm.computeBoundingSphere();
         orchardGrp.add(appleIm, stemIm);
         rec.treeGroup.add(orchardGrp);
         fruitMeshes = [appleIm];
         fruitStemMesh = stemIm;
-        fruitInstanceCount = 3;
+        fruitInstanceCount = appleCount;
       }
-      const bearsFruit = hasFruit || naturalOrchard;
+
+      const bearsFruit = kind === 'oak' && (hasFruit || naturalOrchard);
       const visibleFruitCount = bearsFruit
-        ? Math.max(1, Math.min(8, fruitInstanceCount || 3))
+        ? Math.max(1, Math.min(8, fruitInstanceCount || 5))
         : 0;
       choppableTrees.push({
         id: rec.item.id,
@@ -556,11 +709,13 @@ export function createScatterBuildPlan(
         shakeDirZ: 1,
         hasFruit: bearsFruit,
         fruitCount: visibleFruitCount,
-        fruitLabel: hasFruit ? 'Tree Fruit' : 'Wild Orchard Fruit',
-        fruitMeshes: fruitMeshes.length > 0 ? fruitMeshes : undefined,
-        fruitStemMesh,
-        fruitTotalInstances: fruitInstanceCount,
+        fruitLabel: bearsFruit ? 'Oak Apple' : undefined,
+        fruitMeshes: bearsFruit && fruitMeshes.length > 0 ? fruitMeshes : undefined,
+        fruitStemMesh: bearsFruit ? fruitStemMesh : null,
+        fruitTotalInstances: bearsFruit ? fruitInstanceCount : 0,
         fruitPickedCount: 0,
+        canopyBottomOffsetY: localCanopyMinY * treeScale,
+        canopyTopOffsetY: localCanopyMaxY * treeScale,
       });
     }
   };
@@ -842,14 +997,23 @@ export function createScatterBuildPlan(
 
     const trunkEntries: BatchInstanceSpec[] = [];
     const crownEntries: BatchInstanceSpec[] = [];
-    const treeMeta: { x: number; y: number; z: number; item: ScatterItem; colorHex: string }[] = [];
+    const treeMeta: {
+      x: number;
+      y: number;
+      z: number;
+      scale: number;
+      mat4: THREE.Matrix4;
+      item: ScatterItem;
+      colorHex: string;
+    }[] = [];
 
     const baseOak = new THREE.Color(biome.ground).lerp(new THREE.Color('#52A441'), 0.58);
     oaks.forEach((item, i) => {
       const { y } = groundAt(item.x, item.z, 0.25);
+      const oakScale = Math.max(1.02, item.size * 1.16);
       dummy.position.set(item.x, y, item.z);
       dummy.rotation.set(0, item.rotation, 0);
-      dummy.scale.setScalar(Math.max(1.02, item.size * 1.16));
+      dummy.scale.setScalar(oakScale);
       dummy.updateMatrix();
       const mat4 = dummy.matrix.clone();
 
@@ -862,7 +1026,7 @@ export function createScatterBuildPlan(
         { geoIndex: 3, matrix: mat4, color: blendInstColor(col.clone().offsetHSL(0.008, 0, -0.035), oakCanopyTintW) },
         { geoIndex: 4, matrix: mat4, color: blendInstColor(col.clone().offsetHSL(0.02, 0, 0.07), oakCanopyTintW) }
       );
-      treeMeta.push({ x: item.x, y, z: item.z, item, colorHex: `#${col.getHexString()}` });
+      treeMeta.push({ x: item.x, y, z: item.z, scale: oakScale, mat4, item, colorHex: `#${col.getHexString()}` });
     });
 
     const trunkBatch = buildBatchedGeometryInstances({
@@ -881,7 +1045,70 @@ export function createScatterBuildPlan(
     });
     addBatchMeshes(trunkBatch.batchedMesh, crownBatch.batchedMesh);
 
+    // Populate ~30% of built-in default oak trees with slightly smaller apples nestled inside the raised crown lobes!
+    const batchedAppleGeo = new THREE.SphereGeometry(0.112, 10, 8);
+    batchedAppleGeo.scale(1, 0.92, 1);
+    const batchedAppleMat = new THREE.MeshStandardMaterial({
+      color: '#DF3A2F',
+      roughness: 0.32,
+      metalness: 0.05,
+    });
+    const batchedStemGeo = new THREE.CylinderGeometry(0.011, 0.011, 0.11, 5);
+    const batchedStemMat = new THREE.MeshStandardMaterial({
+      color: '#594230',
+      roughness: 0.85,
+    });
+    const batchedCanopyAppleOffsets: [number, number, number][] = [
+      [1.22, 5.56, 0.86],
+      [-1.18, 5.66, -0.68],
+      [-0.46, 5.44, 1.24],
+      [0.82, 6.26, -0.58],
+      [-0.22, 6.08, 0.88],
+    ];
+    const localFruitMat = new THREE.Matrix4();
+    const worldFruitMat = new THREE.Matrix4();
+    const fruitDummy = new THREE.Object3D();
+
     treeMeta.forEach((m, i) => {
+      const bearsFruit = isOrchardOakIndex(i);
+      let fruitMeshes: THREE.InstancedMesh[] | undefined;
+      let fruitStemMesh: THREE.InstancedMesh | null = null;
+      let fruitTotalInstances = 0;
+
+      if (bearsFruit) {
+        const count = batchedCanopyAppleOffsets.length;
+        const appleIm = new THREE.InstancedMesh(batchedAppleGeo, batchedAppleMat, count);
+        const stemIm = new THREE.InstancedMesh(batchedStemGeo, batchedStemMat, count);
+        appleIm.castShadow = true;
+        appleIm.userData.noVertexPaint = true;
+        stemIm.userData.noVertexPaint = true;
+        for (let ai = 0; ai < count; ai++) {
+          const [ax, ay, az] = batchedCanopyAppleOffsets[ai];
+          const s = 0.92 + ((i + ai) % 3) * 0.08;
+          fruitDummy.position.set(ax, ay, az);
+          fruitDummy.rotation.set(0, ai * 1.2, 0);
+          fruitDummy.scale.setScalar(s);
+          fruitDummy.updateMatrix();
+          localFruitMat.copy(fruitDummy.matrix);
+          worldFruitMat.multiplyMatrices(m.mat4, localFruitMat);
+          appleIm.setMatrixAt(ai, worldFruitMat);
+
+          fruitDummy.position.set(ax, ay + 0.105 * s, az);
+          fruitDummy.updateMatrix();
+          localFruitMat.copy(fruitDummy.matrix);
+          worldFruitMat.multiplyMatrices(m.mat4, localFruitMat);
+          stemIm.setMatrixAt(ai, worldFruitMat);
+        }
+        appleIm.instanceMatrix.needsUpdate = true;
+        stemIm.instanceMatrix.needsUpdate = true;
+        appleIm.computeBoundingSphere();
+        stemIm.computeBoundingSphere();
+        addBatchMeshes(appleIm, stemIm);
+        fruitMeshes = [appleIm];
+        fruitStemMesh = stemIm;
+        fruitTotalInstances = count;
+      }
+
       choppableTrees.push({
         id: m.item.id,
         kind: 'oak',
@@ -907,6 +1134,15 @@ export function createScatterBuildPlan(
         shakeTimer: 0,
         shakeDirX: 0,
         shakeDirZ: 1,
+        hasFruit: bearsFruit,
+        fruitCount: bearsFruit ? fruitTotalInstances : 0,
+        fruitLabel: bearsFruit ? 'Oak Apple' : undefined,
+        fruitMeshes,
+        fruitStemMesh,
+        fruitTotalInstances,
+        fruitPickedCount: 0,
+        canopyBottomOffsetY: 4.95 * m.scale,
+        canopyTopOffsetY: 7.45 * m.scale,
       });
     });
       },
@@ -2454,9 +2690,12 @@ export function buildDistantVista(
                   fallbackClusterColor,
                   { sceneryTextures: level.sceneryTextures, detail: 'forest' }
                 );
-                treeGrp.position.set(tx, 0, tz);
+                const clusterScale = ts * 1.15 * treeScaleMult;
+                const clusterRootSink =
+                  (treeGrp.userData.rootSinkLocal as number | undefined) ?? 0;
+                treeGrp.position.set(tx, -clusterRootSink * clusterScale, tz);
                 treeGrp.rotation.y = rotY;
-                treeGrp.scale.setScalar(ts * 1.15 * treeScaleMult);
+                treeGrp.scale.setScalar(clusterScale);
                 treeGrp.traverse((ch) => {
                   if ((ch as THREE.Mesh).isMesh) {
                     ch.castShadow = false;

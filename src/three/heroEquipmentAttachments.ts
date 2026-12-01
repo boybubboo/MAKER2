@@ -2106,7 +2106,9 @@ export function applyStudioInventoryAttachment(opts: {
     hasCustomPropGripOffset(effectiveGrip) ||
     Boolean(gripOverride?.attachBodyPart);
 
-  const isCustomGlbActor = runtime.descriptor.target.kind === 'customAsset';
+  const isCustomGlbActor =
+    runtime.descriptor.target.kind === 'customAsset' ||
+    runtime.descriptor.target.kind === 'standardHumanoid';
   const matchesNativeSlot =
     !useCustomPivot &&
     !item.customAssetId &&

@@ -416,7 +416,7 @@ function buildFloatingIslandProject(name: string): GameProject {
     heroName: 'Pip',
     heroBody: 'Explorer',
     heroColors: { tunic: '#20B46A', cloak: '#F59E0B', hair: '#4A3122', skin: '#F4C7A1' },
-    enabledActions: [...StarterActions],
+    enabledActions: [...StarterActions, 'pickFruit'],
     hud: defaultHUDProfile(),
     currencies: ['Coins', 'Gems', 'Keys'],
     coverTagline: 'Coves, bridges, mountain grottos and a summit shrine.',

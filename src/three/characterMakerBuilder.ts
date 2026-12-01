@@ -934,13 +934,37 @@ export function buildCharacterRigAndMesh(
     const armGroup = isExtra ? (sideSign === 1 ? 3 : 4) : (sideSign === 1 ? 1 : 2);
 
     if (doc.handStyle === 'birdWing' && includeHand) {
-      // Full, wide-span airfoil wing body replacing tubular arm + hand
+      // Full, wide-span airfoil wing body replacing tubular arm + hand (isolated from torso SDF island)
       const upCol = hexToRgbTuple(upProf.color);
       const loCol = hexToRgbTuple(loProf.color);
       const wingTipCol = hexToRgbTuple(ext.wingTipColor || loProf.color);
       const hs = doc.handScale;
       const wingOutDir = new THREE.Vector3().subVectors(wr, el).normalize();
       const wingTipPt = wr.clone().addScaledVector(wingOutDir, 0.088 * hs);
+
+      // Shoulder socket anchor on core body so wing joins smoothly at shoulder without armpit/ribcage webbing
+      const wingSocketIn = new THREE.Vector3(sh.x * 0.72, sh.y, sh.z);
+      const wingSocketR = upProf.startRadius * 1.02;
+      prims.push({
+        kind: 'capsule',
+        a: tupleVec(wingSocketIn),
+        b: tupleVec(sh),
+        oval: [1.05, 0.52],
+        startRadius: wingSocketR * 0.96,
+        midRadius: wingSocketR,
+        endRadius: wingSocketR,
+        curvature: 0,
+        blendScale: 0.48,
+        color: upCol,
+        boneA: isExtra ? spineB.index : chestB.index,
+        boneB: upIdx,
+        boneLerp: 0.5,
+        partKey: upPartKey,
+        seamZone: 14,
+        sdfGroup: 0,
+        skinGroup: 0,
+        skinJointBridgeGroup: armGroup,
+      });
 
       // 1. Upper wing leading-edge spar (flattened front-to-back airfoil)
       prims.push({
@@ -958,6 +982,9 @@ export function buildCharacterRigAndMesh(
         boneB: loIdx,
         boneLerp: 0.55,
         partKey: upPartKey,
+        sdfGroup: armGroup,
+        skinGroup: armGroup,
+        skinJointBridgeGroup: 0,
       });
 
       // 2. Outer wing leading-edge spar extending to primary tip
@@ -976,6 +1003,8 @@ export function buildCharacterRigAndMesh(
         boneB: handIdx,
         boneLerp: 0.45,
         partKey: loPartKey,
+        sdfGroup: armGroup,
+        skinGroup: armGroup,
       });
 
       // 3. Deep wing-chord web below inner & mid wing so the wing is broad and full (never a thin arm)
@@ -998,6 +1027,9 @@ export function buildCharacterRigAndMesh(
           boneB: loIdx,
           boneLerp: 0.5,
           partKey: upPartKey,
+          sdfGroup: armGroup,
+          skinGroup: armGroup,
+          skinJointBridgeGroup: 0,
         },
         {
           kind: 'capsule',
@@ -1014,6 +1046,8 @@ export function buildCharacterRigAndMesh(
           boneB: handIdx,
           boneLerp: 0.45,
           partKey: loPartKey,
+          sdfGroup: armGroup,
+          skinGroup: armGroup,
         }
       );
 
@@ -1045,34 +1079,34 @@ export function buildCharacterRigAndMesh(
           boneA: frac < 0.35 ? handIdx : frac < 0.75 ? loIdx : upIdx,
           partKey: handPartKey ?? loPartKey,
           seamZone: handSeamZone,
+          sdfGroup: armGroup,
+          skinGroup: armGroup,
         });
       }
       return;
     }
 
-    if (!isExtra) {
-      const socketIn = new THREE.Vector3(sh.x * 0.86, sh.y, sh.z);
-      const socketR = upProf.startRadius * 1.03;
-      prims.push({
-        kind: 'capsule',
-        a: tupleVec(socketIn),
-        b: tupleVec(sh),
-        startRadius: socketR * 0.98,
-        midRadius: socketR,
-        endRadius: socketR,
-        curvature: 0,
-        blendScale: 0.54,
-        color: hexToRgbTuple(upProf.color),
-        boneA: chestB.index,
-        boneB: upIdx,
-        boneLerp: 0.55,
-        partKey: upPartKey,
-        seamZone: 14,
-        sdfGroup: 0,
-        skinGroup: 0,
-        skinJointBridgeGroup: armGroup,
-      });
-    }
+    const socketIn = new THREE.Vector3(sh.x * (isExtra ? 0.65 : 0.86), sh.y, sh.z);
+    const socketR = upProf.startRadius * 1.03;
+    prims.push({
+      kind: 'capsule',
+      a: tupleVec(socketIn),
+      b: tupleVec(sh),
+      startRadius: socketR * 0.98,
+      midRadius: socketR,
+      endRadius: socketR,
+      curvature: 0,
+      blendScale: 0.54,
+      color: hexToRgbTuple(upProf.color),
+      boneA: isExtra ? spineB.index : chestB.index,
+      boneB: upIdx,
+      boneLerp: 0.55,
+      partKey: upPartKey,
+      seamZone: isExtra ? undefined : 14,
+      sdfGroup: 0,
+      skinGroup: 0,
+      skinJointBridgeGroup: armGroup,
+    });
 
     prims.push({
       kind: 'capsule',
@@ -1090,7 +1124,7 @@ export function buildCharacterRigAndMesh(
       partKey: upPartKey,
       sdfGroup: armGroup,
       skinGroup: armGroup,
-      skinJointBridgeGroup: isExtra ? -1 : 0,
+      skinJointBridgeGroup: 0,
     });
     prims.push({
       kind: 'capsule',
@@ -1403,6 +1437,41 @@ export function buildCharacterRigAndMesh(
     const footPartKey: CharacterBodyPartKey | undefined = isExtra ? 'extraLeg' : undefined;
     const footSeamZone = isExtra ? undefined : 16;
     const legGroup = isExtra ? (sideSign === 1 ? 7 : 8) : (sideSign === 1 ? 5 : 6);
+    // High-seated hip socket anchor inside the pelvis so each leg attaches seamlessly at the hip
+    // while keeping Left Leg and Right Leg in completely separate SDF islands (zero crotch/knee webbing)
+    const hipSocketIn = new THREE.Vector3(
+      hip.x * 0.45,
+      hip.y + Math.min(0.025, upProf.startRadius * 0.22),
+      hip.z
+    );
+    const hipSocketOut = new THREE.Vector3(
+      hip.x * 0.94,
+      hip.y + Math.min(0.014, upProf.startRadius * 0.1),
+      hip.z
+    );
+    const hipSocketR = Math.max(
+      0.022,
+      Math.min(upProf.startRadius * 0.98, doc.hips.startRadius * 1.02)
+    );
+    prims.push({
+      kind: 'capsule',
+      a: tupleVec(hipSocketIn),
+      b: tupleVec(hipSocketOut),
+      startRadius: hipSocketR * 0.96,
+      midRadius: hipSocketR,
+      endRadius: hipSocketR * 0.98,
+      curvature: 0,
+      blendScale: 0.45,
+      color: hexToRgbTuple(doc.hips.color),
+      boneA: hipsB.index,
+      boneB: upIdx,
+      boneLerp: 0.45,
+      partKey: 'hips',
+      sdfGroup: 0,
+      skinGroup: 0,
+      skinJointBridgeGroup: legGroup,
+    });
+
     prims.push({
       kind: 'capsule',
       a: tupleVec(hip),
@@ -1417,7 +1486,9 @@ export function buildCharacterRigAndMesh(
       boneB: loIdx,
       boneLerp: 0.65,
       partKey: upPartKey,
+      sdfGroup: legGroup,
       skinGroup: legGroup,
+      skinJointBridgeGroup: 0,
     });
     prims.push({
       kind: 'capsule',
@@ -1433,6 +1504,7 @@ export function buildCharacterRigAndMesh(
       boneB: footIdx,
       boneLerp: 0.4,
       partKey: loPartKey,
+      sdfGroup: legGroup,
       skinGroup: legGroup,
     });
 
@@ -1455,6 +1527,7 @@ export function buildCharacterRigAndMesh(
         boneA: footIdx,
         partKey: footPartKey,
         seamZone: footSeamZone,
+        sdfGroup: legGroup,
         skinGroup: legGroup,
       });
     } else if (doc.footStyle === 'paw') {
@@ -1472,6 +1545,7 @@ export function buildCharacterRigAndMesh(
         boneA: footIdx,
         partKey: footPartKey,
         seamZone: footSeamZone,
+        sdfGroup: legGroup,
         skinGroup: legGroup,
       });
       for (let t = -1; t <= 1; t++) {
@@ -1488,6 +1562,7 @@ export function buildCharacterRigAndMesh(
           boneA: footIdx,
           partKey: footPartKey,
           seamZone: footSeamZone,
+          sdfGroup: legGroup,
           skinGroup: legGroup,
         });
       }
@@ -1507,6 +1582,7 @@ export function buildCharacterRigAndMesh(
         boneA: footIdx,
         partKey: footPartKey,
         seamZone: footSeamZone,
+        sdfGroup: legGroup,
         skinGroup: legGroup,
       });
       for (let c = -1; c <= 1; c++) {
@@ -1527,6 +1603,7 @@ export function buildCharacterRigAndMesh(
           boneA: footIdx,
           partKey: footPartKey,
           seamZone: footSeamZone,
+          sdfGroup: legGroup,
           skinGroup: legGroup,
         });
       }
@@ -1545,6 +1622,7 @@ export function buildCharacterRigAndMesh(
         boneA: footIdx,
         partKey: footPartKey,
         seamZone: footSeamZone,
+        sdfGroup: legGroup,
         skinGroup: legGroup,
       });
     }
@@ -2782,9 +2860,24 @@ export function buildCharacterRigAndMesh(
         ? ext.surfaceCoat.bellyFurColor
         : doc.bellyColor
     );
+    const bellyExcludeBones = new Set<number>([
+      ...excludedCoatBones,
+      lUpperArmB.index,
+      lLowerArmB.index,
+      lHandB.index,
+      rUpperArmB.index,
+      rLowerArmB.index,
+      rHandB.index,
+      lUpperLegB.index,
+      lLowerLegB.index,
+      rUpperLegB.index,
+      rLowerLegB.index,
+      ...(extraArmPos ? [extraArmPos.lUpIdx, extraArmPos.lLoIdx, extraArmPos.rUpIdx, extraArmPos.rLoIdx] : []),
+      ...(extraLegPos ? [extraLegPos.lUpIdx, extraLegPos.lLoIdx, extraLegPos.rUpIdx, extraLegPos.rLoIdx] : []),
+    ]);
     const vCnt = gPos.count;
     for (let vi = 0; vi < vCnt; vi++) {
-      if (excludedCoatBones.has(gSkinIdx.getX(vi))) continue;
+      if (bellyExcludeBones.has(gSkinIdx.getX(vi))) continue;
       const vx = gPos.getX(vi);
       const vy = gPos.getY(vi);
       const vz = gPos.getZ(vi);

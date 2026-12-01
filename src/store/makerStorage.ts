@@ -24,6 +24,7 @@ import {
   getEnvironmentType,
   smoothOrganicMossLayers,
 } from '../utils/terrain';
+import { decategorizeMixamoPreset } from '../three/mixamoMotionImporter';
 
 export const STORAGE_KEY = 'maker.projects.v1';
 export const MAX_UNDO_HISTORY = 12;
@@ -37,6 +38,53 @@ const MOUNTAIN_CAVE_MIGRATION_KEY = 'maker.mountainCave.v1';
 const INVENTORY_STARTER_MIGRATION_KEY = 'maker.inventoryStarter.v1';
 const LUSH_FLORA_MIGRATION_KEY = 'maker.lushFlora.v1';
 const DUNGEON_BUILDER_FRONT_CAM_MIGRATION_KEY = 'maker.dungeonBuilderFrontCam.v1';
+export const DECATEGORIZE_MIXAMO_MIGRATION_KEY = 'maker.decategorizeMixamo.v1';
+
+export function decategorizeMixamoInProject(proj: GameProject): GameProject {
+  let changed = false;
+  const nextLib = (proj.customMotionLibrary ?? []).map((p) => {
+    const cleaned = decategorizeMixamoPreset(p);
+    if (cleaned !== p) changed = true;
+    return cleaned;
+  });
+  const nextMonsters = (proj.customMonsters ?? []).map((m) => {
+    if (!m.customAnimations || m.customAnimations.length === 0) return m;
+    let mChanged = false;
+    const cleanedAnims = m.customAnimations.map((p) => {
+      const c = decategorizeMixamoPreset(p);
+      if (c !== p) mChanged = true;
+      return c;
+    });
+    if (!mChanged) return m;
+    changed = true;
+    return { ...m, customAnimations: cleanedAnims };
+  });
+  const nextLevels = (proj.levels ?? []).map((lvl) => {
+    let lvlChanged = false;
+    const nextEntities = lvl.entities.map((ent) => {
+      if (!ent.motionCustomAnimations || ent.motionCustomAnimations.length === 0) return ent;
+      let eChanged = false;
+      const cleanedAnims = ent.motionCustomAnimations.map((p) => {
+        const c = decategorizeMixamoPreset(p);
+        if (c !== p) eChanged = true;
+        return c;
+      });
+      if (!eChanged) return ent;
+      lvlChanged = true;
+      return { ...ent, motionCustomAnimations: cleanedAnims };
+    });
+    if (!lvlChanged) return lvl;
+    changed = true;
+    return { ...lvl, entities: nextEntities };
+  });
+  if (!changed) return proj;
+  return {
+    ...proj,
+    customMotionLibrary: nextLib,
+    customMonsters: proj.customMonsters ? nextMonsters : proj.customMonsters,
+    levels: nextLevels,
+  };
+}
 
 export function migrateProject(proj: GameProject): GameProject {
   const levels = (proj.levels ?? []).map((lvl) => {
@@ -142,6 +190,8 @@ export function loadInitialProjects(): GameProject[] {
     const shouldLushFlora = localStorage.getItem(LUSH_FLORA_MIGRATION_KEY) !== '1';
     const shouldDungeonBuilderFrontCam =
       localStorage.getItem(DUNGEON_BUILDER_FRONT_CAM_MIGRATION_KEY) !== '1';
+    const shouldDecategorizeMixamo =
+      localStorage.getItem(DECATEGORIZE_MIXAMO_MIGRATION_KEY) !== '1';
 
     const needsMigration =
       shouldWarmForest ||
@@ -149,10 +199,14 @@ export function loadInitialProjects(): GameProject[] {
       shouldMountainCave ||
       shouldInventoryStarter ||
       shouldLushFlora ||
-      shouldDungeonBuilderFrontCam;
+      shouldDungeonBuilderFrontCam ||
+      shouldDecategorizeMixamo;
 
     const migrated = parsed.map((p) => {
-      const base = migrateProject(p);
+      let base = migrateProject(p);
+      if (shouldDecategorizeMixamo) {
+        base = decategorizeMixamoInProject(base);
+      }
       if (!needsMigration) return base;
       return {
         ...base,
@@ -212,6 +266,7 @@ export function loadInitialProjects(): GameProject[] {
     if (shouldInventoryStarter) localStorage.setItem(INVENTORY_STARTER_MIGRATION_KEY, '1');
     if (shouldLushFlora) localStorage.setItem(LUSH_FLORA_MIGRATION_KEY, '1');
     if (shouldDungeonBuilderFrontCam) localStorage.setItem(DUNGEON_BUILDER_FRONT_CAM_MIGRATION_KEY, '1');
+    if (shouldDecategorizeMixamo) localStorage.setItem(DECATEGORIZE_MIXAMO_MIGRATION_KEY, '1');
     return migrated;
   } catch {
     return starterProjects();

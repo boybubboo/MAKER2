@@ -24,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import type { MakerStore } from '../../store/useMakerStore';
+import { applyHeroAssetSkillDefaults } from '../../data/heroTraits';
 import { setCustomAssetThumbnailCache } from '../../three/assetThumbnailer';
 import {
   autoMapAnimationClips,
@@ -100,6 +101,7 @@ function createBlankMotionDraft(slot: CustomClipSlot): CustomMotionPreset {
     loop: slot !== 'attack' && slot !== 'jump',
     autoCloseLoop: true,
     easing: 'smooth',
+    canonicalArmRestDeg: 0,
     keyframes: [
       {
         id: uid(),
@@ -162,7 +164,11 @@ export const AssetVaultModal: React.FC<{
   const [showLoopGhost, setShowLoopGhost] = useState<boolean>(false);
   const playStartNormRef = useRef<number>(0);
   const captureLivePoseRef = useRef<
-    ((slot: CustomClipSlot) => { bones: Record<string, BonePoseAngles>; hipsOffsetY: number } | null) | null
+    ((
+      slot: CustomClipSlot,
+      canonicalArmRestDeg?: number,
+      isMixamoSource?: boolean
+    ) => { bones: Record<string, BonePoseAngles>; hipsOffsetY: number } | null) | null
   >(null);
 
   const filteredAssets = useMemo(() => {
@@ -529,14 +535,21 @@ export const AssetVaultModal: React.FC<{
     });
   }, []);
 
-  const handleGrabLivePose = useCallback((slot: CustomClipSlot) => {
-    setMotionPlaying(false);
-    const captured = captureLivePoseRef.current?.(slot);
-    if (!captured) return;
-    setWorkingBones(captured.bones);
-    setWorkingHipsY(captured.hipsOffsetY);
-    setIsDirtyPose(true);
-  }, []);
+  const handleGrabLivePose = useCallback(
+    (slot: CustomClipSlot) => {
+      setMotionPlaying(false);
+      const captured = captureLivePoseRef.current?.(
+        slot,
+        motionDraft.canonicalArmRestDeg,
+        motionDraft.sourceType === 'mixamo'
+      );
+      if (!captured) return;
+      setWorkingBones(captured.bones);
+      setWorkingHipsY(captured.hipsOffsetY);
+      setIsDirtyPose(true);
+    },
+    [motionDraft.canonicalArmRestDeg, motionDraft.sourceType]
+  );
 
   const buildFinalizedDraftForSave = (presetId: string, name: string): CustomMotionPreset => {
     // Automatically include any unkeyed pose edits at the current playhead so nothing is lost on save
@@ -2320,10 +2333,9 @@ export const AssetVaultModal: React.FC<{
                           <button
                             type="button"
                             onClick={() => {
-                              store.updateProject('set hero 3D model', (p) => ({
-                                ...p,
-                                heroCustomAssetId: selectedAsset.id,
-                              }));
+                              store.updateProject('set hero 3D model', (p) =>
+                                applyHeroAssetSkillDefaults(p, selectedAsset)
+                              );
                               flashAssigned(`Hero set to ${selectedAsset.name}`);
                             }}
                             className="py-2.5 px-3 rounded-xl bg-[#7C5CFF] hover:bg-[#6A48F5] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5"

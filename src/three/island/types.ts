@@ -58,6 +58,9 @@ export interface ChoppableTreeHandle {
   fruitStemMesh?: THREE.InstancedMesh | null;
   fruitTotalInstances?: number;
   fruitPickedCount?: number;
+  /** World-space Y offset from tree base (tr.y) to the bottom/top of its raised canopy. */
+  canopyBottomOffsetY?: number;
+  canopyTopOffsetY?: number;
 }
 
 export interface HarvestableScatterHandle {

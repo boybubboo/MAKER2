@@ -1576,14 +1576,21 @@ function buildTreeFruitGroup(
   style: VisualStyleId,
   sceneryTextures?: Partial<Record<SceneryTextureSlot, SurfaceTextureSettings>>
 ): THREE.Group | null {
-  if (!config.fruitEnabled || puffs.length === 0) return null;
+  if (
+    !config.fruitEnabled ||
+    puffs.length === 0 ||
+    config.treeType === 'conifer' ||
+    config.treeType === 'birch'
+  ) {
+    return null;
+  }
   const count = Math.max(0, Math.min(36, Math.round(config.fruitCount ?? 10)));
   if (count === 0) return null;
 
   const rand = createTreePrng(hashTreeSeed(`${treeKey}_fruit`, config.seed));
   const fruitGroup = new THREE.Group();
   fruitGroup.name = 'canopy-fruit-group';
-  const fruitSize = Math.max(0.06, config.fruitSize ?? 0.17);
+  const fruitSize = Math.max(0.055, config.fruitSize ?? 0.132);
   const fruitColor = config.fruitColor ?? '#D93B3B';
   const fruitGlow = Math.max(0, config.fruitGlow ?? 0);
   const distMode = config.fruitDistribution ?? 'outerCrown';
@@ -1723,7 +1730,7 @@ function buildTreeFruitGroup(
       fz += Math.sin(theta) * Math.cos(phi) * puff.scaleZ * surfR;
     }
 
-    const s = fruitSize * (0.82 + rand() * 0.38);
+    const s = fruitSize * (0.84 + rand() * 0.28);
     dummy.position.set(fx, fy, fz);
     dummy.rotation.set((rand() - 0.5) * 0.5, rand() * Math.PI * 2, (rand() - 0.5) * 0.5);
     dummy.scale.setScalar(s);
@@ -2436,6 +2443,7 @@ export function buildSingleCanopyTreeGroup(
           twigAttachments: [],
           hasHollow: false,
           hasRoots: false,
+          rootSinkLocal: 0,
         };
         const layout = generateTreeCanopyLayout(config, treeKey, ezRes.branchTips, syntheticBase);
         const canopyPrims = extractNormalizedCanopyPrimitives(
@@ -2510,8 +2518,11 @@ export function buildSingleCanopyTreeGroup(
           cp.material.dispose();
           if (vpActive || isCleanBase) cp.geometry.dispose();
         });
-      } else if (config.fruitEnabled && ezRes.branchTips.length > 0) {
-        for (const tip of ezRes.branchTips.slice(0, 16)) {
+      } else if (ezRes.branchTips.length > 0) {
+        const minTipY = ezRes.trunkTopY * 0.62;
+        const highTips = ezRes.branchTips.filter((t) => t.y >= minTipY);
+        const chosenTips = (highTips.length > 0 ? highTips : ezRes.branchTips).slice(0, 16);
+        for (const tip of chosenTips) {
           fruitAnchors.push({
             x: tip.x,
             y: tip.y,
@@ -2528,9 +2539,21 @@ export function buildSingleCanopyTreeGroup(
       }
 
       if (fruitAnchors.length > 0) {
-        const fruitGrp = buildTreeFruitGroup(config, fruitAnchors, treeKey, style, sceneryTextures);
-        if (fruitGrp) {
-          root.add(fruitGrp);
+        root.userData.canopyPuffs = fruitAnchors;
+        let cMinY = Infinity;
+        let cMaxY = -Infinity;
+        for (const a of fruitAnchors) {
+          if (a.y - a.scaleY < cMinY) cMinY = a.y - a.scaleY;
+          if (a.y + a.scaleY > cMaxY) cMaxY = a.y + a.scaleY;
+        }
+        if (Number.isFinite(cMinY) && Number.isFinite(cMaxY)) {
+          root.userData.canopyBounds = { minY: cMinY, maxY: cMaxY };
+        }
+        if (config.fruitEnabled) {
+          const fruitGrp = buildTreeFruitGroup(config, fruitAnchors, treeKey, style, sceneryTextures);
+          if (fruitGrp) {
+            root.add(fruitGrp);
+          }
         }
       }
     }
@@ -2553,6 +2576,8 @@ export function buildSingleCanopyTreeGroup(
     sceneryTextures
   );
   root.add(base.group);
+  root.userData.hasRoots = base.hasRoots;
+  root.userData.rootSinkLocal = base.rootSinkLocal;
 
   if (!opts?.baseOnly) {
     // 2. Species-specific Canopy
@@ -2673,6 +2698,14 @@ export function buildSingleCanopyTreeGroup(
         if (vpActive || isCleanBase) cp.geometry.dispose();
       });
 
+      // Expose exact raised canopy puff geometry & vertical bounds for orchard fruit & Play Mode climbing
+      if (layout.puffs.length > 0) {
+        root.userData.canopyPuffs = layout.puffs;
+        if (Number.isFinite(crownMinY) && Number.isFinite(crownMaxY)) {
+          root.userData.canopyBounds = { minY: crownMinY, maxY: crownMaxY };
+        }
+      }
+
       // 5. Optional Fruit (Oak, Fantasy & Custom)
       const fruitGrp = buildTreeFruitGroup(config, layout.puffs, treeKey, style, sceneryTextures);
       if (fruitGrp) {
@@ -2726,7 +2759,9 @@ export function buildProceduralCanopyForest(
       { sceneryTextures, weatherWindUniform, detail: 'forest' }
     );
     const s = Math.max(1.04, item.size * 1.16);
-    treeGroup.position.set(item.x, y, item.z);
+    const rootSinkLocal = (treeGroup.userData.rootSinkLocal as number | undefined) ?? 0;
+    const placedY = y - rootSinkLocal * s;
+    treeGroup.position.set(item.x, placedY, item.z);
     treeGroup.rotation.set(0, item.rotation, 0);
     treeGroup.scale.setScalar(s);
     forestGroup.add(treeGroup);
@@ -2744,7 +2779,7 @@ export function buildProceduralCanopyForest(
 
     records.push({
       item,
-      y,
+      y: placedY,
       treeGroup,
       colorHex: repHex,
     });

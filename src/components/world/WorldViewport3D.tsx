@@ -3999,6 +3999,10 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
           }
           const latestEnt = propsRef.current.level.entities.find((e) => e.id === ent.id) ?? ent;
           treeMesh.userData.entityId = ent.id;
+          const treeRootSink = (treeMesh.userData.rootSinkLocal as number | undefined) ?? 0;
+          if (treeRootSink > 0) {
+            treeMesh.position.y = -treeRootSink;
+          }
           applyEntityMaterialVariant(treeMesh, latestEnt.materialVariant, false);
           if (latestEnt.meshletEnabled) {
             prepareObjectForMeshletCulling(treeMesh, true);

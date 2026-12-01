@@ -98,6 +98,7 @@ export type RigTestOverride =
       hipsOffsetY?: number;
       hipsHeightRef?: number;
       canonicalArmRestDeg?: number;
+      isMixamoSource?: boolean;
     }
   | { kind: 'presetPreview'; preset: CustomMotionPreset; timeNorm: number; playing: boolean; playbackSpeed?: number }
   | {
@@ -1307,6 +1308,28 @@ interface CapturedFootAnchor {
   restCharY: number;
 }
 
+/**
+ * Identifies built-in / storybook humanoid motion presets that were authored in canonical
+ * arms-down neutral space even if saved before `canonicalArmRestDeg` existed.
+ * Legacy hand-keyframed `custom` presets without `canonicalArmRestDeg` are intentionally
+ * excluded so existing custom user animations remain untouched.
+ */
+export function isLegacyBuiltinCanonicalPreset(preset: {
+  id?: string;
+  sourceType?: string;
+  sourcePresetId?: string;
+  rigArchetype?: string;
+}): boolean {
+  if (preset.rigArchetype && preset.rigArchetype !== 'humanoid') return false;
+  if (preset.sourceType === 'custom') return false;
+  return Boolean(
+    preset.sourceType === 'builtin' ||
+      preset.sourcePresetId?.startsWith('builtin_') ||
+      preset.id?.startsWith('builtin_') ||
+      preset.id?.startsWith('sb_skill_')
+  );
+}
+
 export class ProceduralRigController {
   private readonly charRoot: THREE.Object3D;
   private readonly allBones = new Map<string, CapturedBone>();
@@ -1346,6 +1369,14 @@ export class ProceduralRigController {
   private runtimeLogicPreset: { preset: CustomMotionPreset; elapsed: number; fadeSec?: number } | null = null;
   private readonly chainBlendQuatsA = new Map<string, THREE.Quaternion>();
   private readonly chainBlendQuatsB = new Map<string, THREE.Quaternion>();
+  private readonly transitionFromQuats = new Map<string, THREE.Quaternion>();
+  private transitionFromHipsY = 0;
+  private hasTransitionFromHipsY = false;
+  private transitionElapsed = 0;
+  private transitionDuration = 0;
+  private lastMotionDriverKey = '';
+  private lastMotionBlendOutSec = 0.22;
+  private hasLivePoseForTransition = false;
   private measuredBindArmAngleDeg = 0;
 
   constructor(
@@ -1790,8 +1821,8 @@ export class ProceduralRigController {
   }
 
   /**
-   * Captures current live bone quaternions & hips height into the smoother so driver switches
-   * (e.g. clip <-> procedural <-> custom) crossfade cleanly with zero snap.
+   * Captures current live bone quaternions & hips height into the smoother and arms a
+   * smooth time-based crossfade so driver switches (clip <-> procedural <-> custom) never snap.
    */
   public syncSmoothFromLivePose() {
     this.allBones.forEach((b) => {
@@ -1803,6 +1834,142 @@ export class ProceduralRigController {
     if (hipsCap) {
       this.smoothHipsY = hipsCap.node.position.y;
       this.hasSmoothHipsY = true;
+    }
+    this.beginPoseTransition(0.24);
+    this.lastMotionDriverKey = '__clip__';
+    this.lastMotionBlendOutSec = 0.24;
+    this.hasLivePoseForTransition = true;
+  }
+
+  /**
+   * Clears damped pose history & active transitions so one-shot pose sampling (e.g. Grab Live Pose
+   * or Snap 0% to Idle) reads the exact crisp target pose.
+   */
+  public clearPoseSmoothing() {
+    this.allBones.forEach((b) => {
+      b.hasSmoothQuat = false;
+    });
+    this.hasSmoothHipsY = false;
+    this.transitionDuration = 0;
+    this.transitionElapsed = 0;
+    this.hasLivePoseForTransition = false;
+    this.lastMotionDriverKey = '';
+  }
+
+  /**
+   * Returns the natural relaxed arm-hang angle (degrees from straight down -Y) for this rig.
+   * Already arms-down rigs (bind < 12°) return 0; A-pose / T-pose SDF rigs return their
+   * torso-clearance rest angle (~7°–18°) so arms hang naturally without clipping into the torso.
+   */
+  private getDesiredRestArmAngleDeg(fallbackDeg = 0): number {
+    if (this.measuredBindArmAngleDeg < 12) return 0;
+    if (this.settings.armRelaxAngle > 2) {
+      const clearanceDeg =
+        this.measuredBindArmAngleDeg -
+        (this.settings.armRelaxAngle - (this.settings.idleArmSpreadAngle ?? 0));
+      return THREE.MathUtils.clamp(clearanceDeg, 5, 22);
+    }
+    return THREE.MathUtils.clamp(fallbackDeg > 0 ? fallbackDeg : 8, 5, 22);
+  }
+
+  /**
+   * Computes the fixed character-space Z coordinate-frame delta (radians) needed to convert
+   * an upper arm from this rig's bind pose (e.g. 58° SDF A-pose or 88° T-pose) into the
+   * animation's canonical neutral arm-hang frame (with ZERO taper so every action works uniformly).
+   */
+  private computeCanonicalArmAdaptRad(
+    role: 'leftUpperArm' | 'rightUpperArm',
+    canonicalArmRestDeg: number,
+    isMixamoSource = false
+  ): number {
+    if (!isMixamoSource && this.measuredBindArmAngleDeg < 12) return 0;
+    const targetRestDeg = isMixamoSource
+      ? canonicalArmRestDeg
+      : this.getDesiredRestArmAngleDeg(canonicalArmRestDeg);
+    const adaptDeg = targetRestDeg - this.measuredBindArmAngleDeg;
+    if (Math.abs(adaptDeg) < 0.75) return 0;
+    const boneName = this.settings.boneMap[role];
+    const cap = boneName ? this.allBones.get(boneName) : undefined;
+    // +X side (left arm) raises with +Z and lowers with -Z; -X side (right arm) is mirrored
+    const outwardSign =
+      cap && Math.abs(cap.charPosX) > 0.01
+        ? Math.sign(cap.charPosX)
+        : role === 'leftUpperArm'
+        ? 1
+        : -1;
+    const roleInvert = this.settings.invertedRoles?.[role] ? -1 : 1;
+    const mirrorFactor = !this.settings.mirrorArmRelax && role === 'rightUpperArm' ? -1 : 1;
+    return THREE.MathUtils.degToRad(adaptDeg) * outwardSign * roleInvert * mirrorFactor;
+  }
+
+  private beginPoseTransition(durationSec: number) {
+    const dur = THREE.MathUtils.clamp(durationSec, 0.06, 0.65);
+    this.allBones.forEach((b, name) => {
+      const srcQuat = b.hasSmoothQuat ? b.smoothQuat : b.node.quaternion;
+      let q = this.transitionFromQuats.get(name);
+      if (!q) {
+        q = srcQuat.clone();
+        this.transitionFromQuats.set(name, q);
+      } else {
+        q.copy(srcQuat);
+      }
+    });
+    const hipsName = this.settings.boneMap.hips ?? this.resolvePresetBoneTarget('hips')?.node.name;
+    const hipsCap = hipsName ? this.allBones.get(hipsName) : undefined;
+    if (hipsCap) {
+      this.transitionFromHipsY = this.hasSmoothHipsY ? this.smoothHipsY : hipsCap.node.position.y;
+      this.hasTransitionFromHipsY = true;
+    } else {
+      this.hasTransitionFromHipsY = false;
+    }
+    this.transitionElapsed = 0;
+    this.transitionDuration = dur;
+  }
+
+  private prepareRuntimeTransition(
+    driverKey: string,
+    blendInSec: number,
+    blendOutSec: number
+  ) {
+    if (
+      this.hasLivePoseForTransition &&
+      this.lastMotionDriverKey &&
+      driverKey !== this.lastMotionDriverKey
+    ) {
+      const dur = Math.max(blendInSec, this.lastMotionBlendOutSec * 0.85);
+      this.beginPoseTransition(dur);
+    }
+    this.lastMotionDriverKey = driverKey;
+    this.lastMotionBlendOutSec = blendOutSec;
+  }
+
+  private applyActivePoseTransition(dt: number) {
+    if (this.transitionDuration <= 0.001) return;
+    this.transitionElapsed += Math.max(0, dt);
+    const rawT = this.transitionElapsed / this.transitionDuration;
+    if (rawT >= 1) {
+      this.transitionDuration = 0;
+      this.transitionElapsed = 0;
+      return;
+    }
+    const alpha = smooth01(rawT);
+    this.allBones.forEach((b, name) => {
+      const qFrom = this.transitionFromQuats.get(name);
+      if (qFrom) {
+        _qPoseA.copy(qFrom).slerp(b.node.quaternion, alpha);
+        b.node.quaternion.copy(_qPoseA);
+      }
+    });
+    if (this.hasTransitionFromHipsY) {
+      const hipsName = this.settings.boneMap.hips ?? this.resolvePresetBoneTarget('hips')?.node.name;
+      const hipsCap = hipsName ? this.allBones.get(hipsName) : undefined;
+      if (hipsCap) {
+        hipsCap.node.position.y = THREE.MathUtils.lerp(
+          this.transitionFromHipsY,
+          hipsCap.node.position.y,
+          alpha
+        );
+      }
     }
   }
 
@@ -2014,12 +2181,38 @@ export class ProceduralRigController {
 
   /**
    * Applies a character-space Euler delta [rxDeg, ryDeg, rzDeg] to any riggable bone by name.
+   * When canonicalArmRestDeg is provided, upper arms automatically apply the rig's neutral
+   * arm-hang coordinate-frame transform before the Euler rotation (zero A-pose pop during drag).
    */
-  public applyCharSpaceBoneAngles(boneName: string, angles: BonePoseAngles) {
+  public applyCharSpaceBoneAngles(
+    boneName: string,
+    angles: BonePoseAngles,
+    canonicalArmRestDeg?: number,
+    isMixamoSource = false
+  ) {
     const cap = this.allBones.get(boneName);
     if (!cap) return;
+    const leftArmName = this.settings.boneMap.leftUpperArm;
+    const rightArmName = this.settings.boneMap.rightUpperArm;
+    const armRole: 'leftUpperArm' | 'rightUpperArm' | null =
+      typeof canonicalArmRestDeg === 'number'
+        ? cap.node.name === leftArmName
+          ? 'leftUpperArm'
+          : cap.node.name === rightArmName
+          ? 'rightUpperArm'
+          : null
+        : null;
+    const adaptRad = armRole
+      ? this.computeCanonicalArmAdaptRad(armRole, canonicalArmRestDeg!, isMixamoSource)
+      : 0;
+
     const [rxDeg, ryDeg, rzDeg] = angles;
-    if (Math.abs(rxDeg) < 0.05 && Math.abs(ryDeg) < 0.05 && Math.abs(rzDeg) < 0.05) {
+    if (
+      Math.abs(rxDeg) < 0.05 &&
+      Math.abs(ryDeg) < 0.05 &&
+      Math.abs(rzDeg) < 0.05 &&
+      Math.abs(adaptRad) < 0.002
+    ) {
       cap.node.quaternion.copy(cap.restQuat);
       return;
     }
@@ -2030,6 +2223,10 @@ export class ProceduralRigController {
       'XYZ'
     );
     _qDeltaChar.setFromEuler(_euler);
+    if (Math.abs(adaptRad) > 0.002) {
+      _qStep.setFromAxisAngle(CHAR_Z, adaptRad);
+      _qDeltaChar.multiply(_qStep);
+    }
     _qDeltaLocal
       .copy(cap.parentCharQuatInv)
       .multiply(_qDeltaChar)
@@ -2111,7 +2308,8 @@ export class ProceduralRigController {
     bones: Record<string, BonePoseAngles>,
     hipsOffsetY = 0,
     hipsHeightRef?: number,
-    canonicalArmRestDeg?: number
+    canonicalArmRestDeg?: number,
+    isMixamoSource = false
   ) {
     this.resetToRestPose();
     const hasCanonical = typeof canonicalArmRestDeg === 'number';
@@ -2119,61 +2317,35 @@ export class ProceduralRigController {
     const rightArmName = this.settings.boneMap.rightUpperArm;
     const appliedNames = new Set<string>();
 
-    const computeAdaptRad = (role: 'leftUpperArm' | 'rightUpperArm'): number => {
-      if (!hasCanonical) return 0;
-      const adaptDeg = (canonicalArmRestDeg ?? 0) - this.measuredBindArmAngleDeg;
-      if (Math.abs(adaptDeg) < 0.75) return 0;
-      const boneName = this.settings.boneMap[role];
-      const cap = boneName ? this.allBones.get(boneName) : undefined;
-      const outwardSign =
-        cap && Math.abs(cap.charPosX) > 0.01
-          ? Math.sign(cap.charPosX)
-          : role === 'leftUpperArm'
-          ? 1
-          : -1;
-      const roleInvert = this.settings.invertedRoles?.[role] ? -1 : 1;
-      const mirrorFactor = !this.settings.mirrorArmRelax && role === 'rightUpperArm' ? -1 : 1;
-      return THREE.MathUtils.degToRad(adaptDeg) * outwardSign * roleInvert * mirrorFactor;
-    };
-
     for (const [boneName, angles] of Object.entries(bones)) {
       const cap = this.resolvePresetBoneTarget(boneName);
       if (!cap) continue;
       appliedNames.add(cap.node.name);
-      if (hasCanonical && (cap.node.name === leftArmName || cap.node.name === rightArmName)) {
-        const role: 'leftUpperArm' | 'rightUpperArm' =
-          cap.node.name === leftArmName ? 'leftUpperArm' : 'rightUpperArm';
-        const adaptRad = computeAdaptRad(role);
-        _eulerA.set(
-          THREE.MathUtils.degToRad(angles[0]),
-          THREE.MathUtils.degToRad(angles[1]),
-          THREE.MathUtils.degToRad(angles[2]),
-          'XYZ'
-        );
-        _qDeltaChar.setFromEuler(_eulerA);
-        if (Math.abs(adaptRad) > 0.002) {
-          _qStep.setFromAxisAngle(CHAR_Z, adaptRad);
-          _qDeltaChar.multiply(_qStep);
-        }
-        _qDeltaLocal
-          .copy(cap.parentCharQuatInv)
-          .multiply(_qDeltaChar)
-          .multiply(cap.parentCharQuat);
-        cap.node.quaternion.copy(_qDeltaLocal).multiply(cap.restQuat);
-      } else {
-        this.applyCharSpaceBoneAngles(cap.node.name, angles);
-      }
+      this.applyCharSpaceBoneAngles(
+        cap.node.name,
+        angles,
+        hasCanonical ? canonicalArmRestDeg : undefined,
+        isMixamoSource
+      );
     }
 
     if (hasCanonical) {
       if (leftArmName && !appliedNames.has(leftArmName)) {
-        const lAdapt = computeAdaptRad('leftUpperArm');
+        const lAdapt = this.computeCanonicalArmAdaptRad(
+          'leftUpperArm',
+          canonicalArmRestDeg!,
+          isMixamoSource
+        );
         if (Math.abs(lAdapt) > 0.002) {
           this.applyCharSpacePose('leftUpperArm', 0, 0, lAdapt, false);
         }
       }
       if (rightArmName && !appliedNames.has(rightArmName)) {
-        const rAdapt = computeAdaptRad('rightUpperArm');
+        const rAdapt = this.computeCanonicalArmAdaptRad(
+          'rightUpperArm',
+          canonicalArmRestDeg!,
+          isMixamoSource
+        );
         if (Math.abs(rAdapt) > 0.002) {
           this.applyCharSpacePose('rightUpperArm', 0, 0, rAdapt, true);
         }
@@ -2212,42 +2384,28 @@ export class ProceduralRigController {
     const appliedTargets = new Set<string>();
     const leftArmName = this.settings.boneMap.leftUpperArm;
     const rightArmName = this.settings.boneMap.rightUpperArm;
-    const isBuiltinLibraryPreset =
-      !preserveRawKeyframes &&
-      preset.sourceType !== 'custom' &&
-      Boolean(
-        preset.sourceType === 'builtin' ||
-          preset.sourcePresetId?.startsWith('builtin_') ||
-          preset.id.startsWith('builtin_') ||
-          preset.id.startsWith('sb_skill_')
-      );
+    const isMixamoSource = preset.sourceType === 'mixamo';
+    const isLegacyBuiltin = isLegacyBuiltinCanonicalPreset(preset);
     const shouldMirrorWaveLeft =
       preset.slot === 'wave' && this.heldHand === 'right';
 
-    const hasCanonicalArmRest = typeof preset.canonicalArmRestDeg === 'number';
-
-    const computeCanonicalArmAdaptRad = (role: 'leftUpperArm' | 'rightUpperArm'): number => {
-      if (!hasCanonicalArmRest) return 0;
-      const adaptDeg = (preset.canonicalArmRestDeg ?? 0) - this.measuredBindArmAngleDeg;
-      if (Math.abs(adaptDeg) < 0.75) return 0;
-      const boneName = this.settings.boneMap[role];
-      const cap = boneName ? this.allBones.get(boneName) : undefined;
-      // +X side (left arm) raises with +Z and lowers with -Z; -X side (right arm) is mirrored
-      const outwardSign =
-        cap && Math.abs(cap.charPosX) > 0.01
-          ? Math.sign(cap.charPosX)
-          : role === 'leftUpperArm'
-          ? 1
-          : -1;
-      const roleInvert = this.settings.invertedRoles?.[role] ? -1 : 1;
-      const mirrorFactor = !this.settings.mirrorArmRelax && role === 'rightUpperArm' ? -1 : 1;
-      return THREE.MathUtils.degToRad(adaptDeg) * outwardSign * roleInvert * mirrorFactor;
-    };
+    // All canonical presets (Mixamo imports, built-in/storybook skills, and newly created
+    // humanoid presets) operate in one shared natural arms-down coordinate space in BOTH
+    // Play Mode and Motion Maker preview — with zero heuristic tapering.
+    // Legacy hand-keyframed `custom` presets without `canonicalArmRestDeg` stay untouched.
+    const effectiveCanonicalArmRestDeg =
+      typeof preset.canonicalArmRestDeg === 'number'
+        ? preset.canonicalArmRestDeg
+        : isLegacyBuiltin
+        ? 0
+        : undefined;
+    const hasCanonicalArmRest = typeof effectiveCanonicalArmRestDeg === 'number';
 
     const applyFoldedArmRelaxIfNeeded = (
       cap: CapturedBone,
       qDeltaChar: THREE.Quaternion
     ) => {
+      if (!hasCanonicalArmRest) return;
       const isLeft = cap.node.name === leftArmName;
       const isRight = cap.node.name === rightArmName;
       if (!isLeft && !isRight) return;
@@ -2255,41 +2413,17 @@ export class ProceduralRigController {
         ? 'leftUpperArm'
         : 'rightUpperArm';
 
-      // Universal Mixamo / canonical presets carry exact deltas from canonicalArmRestDeg (0 = arms down).
-      // Dynamically adapt to THIS rig's measured bind arm angle (T-pose / A-pose / arms-down) with zero taper!
-      if (hasCanonicalArmRest) {
-        const adaptRad = computeCanonicalArmAdaptRad(role);
-        if (Math.abs(adaptRad) > 0.002) {
-          _qStep.setFromAxisAngle(CHAR_Z, adaptRad);
-          qDeltaChar.multiply(_qStep);
-        }
-        return;
+      const adaptRad = this.computeCanonicalArmAdaptRad(
+        role,
+        effectiveCanonicalArmRestDeg!,
+        isMixamoSource
+      );
+      if (Math.abs(adaptRad) > 0.002) {
+        // Right-multiply CHAR_Z bind-to-neutral frame conversion BEFORE the keyframe rotation
+        // so forward/back swing and overhead raises never collapse into axial twist or A-pose.
+        _qStep.setFromAxisAngle(CHAR_Z, adaptRad);
+        qDeltaChar.multiply(_qStep);
       }
-
-      if (!isBuiltinLibraryPreset) return;
-      const extraSpreadDeg =
-        this.settings.armRelaxAngle > 10
-          ? preset.slot === 'run'
-            ? 16
-            : preset.slot === 'walk'
-            ? 10
-            : 0
-          : 0;
-      const relaxRoll = this.getArmRelaxRoll(role, preset.slot, extraSpreadDeg);
-      if (Math.abs(relaxRoll) < 0.001) return;
-      _euler.setFromQuaternion(qDeltaChar, 'XYZ');
-      const pitchDeg = Math.abs(THREE.MathUtils.radToDeg(_euler.x));
-      const rollDeg = Math.abs(THREE.MathUtils.radToDeg(_euler.z));
-      // Taper arm-hang relax smoothly off when arm raises overhead (wave/cheer/yawn)
-      const raiseTaper = THREE.MathUtils.clamp(1 - Math.max(0, pitchDeg - 38) / 70, 0, 1);
-      const rollTaper = rollDeg < 22 ? 1 : 0.4;
-      const factor = raiseTaper * rollTaper;
-      if (factor <= 0.01) return;
-      const roleInvert = this.settings.invertedRoles?.[role] ? -1 : 1;
-      _qStep.setFromAxisAngle(CHAR_Z, relaxRoll * factor * roleInvert);
-      // Apply CHAR_Z arm-lowering BEFORE keyframe swing/twist (multiply, not premultiply)
-      // so forward/back arm swing around CHAR_X does not collapse into bicep axial twist.
-      qDeltaChar.multiply(_qStep);
     };
 
     const resolveBoneKeyWithHandRule = (name: string): string => {
@@ -2377,31 +2511,26 @@ export class ProceduralRigController {
       cap.node.quaternion.copy(_qDeltaLocal).multiply(cap.restQuat);
     }
 
-    // Ensure relaxed arm hang / canonical rest adaptation on unkeyed arms
+    // Ensure canonical neutral arm hang on unkeyed upper arms
     if (hasCanonicalArmRest) {
       if (leftArmName && !appliedTargets.has(leftArmName)) {
-        const lAdapt = computeCanonicalArmAdaptRad('leftUpperArm');
+        const lAdapt = this.computeCanonicalArmAdaptRad(
+          'leftUpperArm',
+          effectiveCanonicalArmRestDeg!,
+          isMixamoSource
+        );
         if (Math.abs(lAdapt) > 0.002) {
           this.applyCharSpacePose('leftUpperArm', 0, 0, lAdapt, false);
         }
       }
       if (rightArmName && !appliedTargets.has(rightArmName)) {
-        const rAdapt = computeCanonicalArmAdaptRad('rightUpperArm');
+        const rAdapt = this.computeCanonicalArmAdaptRad(
+          'rightUpperArm',
+          effectiveCanonicalArmRestDeg!,
+          isMixamoSource
+        );
         if (Math.abs(rAdapt) > 0.002) {
           this.applyCharSpacePose('rightUpperArm', 0, 0, rAdapt, true);
-        }
-      }
-    } else if (isBuiltinLibraryPreset) {
-      if (leftArmName && !appliedTargets.has(leftArmName)) {
-        const lRelax = this.getArmRelaxRoll('leftUpperArm', preset.slot);
-        if (Math.abs(lRelax) > 0.001) {
-          this.applyCharSpacePose('leftUpperArm', 0, 0, lRelax, false);
-        }
-      }
-      if (rightArmName && !appliedTargets.has(rightArmName)) {
-        const rRelax = this.getArmRelaxRoll('rightUpperArm', preset.slot);
-        if (Math.abs(rRelax) > 0.001) {
-          this.applyCharSpacePose('rightUpperArm', 0, 0, rRelax, true);
         }
       }
     }
@@ -2455,19 +2584,41 @@ export class ProceduralRigController {
 
   /**
    * Captures the character's current live bone rotations back into a serializable BonePoseAngles map.
-   * Works whether the character is currently driven by an embedded clip or procedural animation!
+   * When `canonicalArmRestDeg` is provided, strips off the rig's neutral arm-hang frame adaptation
+   * on upper arms so re-applying the captured keyframe never double-rotates the shoulders.
    */
-  public captureCurrentCharSpacePose(): {
+  public captureCurrentCharSpacePose(
+    canonicalArmRestDeg?: number,
+    isMixamoSource = false
+  ): {
     bones: Record<string, BonePoseAngles>;
     hipsOffsetY: number;
   } {
     const bones: Record<string, BonePoseAngles> = {};
+    const leftArmName = this.settings.boneMap.leftUpperArm;
+    const rightArmName = this.settings.boneMap.rightUpperArm;
+    const hasCanonical = typeof canonicalArmRestDeg === 'number';
+
     this.allBones.forEach((cap, name) => {
       _qDeltaLocal.copy(cap.node.quaternion).multiply(cap.restQuatInv);
       _qDeltaChar
         .copy(cap.parentCharQuat)
         .multiply(_qDeltaLocal)
         .multiply(cap.parentCharQuatInv);
+      if (hasCanonical && (name === leftArmName || name === rightArmName)) {
+        const role: 'leftUpperArm' | 'rightUpperArm' =
+          name === leftArmName ? 'leftUpperArm' : 'rightUpperArm';
+        const adaptRad = this.computeCanonicalArmAdaptRad(
+          role,
+          canonicalArmRestDeg!,
+          isMixamoSource
+        );
+        if (Math.abs(adaptRad) > 0.002) {
+          // Since playback computes qDeltaChar_live = qKey * qAdapt, recover qKey = qDeltaChar_live * qAdapt^-1
+          _qStep.setFromAxisAngle(CHAR_Z, -adaptRad);
+          _qDeltaChar.multiply(_qStep);
+        }
+      }
       _euler.setFromQuaternion(_qDeltaChar, 'XYZ');
       const rx = roundHalfDeg(THREE.MathUtils.radToDeg(_euler.x));
       const ry = roundHalfDeg(THREE.MathUtils.radToDeg(_euler.y));
@@ -2566,7 +2717,9 @@ export class ProceduralRigController {
    */
   public computePoseSkeletonSegments(
     bones: Record<string, BonePoseAngles>,
-    hipsOffsetY = 0
+    hipsOffsetY = 0,
+    canonicalArmRestDeg?: number,
+    isMixamoSource = false
   ): { linePositions: number[]; jointPositions: number[] } {
     // Save live transforms
     const saved = new Map<string, { q: THREE.Quaternion; p: THREE.Vector3 }>();
@@ -2578,7 +2731,7 @@ export class ProceduralRigController {
     });
 
     // Apply reference pose and compute world positions
-    this.applyPoseSnapshot(bones, hipsOffsetY);
+    this.applyPoseSnapshot(bones, hipsOffsetY, undefined, canonicalArmRestDeg, isMixamoSource);
     this.charRoot.updateWorldMatrix(true, true);
 
     const linePositions: number[] = [];
@@ -2971,11 +3124,14 @@ export class ProceduralRigController {
 
     // 0. Motion Editor Pose Snapshot (direct interactive joint posing)
     if (this.testOverride && this.testOverride.kind === 'poseSnapshot') {
+      this.hasLivePoseForTransition = false;
+      this.transitionDuration = 0;
       this.applyPoseSnapshot(
         this.testOverride.bones,
         this.testOverride.hipsOffsetY ?? 0,
         this.testOverride.hipsHeightRef,
-        this.testOverride.canonicalArmRestDeg
+        this.testOverride.canonicalArmRestDeg,
+        this.testOverride.isMixamoSource ?? false
       );
       return;
     }
@@ -3010,6 +3166,8 @@ export class ProceduralRigController {
         this.previewHoldElapsed = 0;
         this.previewTimeNorm = THREE.MathUtils.clamp(this.testOverride.timeNorm, 0, 1);
       }
+      this.hasLivePoseForTransition = false;
+      this.transitionDuration = 0;
       this.applyCustomPresetAtTime(preset, this.previewTimeNorm, true);
       this.drinkPropVisible = preset.slot === 'drink';
       this.drinkSipWeight = 0;
@@ -3134,16 +3292,25 @@ export class ProceduralRigController {
       return;
     }
 
-    // 1a. Runtime Logic Custom Keyframe Animation (with full quaternion + hips Y smoothing, head tracking, and overlays)
+    // 1a. Runtime Logic Custom Keyframe Animation (with smoothstep SLERP crossfade, head tracking, and overlays)
     if (!this.testOverride && this.runtimeLogicPreset) {
-      const { preset, elapsed } = this.runtimeLogicPreset;
+      const { preset, elapsed, fadeSec } = this.runtimeLogicPreset;
+      const defaultIn = preset.sourceType === 'mixamo' ? 0.28 : 0.22;
+      const defaultOut = preset.sourceType === 'mixamo' ? 0.3 : 0.24;
+      this.prepareRuntimeTransition(
+        `logic:${preset.id}`,
+        fadeSec ?? preset.blendInSec ?? defaultIn,
+        preset.blendOutSec ?? defaultOut
+      );
       const dur = Math.max(0.15, preset.duration);
       const rawNorm = elapsed / dur;
       const tNorm = preset.loop ? rawNorm % 1 : Math.min(1, rawNorm);
       this.applyCustomPresetAtTime(preset, tNorm);
       this.drinkPropVisible = preset.slot === 'drink';
       this.drinkSipWeight = 0;
-      this.smoothLiveBoneQuaternions(clampedDt, 18);
+      this.applyActivePoseTransition(clampedDt);
+      this.smoothLiveBoneQuaternions(clampedDt, this.transitionDuration > 0 ? 28 : 18);
+      this.hasLivePoseForTransition = true;
       return;
     }
 
@@ -3151,11 +3318,29 @@ export class ProceduralRigController {
     if (!this.testOverride) {
       const customPreset = this.getDefaultPresetForSlot(slot);
       if (customPreset) {
+        const isSnappySlot =
+          slot === 'attack' || slot === 'swing' || slot === 'jump' || slot === 'hurt';
+        const defaultIn =
+          customPreset.sourceType === 'mixamo'
+            ? isSnappySlot
+              ? 0.16
+              : 0.26
+            : isSnappySlot
+            ? 0.12
+            : 0.22;
+        const defaultOut = customPreset.sourceType === 'mixamo' ? 0.28 : 0.22;
+        this.prepareRuntimeTransition(
+          `preset:${slot}:${customPreset.id}`,
+          customPreset.blendInSec ?? defaultIn,
+          customPreset.blendOutSec ?? defaultOut
+        );
         const dur = Math.max(0.15, customPreset.duration);
         const rawNorm = this.slotElapsed / dur;
         const tNorm = customPreset.loop ? rawNorm % 1 : Math.min(1, rawNorm);
         this.applyCustomPresetAtTime(customPreset, tNorm);
-        this.smoothLiveBoneQuaternions(clampedDt, 18);
+        this.applyActivePoseTransition(clampedDt);
+        this.smoothLiveBoneQuaternions(clampedDt, this.transitionDuration > 0 ? 28 : 18);
+        this.hasLivePoseForTransition = true;
         return;
       }
     }
@@ -3236,7 +3421,10 @@ export class ProceduralRigController {
       this.applyCharSpacePose('rightUpperLeg', 0.3 - sway * 0.16, 0, 0.06, true);
       this.applyCharSpacePose('leftLowerLeg', 0.38, 0, 0, false);
       this.applyCharSpacePose('rightLowerLeg', 0.48, 0, 0, true);
-      this.smoothLiveBoneQuaternions(clampedDt, 14);
+      this.prepareRuntimeTransition('override:glide', 0.2, 0.22);
+      this.applyActivePoseTransition(clampedDt);
+      this.smoothLiveBoneQuaternions(clampedDt, this.transitionDuration > 0 ? 24 : 14);
+      this.hasLivePoseForTransition = true;
       return;
     }
 
@@ -3267,7 +3455,10 @@ export class ProceduralRigController {
       this.applyCharSpacePose('rightUpperLeg', stride + 0.06, 0, 0, true);
       this.applyCharSpacePose('leftLowerLeg', kneeL, 0, 0, false);
       this.applyCharSpacePose('rightLowerLeg', kneeR, 0, 0, true);
-      this.smoothLiveBoneQuaternions(clampedDt, 18);
+      this.prepareRuntimeTransition('override:block', 0.14, 0.18);
+      this.applyActivePoseTransition(clampedDt);
+      this.smoothLiveBoneQuaternions(clampedDt, this.transitionDuration > 0 ? 26 : 18);
+      this.hasLivePoseForTransition = true;
       return;
     }
 
@@ -3300,8 +3491,20 @@ export class ProceduralRigController {
     }
 
     // 4. Full Procedural Humanoid Animations for Gameplay & Preview
+    // Share one driver key for walk/run so stride phase & runBlend remain seamless while
+    // Idle <-> Mixamo <-> Actions crossfade smoothly with zero snap.
+    const procDriverKey = slot === 'walk' || slot === 'run' ? 'proc:loco' : `proc:${slot}`;
+    const isSnappyProc =
+      slot === 'attack' || slot === 'swing' || slot === 'jump' || slot === 'hurt';
+    this.prepareRuntimeTransition(
+      procDriverKey,
+      isSnappyProc ? 0.12 : 0.2,
+      isSnappyProc ? 0.18 : 0.22
+    );
     const lambda = this.evaluateProceduralSlotRaw(slot, this.elapsed, clampedDt, speed);
-    this.smoothLiveBoneQuaternions(clampedDt, lambda);
+    this.applyActivePoseTransition(clampedDt);
+    this.smoothLiveBoneQuaternions(clampedDt, this.transitionDuration > 0 ? Math.max(lambda, 26) : lambda);
+    this.hasLivePoseForTransition = true;
   }
 
   /**

@@ -447,6 +447,7 @@ export type HeroSkillId =
   | 'elementalWard'
   | 'giantSlayer'
   | 'acrobat'
+  | 'applePicker'
   | 'frostBitten'
   | 'heatExhausted'
   | 'heavyArmorClumsy'
@@ -500,6 +501,8 @@ export interface HeroProfileConfig {
   bio?: string;
   stats: HeroStatsConfig;
   skills: HeroSkillId[];
+  /** Default species skills the creator explicitly toggled off in Hero Inspector. */
+  disabledDefaultSkills?: HeroSkillId[];
   terrain: HeroTerrainAffinities;
   temperature: HeroTemperatureProfile;
   enemies: HeroEnemyMatchups;

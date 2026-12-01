@@ -11,7 +11,7 @@ import {
   MisfitAbilityCatalog,
   PresetLibrary,
 } from '../../data/registries';
-import { resolveHeroProfile } from '../../data/heroTraits';
+import { applyHeroAssetSkillDefaults, resolveHeroProfile } from '../../data/heroTraits';
 import {
   resolveEffectiveAutoHeadFocus,
   resolveEffectiveStrollSkill,
@@ -65,7 +65,7 @@ export const CastStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   const heroCustomAsset = currentProject.heroCustomAssetId
     ? store.customAssets.find((a) => a.id === currentProject.heroCustomAssetId)
     : null;
-  const heroProfile = resolveHeroProfile(currentProject);
+  const heroProfile = resolveHeroProfile(currentProject, store.customAssets);
   const heroSelected = focusedTarget === 'hero' || !currentEntity;
 
   return (
@@ -456,12 +456,15 @@ export const CastStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               <div className="flex flex-wrap items-center gap-2">
                 <select
                   value={currentProject.heroCustomAssetId ?? ''}
-                  onChange={(e) =>
-                    store.updateProject('change hero 3D model', (p) => ({
-                      ...p,
-                      heroCustomAssetId: e.target.value || undefined,
-                    }))
-                  }
+                  onChange={(e) => {
+                    const chosenId = e.target.value || undefined;
+                    const chosenAsset = chosenId
+                      ? store.customAssets.find((a) => a.id === chosenId) ?? null
+                      : null;
+                    store.updateProject('change hero 3D model', (p) =>
+                      applyHeroAssetSkillDefaults(p, chosenAsset)
+                    );
+                  }}
                   className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-[#1F2430] text-xs font-bold border border-slate-200/60 dark:border-white/[0.08]"
                 >
                   <option value="">Native Look ({currentProject.heroBody})</option>

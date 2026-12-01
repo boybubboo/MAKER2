@@ -190,6 +190,7 @@ import {
   type CustomModelInstance,
 } from '../../three/gltfAssetManager';
 import {
+  isStorybookBluebirdHero,
   resolveEffectiveAutoHeadFocus,
   resolveEffectiveStrollSkill,
 } from '../../data/storybookAnimalSkills';
@@ -572,6 +573,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       | 'carryingBoulder'
       | 'wallTorch'
       | 'treeFruit'
+      | 'fallenApple'
       | 'choppingLog'
       | 'pullLever'
       | 'pullRope'
@@ -1465,7 +1467,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
 
   // Derived hero profile + wearable/held bonuses for display in InventoryModal
   const heroBonusStats = useMemo(() => {
-    const profile = resolveHeroProfile(currentProject);
+    const profile = resolveHeroProfile(currentProject, store.customAssets);
     const skills = new Set(profile.skills);
     let maxHpBonus = 0;
     let attackPower =
@@ -1603,7 +1605,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
     vultureExitQueued: false,
     carResetQueued: false,
     dashQueued: false,
-    emoteType: '' as '' | 'wave' | 'dance',
+    emoteType: '' as '' | 'wave' | 'dance' | 'pickFruit',
     emoteTimer: 0,
     cameraYaw:
       resolvedCamMode === 'front' || resolvedCamMode === 'heroFront' || resolvedCamMode === 'sideScroll'
@@ -2357,6 +2359,42 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
     const sonarRingGeo = new THREE.RingGeometry(0.75, 1.08, 36);
     sonarRingGeo.rotateX(-Math.PI / 2);
     const revealBeaconGeo = new THREE.CylinderGeometry(0.18, 0.42, 11, 10, 1, true);
+    interface FallenAppleItem {
+      group: THREE.Group;
+      x: number;
+      y: number;
+      z: number;
+      vx: number;
+      vy: number;
+      vz: number;
+      spinX: number;
+      spinZ: number;
+      delay: number;
+      bounces: number;
+      settled: boolean;
+      age: number;
+      label: string;
+      collected: boolean;
+    }
+    const fallenApples: FallenAppleItem[] = [];
+    const fallenAppleBodyGeo = new THREE.SphereGeometry(0.125, 12, 10);
+    const fallenAppleStemGeo = new THREE.CylinderGeometry(0.011, 0.015, 0.075, 5);
+    const fallenAppleLeafGeo = new THREE.ConeGeometry(0.044, 0.095, 4);
+    const fallenAppleBodyMat = new THREE.MeshStandardMaterial({
+      color: '#E0312A',
+      emissive: '#260604',
+      emissiveIntensity: 0.45,
+      roughness: 0.34,
+      metalness: 0.05,
+    });
+    const fallenAppleStemMat = new THREE.MeshStandardMaterial({
+      color: '#5A3A1E',
+      roughness: 0.85,
+    });
+    const fallenAppleLeafMat = new THREE.MeshStandardMaterial({
+      color: '#4FA838',
+      roughness: 0.65,
+    });
     let islandAbort: AbortController | null = null;
     let islandHandlesRef: IslandSceneHandles | null = null;
     let currentAtmoRef: ComputedAtmosphere | null = null;
@@ -3053,7 +3091,11 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         const wy = sampleLevelHeight(activeLevel, wx, wz);
         const extraY = ent.kind === 'platform' ? PlatformMotion.hover(ent.platformPreset) : 0;
         const elevY = ent.elevationY ?? 0;
-        mesh.position.set(wx, wy + extraY + elevY, wz);
+        const treeRootSink =
+          ent.canopyTree
+            ? ((mesh.userData.rootSinkLocal as number | undefined) ?? 0) * ent.scale
+            : 0;
+        mesh.position.set(wx, wy + extraY + elevY - treeRootSink, wz);
         scene.add(mesh);
 
         const baddieRig = (mesh.userData.baddieRig as BaddieRig | undefined) ?? null;
@@ -4450,6 +4492,76 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       const fallingTrees: FallingTreeAnim[] = [];
       const _treeDummy = new THREE.Object3D();
 
+      // Physical 3D oak apples shaken loose from canopies -> bounce onto the grass -> pick up!
+      const _tmpFruitInstMat = new THREE.Matrix4();
+      const _tmpFruitWorldMat = new THREE.Matrix4();
+      const _tmpFruitPos = new THREE.Vector3();
+      const _tmpFruitScale = new THREE.Vector3();
+      const spawnFallenApple = (
+        ax: number,
+        ay: number,
+        az: number,
+        treeX: number,
+        treeZ: number,
+        delaySec: number,
+        label: string
+      ) => {
+        const grp = new THREE.Group();
+        const body = new THREE.Mesh(fallenAppleBodyGeo, fallenAppleBodyMat);
+        body.scale.set(1, 0.92, 1);
+        body.castShadow = true;
+        body.receiveShadow = true;
+        grp.add(body);
+        const stem = new THREE.Mesh(fallenAppleStemGeo, fallenAppleStemMat);
+        stem.position.set(0, 0.125, 0);
+        stem.rotation.z = 0.14;
+        grp.add(stem);
+        const leaf = new THREE.Mesh(fallenAppleLeafGeo, fallenAppleLeafMat);
+        leaf.position.set(0.042, 0.145, 0.015);
+        leaf.rotation.set(0.25, 0.3, -0.95);
+        grp.add(leaf);
+
+        let rx = ax - treeX;
+        let rz = az - treeZ;
+        const rLen = Math.hypot(rx, rz);
+        if (rLen < 0.25) {
+          const ang = Math.random() * Math.PI * 2;
+          rx = Math.cos(ang);
+          rz = Math.sin(ang);
+        } else {
+          rx /= rLen;
+          rz /= rLen;
+        }
+        const outSpeed = 1.15 + Math.random() * 1.15;
+        const tangSpeed = (Math.random() - 0.5) * 0.7;
+        const startX = ax + rx * 0.12;
+        const startZ = az + rz * 0.12;
+        grp.position.set(startX, ay, startZ);
+        grp.rotation.set(
+          (Math.random() - 0.5) * 0.6,
+          Math.random() * Math.PI * 2,
+          (Math.random() - 0.5) * 0.6
+        );
+        scene.add(grp);
+        fallenApples.push({
+          group: grp,
+          x: startX,
+          y: ay,
+          z: startZ,
+          vx: rx * outSpeed - rz * tangSpeed,
+          vy: 0.55 + Math.random() * 0.95,
+          vz: rz * outSpeed + rx * tangSpeed,
+          spinX: (Math.random() - 0.5) * 7.5,
+          spinZ: (Math.random() - 0.5) * 7.5,
+          delay: delaySec,
+          bounces: 0,
+          settled: false,
+          age: 0,
+          label,
+          collected: false,
+        });
+      };
+
       // Dynamic expanding water ripples (used for fishing bait splash, waiting pulse, fish bite & leap)
       const ripplePoolGeo = new THREE.RingGeometry(0.18, 0.3, 24);
       ripplePoolGeo.rotateX(-Math.PI / 2);
@@ -4675,8 +4787,11 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
 
       const runInit = roguelikeRunRef.current;
       const initRelicMods = isRoguelikeLevel ? aggregateRelicModifiers(runInit.activeRelics) : null;
-      const heroProfile = resolveHeroProfile(activeProject);
+      const heroProfile = resolveHeroProfile(activeProject, activeAssets);
       const heroSkillSet = new Set(heroProfile.skills);
+      const isBluebirdHero = isStorybookBluebirdHero(activeProject, activeAssets);
+      const hasApplePickerSkill =
+        heroSkillSet.has('applePicker') || enabledSet.has('pickFruit') || isBluebirdHero;
       const maxStamina = Math.max(40, Math.round(heroProfile.stats.staminaMax));
       const baseStartMaxHealth = isRoguelikeLevel
         ? Math.max(
@@ -6563,7 +6678,10 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 if (tr.chopped) continue;
                 const d = Math.hypot(tr.x - heroX, tr.z - heroZ);
                 const trunkReach = Math.max(0.85, tr.size * 0.48) + 0.72;
-                const crownY = tr.y + Math.max(2.6, tr.size * 2.8);
+                const crownY =
+                  tr.canopyBottomOffsetY != null
+                    ? tr.y + Math.max(2.8, tr.canopyBottomOffsetY + 0.65)
+                    : tr.y + Math.max(2.6, tr.size * 2.8);
                 if (d <= trunkReach && heroY >= tr.y - 0.4 && heroY <= crownY + 0.25) {
                   climbCandidate = {
                     kind: 'tree',
@@ -6636,8 +6754,16 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             }
           }
 
+          const climbingFruitTreeNow = Boolean(
+            isClimbing &&
+              climbKind === 'tree' &&
+              climbingTree &&
+              !climbingTree.chopped &&
+              climbingTree.hasFruit &&
+              (climbingTree.fruitCount ?? 0) > 0
+          );
           const climbPromptKey = isClimbing
-            ? `active:${climbKind}`
+            ? `active:${climbingFruitTreeNow ? 'fruitTree' : climbKind}`
             : climbCandidate
             ? `near:${climbCandidate.label}`
             : '';
@@ -6645,12 +6771,13 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             lastClimbPromptKey = climbPromptKey;
             if (isClimbing) {
               setClimbPrompt({
-                label:
-                  climbKind === 'tree'
-                    ? 'Tree'
-                    : climbKind === 'mountain'
-                    ? 'Rockface'
-                    : climbCandidate?.label || 'Climbable',
+                label: climbingFruitTreeNow
+                  ? 'Fruit Tree (climb into canopy)'
+                  : climbKind === 'tree'
+                  ? 'Tree'
+                  : climbKind === 'mountain'
+                  ? 'Rockface'
+                  : climbCandidate?.label || 'Climbable',
                 active: true,
               });
             } else if (climbCandidate) {
@@ -6764,7 +6891,9 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   (inp.keys.has('KeyS') || inp.keys.has('ArrowDown') ? 1 : 0)
                 : THREE.MathUtils.clamp(-moveZ, -1, 1);
             const sideInput = THREE.MathUtils.clamp(moveX, -1, 1);
-            const climbSpeed = 3.8 * heroEnvEval.climbSpeedMult * energySpeedMult;
+            const fruitClimbBoost =
+              climbKind === 'tree' && hasApplePickerSkill && climbingTree?.hasFruit ? 1.38 : 1.0;
+            const climbSpeed = 3.8 * heroEnvEval.climbSpeedMult * energySpeedMult * fruitClimbBoost;
 
             if (climbingMonkeyBars) {
               heroY = THREE.MathUtils.damp(heroY, monkeyBarHoldY, 16, dt);
@@ -6817,7 +6946,16 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             jumpsUsed = 0;
             isSwimming = false;
             isClimbingStairs = false;
-            stamina = Math.max(0, stamina - (Math.abs(vertInput) > 0.1 ? 6 : 1.5) * heroEnvEval.staminaDrainMult * dt);
+            const fruitStaminaScale =
+              climbKind === 'tree' && hasApplePickerSkill && climbingTree?.hasFruit ? 0.35 : 1.0;
+            stamina = Math.max(
+              0,
+              stamina -
+                (Math.abs(vertInput) > 0.1 ? 6 : 1.5) *
+                  heroEnvEval.staminaDrainMult *
+                  fruitStaminaScale *
+                  dt
+            );
             energy = Math.max(0, energy - 0.45 * dt);
 
             if (inp.jumpQueued) {
@@ -6853,10 +6991,16 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               heroY = sampleLevelHeight(activeLevel, heroX, heroZ);
               isClimbing = false;
             } else if (vertInput > 0.1 && heroY >= climbMaxY) {
-              heroX += Math.sin(heroYaw) * 0.55;
-              heroZ += Math.cos(heroYaw) * 0.55;
-              isClimbing = false;
-              heroVelY = 2.4;
+              if (climbKind === 'tree' && climbingTree && !climbingTree.chopped && climbingTree.hasFruit) {
+                // Perch securely inside the oak canopy so the hero can shake apples loose with E / Alt / Use,
+                // then climb back down (S / Down) or jump/glide down (Space) to pick them up!
+                heroY = climbMaxY;
+              } else {
+                heroX += Math.sin(heroYaw) * 0.55;
+                heroZ += Math.cos(heroYaw) * 0.55;
+                isClimbing = false;
+                heroVelY = 2.4;
+              }
             } else if (climbKind === 'mountain') {
               const aheadSlopeH = sampleLevelHeight(
                 activeLevel,
@@ -8149,7 +8293,11 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               heroCustom.setAction(vicSlot, 0.12);
             } else if (inp.emoteTimer > 0) {
               const emSlot: CustomClipSlot =
-                inp.emoteType === 'wave' || inp.emoteType === 'dance' ? inp.emoteType : 'interact';
+                inp.emoteType === 'wave' ||
+                inp.emoteType === 'dance' ||
+                inp.emoteType === 'pickFruit'
+                  ? inp.emoteType
+                  : 'interact';
               const hasEmote = resolveMotionPresetForRuntime({
                 slot: emSlot,
                 actorCategory: 'hero',
@@ -8675,6 +8823,14 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 heroRig.group.position.y += Math.abs(Math.sin(gameElapsed * 8)) * 0.25;
                 targetArmLZ = 1.2 - Math.sin(gameElapsed * 8) * 0.5;
                 targetArmRZ = -1.2 + Math.sin(gameElapsed * 8) * 0.5;
+              } else if (inp.emoteType === 'pickFruit') {
+                const pluckWave = Math.sin(gameElapsed * 9);
+                targetArmRX = -2.45 + pluckWave * 0.28;
+                targetArmRZ = -0.22;
+                targetForearmRX = -0.35 + Math.abs(pluckWave) * 0.25;
+                targetArmLX = -1.65 - pluckWave * 0.18;
+                targetArmLZ = 0.24;
+                targetHeadX = -0.38;
               } else if (heldTool === 'bow') {
                 // Relaxed bow carry at left side ready to raise and draw smoothly
                 targetArmLX = -0.46 - stride * 0.22;
@@ -8826,6 +8982,8 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               ? 'wave'
               : inp.emoteTimer > 0 && inp.emoteType === 'dance'
               ? 'dance'
+              : inp.emoteTimer > 0 && inp.emoteType === 'pickFruit'
+              ? 'pickFruit'
               : isSwimming
               ? 'swim'
               : isHeroAirborne
@@ -9498,6 +9656,12 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                     for (const be of bestTree.batchedEntries) {
                       hideBatchEntry(be, bestTree.x, bestTree.y - 60, bestTree.z);
                     }
+                    if (bestTree.fruitMeshes) {
+                      for (const fm of bestTree.fruitMeshes) fm.visible = false;
+                    }
+                    if (bestTree.fruitStemMesh) {
+                      bestTree.fruitStemMesh.visible = false;
+                    }
                   } else {
                     _treeDummy.position.set(bestTree.x, bestTree.y - 50, bestTree.z);
                     _treeDummy.scale.set(0, 0, 0);
@@ -9948,12 +10112,12 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             }
           }
 
-          // Update shaken trees (tactile woodchop wobble!)
+          // Update shaken trees (tactile woodchop wobble & lively canopy shake!)
           for (const tr of islandHandles.choppableTrees) {
             if (tr.chopped || tr.shakeTimer <= 0) continue;
             tr.shakeTimer = Math.max(0, tr.shakeTimer - dt);
-            const frac = tr.shakeTimer / 0.34;
-            const wobble = Math.sin(frac * Math.PI * 3.5) * frac * 0.12;
+            const amp = Math.min(1, tr.shakeTimer / 0.38);
+            const wobble = Math.sin(tr.shakeTimer * 28) * amp * 0.088;
             if (tr.treeGroup) {
               tr.treeGroup.rotation.set(
                 tr.shakeDirZ * wobble,
@@ -10022,6 +10186,61 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               disposeObject3D(ft.mesh);
               fallingTrees.splice(i, 1);
               showToast('Tree felled! Pick up the Wood Logs.');
+            }
+          }
+
+          // Update falling 3D oak apples shaken from canopies (staggered drop -> gravity -> soft bounces -> rest on grass!)
+          for (let i = fallenApples.length - 1; i >= 0; i--) {
+            const ap = fallenApples[i];
+            if (ap.collected) {
+              scene.remove(ap.group);
+              fallenApples.splice(i, 1);
+              continue;
+            }
+            if (ap.delay > 0) {
+              ap.delay -= dt;
+              ap.group.position.set(
+                ap.x + Math.sin(ap.delay * 42 + i) * 0.025,
+                ap.y,
+                ap.z + Math.cos(ap.delay * 38 + i) * 0.025
+              );
+              continue;
+            }
+            if (!ap.settled) {
+              ap.vy -= 15.0 * dt;
+              ap.x += ap.vx * dt;
+              ap.y += ap.vy * dt;
+              ap.z += ap.vz * dt;
+              ap.group.rotation.x += ap.spinX * dt;
+              ap.group.rotation.z += ap.spinZ * dt;
+              const groundY = sampleLevelHeight(activeLevel, ap.x, ap.z) + 0.115;
+              if (ap.y <= groundY) {
+                ap.y = groundY;
+                if (ap.bounces === 0) {
+                  AudioEngine.playSound('step');
+                  worldInteract?.spawnDebrisBurst(ap.x, groundY + 0.05, ap.z, 'leaf', 3, 1.8);
+                }
+                if (ap.bounces < 2 && Math.abs(ap.vy) > 1.35) {
+                  ap.bounces++;
+                  ap.vy = Math.abs(ap.vy) * 0.34;
+                  ap.vx *= 0.52;
+                  ap.vz *= 0.52;
+                  ap.spinX *= 0.45;
+                  ap.spinZ *= 0.45;
+                } else {
+                  ap.settled = true;
+                  ap.vx = 0;
+                  ap.vy = 0;
+                  ap.vz = 0;
+                  ap.group.rotation.x *= 0.25;
+                  ap.group.rotation.z *= 0.25;
+                }
+              }
+              ap.group.position.set(ap.x, ap.y, ap.z);
+            } else {
+              ap.age += dt;
+              const groundY = sampleLevelHeight(activeLevel, ap.x, ap.z) + 0.115;
+              ap.group.position.set(ap.x, groundY + Math.sin(ap.age * 2.8 + i) * 0.012, ap.z);
             }
           }
 
@@ -11045,60 +11264,200 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             }
           }
 
-          // Priority 2: Pick fruit directly from the tree canopy while climbing a fruit tree!
-          const canPickTreeFruitNow = Boolean(
+          // Priority 2A: Climb into an oak canopy & press Use / E / Alt to shake apples loose!
+          const canopyReachY =
+            climbingTree && climbingTree.canopyBottomOffsetY != null
+              ? climbingTree.y + Math.max(2.2, climbingTree.canopyBottomOffsetY - 1.05)
+              : climbingTree
+              ? climbingTree.y + 1.85
+              : 9999;
+          const canShakeCanopyNow = Boolean(
             isClimbing &&
               climbKind === 'tree' &&
               climbingTree &&
               !climbingTree.chopped &&
               climbingTree.hasFruit &&
               (climbingTree.fruitCount ?? 0) > 0 &&
-              heroY >= climbingTree.y + 1.35
+              heroY >= canopyReachY
           );
-          if (didInteract && !interactConsumed && canPickTreeFruitNow && climbingTree) {
+
+          if (didInteract && !interactConsumed && canShakeCanopyNow && climbingTree) {
             interactConsumed = true;
             const prevCount = climbingTree.fruitCount ?? 1;
-            climbingTree.fruitCount = Math.max(0, prevCount - 1);
-            // Physically remove individual 3D apples/fruits from the canopy InstancedMesh as they are picked!
+            const fruitLabel = climbingTree.fruitLabel || 'Oak Apple';
+            // Play the hero's canopy shake / pick fruit motion & rustle the oak crown vigorously!
+            inp.emoteType = 'pickFruit';
+            inp.emoteTimer = 1.2;
+            const fdx = climbingTree.x - heroX;
+            const fdz = climbingTree.z - heroZ;
+            const fDist = Math.hypot(fdx, fdz);
+            if (fDist > 0.05) {
+              heroYaw = Math.atan2(fdx, fdz);
+              climbingTree.shakeDirX = fdx / fDist;
+              climbingTree.shakeDirZ = fdz / fDist;
+            }
+            climbingTree.shakeTimer = Math.max(climbingTree.shakeTimer, 0.72);
+
+            // Detach all remaining canopy apples at their exact 3D world positions & drop them to the ground!
+            let droppedCount = 0;
+            climbingTree.treeGroup?.updateMatrixWorld(true);
             if (climbingTree.fruitMeshes && climbingTree.fruitMeshes.length > 0) {
-              const totalInst = climbingTree.fruitTotalInstances ?? 0;
-              const prevPicked = climbingTree.fruitPickedCount ?? 0;
-              const remainingBefore = Math.max(1, prevCount);
-              const hideSpan = Math.max(1, Math.ceil((totalInst - prevPicked) / remainingBefore));
-              const endHide = Math.min(totalInst, prevPicked + hideSpan);
-              let cursor = 0;
+              const primaryIm = climbingTree.fruitMeshes[0];
+              primaryIm.updateMatrixWorld(true);
+              for (let idx = 0; idx < primaryIm.count; idx++) {
+                primaryIm.getMatrixAt(idx, _tmpFruitInstMat);
+                _tmpFruitScale.setFromMatrixScale(_tmpFruitInstMat);
+                if (_tmpFruitScale.lengthSq() <= 1e-6) continue;
+                _tmpFruitWorldMat.multiplyMatrices(primaryIm.matrixWorld, _tmpFruitInstMat);
+                _tmpFruitPos.setFromMatrixPosition(_tmpFruitWorldMat);
+                spawnFallenApple(
+                  _tmpFruitPos.x,
+                  _tmpFruitPos.y,
+                  _tmpFruitPos.z,
+                  climbingTree.x,
+                  climbingTree.z,
+                  droppedCount * 0.055 + Math.random() * 0.035,
+                  fruitLabel
+                );
+                droppedCount++;
+              }
               for (let mi = 0; mi < climbingTree.fruitMeshes.length; mi++) {
                 const im = climbingTree.fruitMeshes[mi];
-                let dirty = false;
                 for (let idx = 0; idx < im.count; idx++) {
-                  if (cursor >= prevPicked && cursor < endHide) {
-                    im.setMatrixAt(idx, _fruitZeroMat);
-                    dirty = true;
-                  }
-                  cursor++;
+                  im.setMatrixAt(idx, _fruitZeroMat);
                 }
-                if (dirty) im.instanceMatrix.needsUpdate = true;
+                im.instanceMatrix.needsUpdate = true;
               }
               if (climbingTree.fruitStemMesh) {
-                let stemDirty = false;
-                for (let idx = prevPicked; idx < Math.min(endHide, climbingTree.fruitStemMesh.count); idx++) {
+                for (let idx = 0; idx < climbingTree.fruitStemMesh.count; idx++) {
                   climbingTree.fruitStemMesh.setMatrixAt(idx, _fruitZeroMat);
-                  stemDirty = true;
                 }
-                if (stemDirty) climbingTree.fruitStemMesh.instanceMatrix.needsUpdate = true;
+                climbingTree.fruitStemMesh.instanceMatrix.needsUpdate = true;
               }
-              climbingTree.fruitPickedCount = endHide;
+              climbingTree.fruitPickedCount = climbingTree.fruitTotalInstances ?? primaryIm.count;
             }
-            addItemToBag('orchard_apple', 1, false);
+
+            // Fallback spawn around the raised canopy if the oak had fruitCount without instanced meshes
+            if (droppedCount === 0 && prevCount > 0) {
+              const dropBaseY = climbingTree.y + (climbingTree.canopyBottomOffsetY ?? 4.8) + 0.55;
+              const spreadR = Math.max(1.1, climbingTree.size * 1.15);
+              for (let k = 0; k < prevCount; k++) {
+                const ang = (k / Math.max(1, prevCount)) * Math.PI * 2 + Math.random() * 0.4;
+                spawnFallenApple(
+                  climbingTree.x + Math.cos(ang) * spreadR,
+                  dropBaseY + (Math.random() - 0.5) * 0.5,
+                  climbingTree.z + Math.sin(ang) * spreadR,
+                  climbingTree.x,
+                  climbingTree.z,
+                  k * 0.06,
+                  fruitLabel
+                );
+                droppedCount++;
+              }
+            }
+
+            climbingTree.fruitCount = 0;
+            AudioEngine.playSound('whoosh');
             AudioEngine.playSound('chime');
-            worldInteract?.spawnDebrisBurst(heroX, heroY + 1.0, heroZ, 'leaf', 8, 3.8);
-            worldInteract?.spawnDebrisBurst(heroX, heroY + 0.9, heroZ, 'berry', 4, 3.2);
-            const left = climbingTree.fruitCount;
-            showToast(
-              `Picked ${climbingTree.fruitLabel || 'Sunlit Orchard Fruit'}!${
-                left > 0 ? ` (${left} left in canopy)` : ' (Tree picked clean)'
-              }`
+            const burstY = climbingTree.y + (climbingTree.canopyBottomOffsetY ?? 4.8) + 0.45;
+            worldInteract?.spawnDebrisBurst(climbingTree.x, burstY, climbingTree.z, 'leaf', 14, 4.4);
+            worldInteract?.spawnDebrisBurst(
+              climbingTree.x + 0.9,
+              burstY + 0.35,
+              climbingTree.z - 0.7,
+              'leaf',
+              8,
+              3.8
             );
+            worldInteract?.spawnDebrisBurst(
+              climbingTree.x - 0.85,
+              burstY + 0.2,
+              climbingTree.z + 0.8,
+              'leaf',
+              8,
+              3.8
+            );
+            showToast(
+              `Shook ${droppedCount} ${fruitLabel}${droppedCount === 1 ? '' : 's'} loose! Climb down to pick them up.`
+            );
+          }
+
+          // Priority 2B: Pick up fallen 3D apples on the ground (press Use / E / Alt, or walk directly over them!)
+          let nearestFallenApple: FallenAppleItem | null = null;
+          let nearestFallenAppleDist = 999;
+          let nearbyFallenAppleCount = 0;
+          if (
+            !isClimbing &&
+            !isSitting &&
+            !isSleeping &&
+            !isDriving &&
+            !worldInteract?.carriedRock &&
+            fallenApples.length > 0
+          ) {
+            for (let i = 0; i < fallenApples.length; i++) {
+              const ap = fallenApples[i];
+              if (ap.collected || ap.delay > 0) continue;
+              const groundY = sampleLevelHeight(activeLevel, ap.x, ap.z);
+              if (!ap.settled && ap.y > groundY + 0.9) continue;
+              const d = Math.hypot(ap.x - heroX, ap.z - heroZ);
+              if (Math.abs(ap.y - heroY) > 1.75) continue;
+              if (d <= 4.5) nearbyFallenAppleCount++;
+              if (d <= 2.6 && d < nearestFallenAppleDist) {
+                nearestFallenAppleDist = d;
+                nearestFallenApple = ap;
+              }
+            }
+          }
+
+          const collectFallenApples = (targets: FallenAppleItem[], playEmote: boolean) => {
+            if (targets.length === 0) return;
+            const first = targets[0];
+            for (let i = 0; i < targets.length; i++) {
+              const ap = targets[i];
+              ap.collected = true;
+              scene.remove(ap.group);
+              spawnCombatSparks(ap.x, ap.y + 0.25, ap.z, '#F87171', 6, 3.6);
+            }
+            if (playEmote) {
+              const adx = first.x - heroX;
+              const adz = first.z - heroZ;
+              if (Math.hypot(adx, adz) > 0.05) {
+                heroYaw = Math.atan2(adx, adz);
+              }
+              inp.emoteType = 'pickFruit';
+              inp.emoteTimer = 0.65;
+            }
+            addItemToBag('orchard_apple', targets.length, false);
+            AudioEngine.playSound('chime');
+            const label = first.label || 'Oak Apple';
+            showToast(
+              targets.length === 1
+                ? `Picked up ${label}!`
+                : `Picked up ${targets.length} ${label}s!`
+            );
+          };
+
+          if (nearestFallenApple) {
+            if (didInteract && !interactConsumed) {
+              interactConsumed = true;
+              const cluster: FallenAppleItem[] = [nearestFallenApple];
+              for (let i = 0; i < fallenApples.length; i++) {
+                const other = fallenApples[i];
+                if (other === nearestFallenApple || other.collected || other.delay > 0) continue;
+                if (Math.hypot(other.x - nearestFallenApple.x, other.z - nearestFallenApple.z) <= 0.95) {
+                  cluster.push(other);
+                }
+              }
+              collectFallenApples(cluster, true);
+              nearestFallenApple = null;
+            } else if (
+              nearestFallenAppleDist <= 0.78 &&
+              nearestFallenApple.settled &&
+              nearestFallenApple.age >= 0.38
+            ) {
+              collectFallenApples([nearestFallenApple], false);
+              nearestFallenApple = null;
+            }
           }
 
           // Pre-check whether hero is right next to an unopened treasure chest or door so companions
@@ -15295,6 +15654,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               | 'carryingBoulder'
               | 'wallTorch'
               | 'treeFruit'
+              | 'fallenApple'
               | 'choppingLog'
               | 'pullLever'
               | 'pullRope'
@@ -15334,11 +15694,22 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                     label: 'Field Rock',
                     detail: 'Move mouse or turn to aim · Long fast throw',
                   };
-          } else if (canPickTreeFruitNow && climbingTree) {
+          } else if (canShakeCanopyNow && climbingTree) {
+            const cnt = climbingTree.fruitCount ?? 1;
+            const lbl = climbingTree.fruitLabel || 'Oak Apple';
             nextWorldPrompt = {
               kind: 'treeFruit',
-              label: `pick ${climbingTree.fruitLabel || 'Orchard Fruit'}`,
-              detail: `${climbingTree.fruitCount ?? 1} remaining in canopy`,
+              label: 'shake Oak Canopy',
+              detail: `${cnt} ${lbl}${cnt === 1 ? '' : 's'} in canopy`,
+            };
+          } else if (nearestFallenApple) {
+            nextWorldPrompt = {
+              kind: 'fallenApple',
+              label: `pick up ${nearestFallenApple.label}`,
+              detail:
+                nearbyFallenAppleCount > 1
+                  ? `${nearbyFallenAppleCount} fallen apples nearby`
+                  : 'Or walk over to collect',
             };
           } else if (nearestInteractiveProp) {
             const ip = nearestInteractiveProp;
@@ -15669,6 +16040,8 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           hasNearbyInteractablePrev = Boolean(
             isSitting ||
               isSleeping ||
+              canShakeCanopyNow ||
+              nearestFallenApple ||
               nearestSitTarget ||
               nearestInteractiveProp ||
               isNearBenchNow ||
@@ -17078,6 +17451,13 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       scentPuffGeo.dispose();
       sonarRingGeo.dispose();
       revealBeaconGeo.dispose();
+      fallenAppleBodyGeo.dispose();
+      fallenAppleStemGeo.dispose();
+      fallenAppleLeafGeo.dispose();
+      fallenAppleBodyMat.dispose();
+      fallenAppleStemMat.dispose();
+      fallenAppleLeafMat.dispose();
+      fallenApples.length = 0;
       sunCsm?.dispose();
       sunCsm = null;
       postPipeline?.dispose();

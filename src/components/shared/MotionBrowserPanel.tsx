@@ -1,13 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CheckSquare,
   Download,
   Film,
   FolderUp,
   Link2,
   Play,
   Plus,
+  RotateCcw,
   Search,
   Sparkles,
+  Square,
   Star,
   Trash2,
   Upload,
@@ -26,7 +29,9 @@ import {
   MOTION_SLOT_METADATA,
 } from '../../data/motionLibrary';
 import {
+  getNeutralSlotForCategory,
   guessMotionCategory,
+  isMixamoPreset,
   parseMotionPackJson,
   serializeMotionPack,
 } from '../../three/mixamoMotionImporter';
@@ -55,7 +60,11 @@ interface MotionBrowserPanelProps {
   onAssignPreset: (preset: CustomMotionPreset) => void;
   onAddPresetToChain: (preset: CustomMotionPreset) => void;
   onDeletePreset: (presetId: string) => void;
-  onUpdatePresetCategory: (presetId: string, category: MotionLibraryCategory) => void;
+  onUpdatePresetMeta: (
+    presetId: string,
+    patch: { category?: MotionLibraryCategory; slot?: CustomClipSlot }
+  ) => void;
+  onDecategorizeAllMixamo?: () => void;
   onLoadSequence: (seq: { id: string; name: string; description?: string; steps: LogicChainStep[] }) => void;
   onDeleteSequence: (seqId: string) => void;
   onOpenBulkImport: () => void;
@@ -84,7 +93,7 @@ const CATEGORY_LABEL_MAP: Record<MotionLibraryCategory, string> = {
   working: 'Working',
   pleasure: 'Pleasure',
   social: 'Social',
-  custom: 'Custom',
+  custom: 'Uncategorized',
 };
 
 /**
@@ -96,22 +105,28 @@ const AnimatedMotionThumbCard: React.FC<{
   isBuiltIn: boolean;
   isActive: boolean;
   category: MotionLibraryCategory;
+  selectMode?: boolean;
+  isSelected?: boolean;
+  onToggleSelect?: () => void;
   onPreview: () => void;
   onAssign: () => void;
   onAddToChain: () => void;
   onDelete?: () => void;
-  onChangeCategory?: (cat: MotionLibraryCategory) => void;
+  onChangeMeta?: (patch: { category?: MotionLibraryCategory; slot?: CustomClipSlot }) => void;
 }> = React.memo(
   ({
     preset,
     isBuiltIn,
     isActive,
     category,
+    selectMode = false,
+    isSelected = false,
+    onToggleSelect,
     onPreview,
     onAssign,
     onAddToChain,
     onDelete,
-    onChangeCategory,
+    onChangeMeta,
   }) => {
     const cardRef = useRef<HTMLDivElement | null>(null);
     const [visible, setVisible] = useState<boolean>(false);
@@ -189,7 +204,9 @@ const AnimatedMotionThumbCard: React.FC<{
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
         className={`group flex flex-col rounded-2xl border overflow-hidden transition-all ${
-          isActive
+          isSelected
+            ? 'border-[#06B6D4] ring-2 ring-[#06B6D4]/40 bg-white dark:bg-[#1B2230]'
+            : isActive
             ? 'border-[#7C5CFF] ring-2 ring-[#7C5CFF]/30 bg-white dark:bg-[#1B1F2B]'
             : 'border-slate-200/80 dark:border-white/[0.08] bg-white dark:bg-[#171A23] hover:border-slate-300 dark:hover:border-white/20'
         }`}
@@ -197,8 +214,12 @@ const AnimatedMotionThumbCard: React.FC<{
         {/* Curved-corner animated sprite preview stage */}
         <button
           type="button"
-          onClick={onPreview}
-          title={`Preview "${preset.name}" on current character`}
+          onClick={selectMode && !isBuiltIn && onToggleSelect ? onToggleSelect : onPreview}
+          title={
+            selectMode && !isBuiltIn
+              ? `Select "${preset.name}" for batch categorization`
+              : `Preview "${preset.name}" on current character`
+          }
           className="relative aspect-square w-full overflow-hidden rounded-t-2xl bg-gradient-to-b from-[#1E2436] via-[#171C2A] to-[#111520] flex items-center justify-center focus:outline-none"
         >
           {sprite ? (
@@ -225,11 +246,23 @@ const AnimatedMotionThumbCard: React.FC<{
             </span>
           </div>
 
-          {/* Crisp category top-left color dot (non-pulsing, 6px subtle cue) */}
-          <span
-            className="pointer-events-none absolute top-2.5 left-2.5 w-2 h-2 rounded-full"
-            style={{ backgroundColor: accent }}
-          />
+          {/* Crisp category top-left color dot or batch selection box */}
+          {selectMode && !isBuiltIn ? (
+            <span
+              className={`pointer-events-none absolute top-2 left-2 w-5 h-5 rounded-md flex items-center justify-center border ${
+                isSelected
+                  ? 'bg-[#06B6D4] border-[#06B6D4] text-slate-950'
+                  : 'bg-black/60 border-white/40 text-white/80'
+              }`}
+            >
+              {isSelected ? <CheckSquare size={12} /> : <Square size={12} />}
+            </span>
+          ) : (
+            <span
+              className="pointer-events-none absolute top-2.5 left-2.5 w-2 h-2 rounded-full"
+              style={{ backgroundColor: accent }}
+            />
+          )}
 
           {onDelete && !isBuiltIn && (
             <span
@@ -267,23 +300,50 @@ const AnimatedMotionThumbCard: React.FC<{
                 : isBuiltIn
                 ? 'Built-in'
                 : 'Custom'}
-              {onChangeCategory && !isBuiltIn ? '' : ` · ${CATEGORY_LABEL_MAP[category]}`}
+              {onChangeMeta && !isBuiltIn ? '' : ` · ${CATEGORY_LABEL_MAP[category]}`}
             </div>
           </div>
 
-          {onChangeCategory && !isBuiltIn && (
-            <select
-              value={category}
-              onChange={(e) => onChangeCategory(e.target.value as MotionLibraryCategory)}
-              aria-label={`Category for ${preset.name}`}
-              className="w-full px-2 py-1 rounded-lg bg-slate-100 dark:bg-[#12151E] border border-slate-200/70 dark:border-white/[0.08] text-[10px] font-bold text-slate-700 dark:text-[#C8D0E4]"
-            >
-              {MOTION_LIBRARY_CATEGORIES.map((c) => (
-                <option key={c.id} value={c.id}>
-                  Category: {c.label}
-                </option>
-              ))}
-            </select>
+          {onChangeMeta && !isBuiltIn && (
+            <div className="grid grid-cols-2 gap-1">
+              <select
+                value={category}
+                onChange={(e) => {
+                  const nextCat = e.target.value as MotionLibraryCategory;
+                  const nextSlot =
+                    category !== nextCat && (preset.slot === 'attack' || preset.slot === 'bowPull')
+                      ? getNeutralSlotForCategory(nextCat, preset.slot)
+                      : undefined;
+                  onChangeMeta(
+                    nextSlot ? { category: nextCat, slot: nextSlot } : { category: nextCat }
+                  );
+                }}
+                aria-label={`Category for ${preset.name}`}
+                className="w-full px-1.5 py-1 rounded-lg bg-slate-100 dark:bg-[#12151E] border border-slate-200/70 dark:border-white/[0.08] text-[10px] font-bold text-slate-700 dark:text-[#C8D0E4]"
+              >
+                {MOTION_LIBRARY_CATEGORIES.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={preset.slot}
+                onChange={(e) => {
+                  const nextSlot = e.target.value as CustomClipSlot;
+                  onChangeMeta({ slot: nextSlot });
+                }}
+                aria-label={`Action slot for ${preset.name}`}
+                title="Behavior / prop slot when previewed or assigned"
+                className="w-full px-1.5 py-1 rounded-lg bg-slate-100 dark:bg-[#12151E] border border-slate-200/70 dark:border-white/[0.08] text-[10px] font-semibold text-slate-700 dark:text-[#C8D0E4]"
+              >
+                {MOTION_SLOT_METADATA.map((m) => (
+                  <option key={m.slot} value={m.slot}>
+                    {m.label.replace(/\s*\([^)]*\)\s*/g, '').trim() || m.slot}
+                  </option>
+                ))}
+              </select>
+            </div>
           )}
 
           <div className="flex items-center gap-1 pt-0.5">
@@ -324,7 +384,8 @@ export const MotionBrowserPanel: React.FC<MotionBrowserPanelProps> = ({
   onAssignPreset,
   onAddPresetToChain,
   onDeletePreset,
-  onUpdatePresetCategory,
+  onUpdatePresetMeta,
+  onDecategorizeAllMixamo,
   onLoadSequence,
   onDeleteSequence,
   onOpenBulkImport,
@@ -334,8 +395,17 @@ export const MotionBrowserPanel: React.FC<MotionBrowserPanelProps> = ({
   const [activeTab, setActiveTab] = useState<BrowserTab>('all');
   const [search, setSearch] = useState<string>('');
   const [sourceFilter, setSourceFilter] = useState<'all' | 'imported' | 'builtin'>('all');
+  const [selectMode, setSelectMode] = useState<boolean>(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [batchCategory, setBatchCategory] = useState<MotionLibraryCategory>('working');
+  const [batchSlot, setBatchSlot] = useState<CustomClipSlot | 'keep'>('keep');
   const [packError, setPackError] = useState<string | null>(null);
   const packInputRef = useRef<HTMLInputElement | null>(null);
+
+  const mixamoCount = useMemo(
+    () => customLibrary.filter((p) => isMixamoPreset(p)).length,
+    [customLibrary]
+  );
 
   // Build stable built-in catalog presets (cached once across mounts)
   const builtInPresets = useMemo<CustomMotionPreset[]>(() => {
@@ -509,6 +579,38 @@ export const MotionBrowserPanel: React.FC<MotionBrowserPanelProps> = ({
               <FolderUp size={13} />
               <span>Bulk Import Mixamo</span>
             </button>
+            {customLibrary.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectMode((v) => !v);
+                  setSelectedIds(new Set());
+                }}
+                title="Select multiple motions to categorize them in batch"
+                className={`px-2.5 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+                  selectMode
+                    ? 'bg-[#06B6D4] text-slate-950'
+                    : 'bg-slate-100 dark:bg-[#1F2430] hover:bg-slate-200 dark:hover:bg-[#2A3142]'
+                }`}
+              >
+                <CheckSquare size={12} />
+                <span>{selectMode ? 'Done Categorizing' : 'Batch Categorize'}</span>
+              </button>
+            )}
+            {onDecategorizeAllMixamo && mixamoCount > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  onDecategorizeAllMixamo();
+                  setActiveTab('custom');
+                }}
+                title="Move all imported Mixamo motions to Uncategorized and strip mistaken sword/combat slots"
+                className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-[#1F2430] hover:bg-[#F59E0B]/20 hover:text-[#D97706] dark:hover:text-[#FBBF24] text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <RotateCcw size={12} />
+                <span>Decategorize Mixamo ({mixamoCount})</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => packInputRef.current?.click()}
@@ -625,6 +727,91 @@ export const MotionBrowserPanel: React.FC<MotionBrowserPanelProps> = ({
         {packError && (
           <div className="shrink-0 mx-5 mt-3 rounded-xl border border-[#F2545B]/40 bg-[#F2545B]/10 px-3.5 py-2 text-xs font-semibold text-[#DC2626] dark:text-[#FCA5A5]">
             {packError}
+          </div>
+        )}
+
+        {selectMode && activeTab !== 'chains' && (
+          <div className="shrink-0 px-5 py-2.5 bg-[#06B6D4]/10 border-b border-[#06B6D4]/25 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2">
+              <span className="font-extrabold text-[#0E7490] dark:text-[#22D3EE]">
+                {selectedIds.size} selected
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  const visibleCustomIds = filteredEntries
+                    .filter((e) => !e.isBuiltIn)
+                    .map((e) => e.preset.id);
+                  setSelectedIds(new Set(visibleCustomIds));
+                }}
+                className="px-2 py-1 rounded-lg bg-white/80 dark:bg-[#1F2430] font-bold hover:bg-white dark:hover:bg-[#2A3142]"
+              >
+                Select All Shown
+              </button>
+              {selectedIds.size > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedIds(new Set())}
+                  className="px-2 py-1 rounded-lg bg-white/80 dark:bg-[#1F2430] font-bold text-slate-500 hover:text-slate-900 dark:hover:text-white"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={batchCategory}
+                onChange={(e) => setBatchCategory(e.target.value as MotionLibraryCategory)}
+                aria-label="Batch target category"
+                className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#1F2430] border border-slate-200 dark:border-white/[0.1] text-xs font-bold"
+              >
+                {MOTION_LIBRARY_CATEGORIES.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    Category: {c.label}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={batchSlot}
+                onChange={(e) => setBatchSlot(e.target.value as CustomClipSlot | 'keep')}
+                aria-label="Batch target slot"
+                className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#1F2430] border border-slate-200 dark:border-white/[0.1] text-xs font-semibold"
+              >
+                <option value="keep">Keep / Clean Slot</option>
+                {MOTION_SLOT_METADATA.map((m) => (
+                  <option key={m.slot} value={m.slot}>
+                    Slot: {m.label.replace(/\s*\([^)]*\)\s*/g, '').trim()}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={selectedIds.size === 0}
+                onClick={() => {
+                  const byId = new Map(customLibrary.map((p) => [p.id, p]));
+                  selectedIds.forEach((id) => {
+                    const p = byId.get(id);
+                    if (!p) return;
+                    const resolvedSlot =
+                      batchSlot !== 'keep'
+                        ? batchSlot
+                        : p.slot === 'attack' || p.slot === 'bowPull'
+                        ? getNeutralSlotForCategory(batchCategory, p.slot)
+                        : undefined;
+                    onUpdatePresetMeta(
+                      id,
+                      resolvedSlot
+                        ? { category: batchCategory, slot: resolvedSlot }
+                        : { category: batchCategory }
+                    );
+                  });
+                  setSelectedIds(new Set());
+                }}
+                className="px-3 py-1 rounded-lg bg-[#06B6D4] hover:bg-[#0891B2] disabled:opacity-40 text-slate-950 font-extrabold"
+              >
+                Apply to {selectedIds.size}
+              </button>
+            </div>
           </div>
         )}
 
@@ -780,6 +967,16 @@ export const MotionBrowserPanel: React.FC<MotionBrowserPanelProps> = ({
                     isBuiltIn={entry.isBuiltIn}
                     isActive={isActive}
                     category={entry.category}
+                    selectMode={selectMode}
+                    isSelected={selectedIds.has(entry.preset.id)}
+                    onToggleSelect={() => {
+                      setSelectedIds((prev) => {
+                        const next = new Set(prev);
+                        if (next.has(entry.preset.id)) next.delete(entry.preset.id);
+                        else next.add(entry.preset.id);
+                        return next;
+                      });
+                    }}
                     onPreview={() => {
                       onPreviewPreset(entry.preset);
                       onClose();
@@ -792,10 +989,10 @@ export const MotionBrowserPanel: React.FC<MotionBrowserPanelProps> = ({
                     onDelete={
                       entry.isBuiltIn ? undefined : () => onDeletePreset(entry.preset.id)
                     }
-                    onChangeCategory={
+                    onChangeMeta={
                       entry.isBuiltIn
                         ? undefined
-                        : (cat) => onUpdatePresetCategory(entry.preset.id, cat)
+                        : (patch) => onUpdatePresetMeta(entry.preset.id, patch)
                     }
                   />
                 );

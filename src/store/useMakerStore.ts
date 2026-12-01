@@ -38,7 +38,9 @@ import { measurePersistence, measureStateUpdate } from '../utils/resourceMonitor
 import {
   isStorybookAnimalMeta,
   isStorybookBearMeta,
+  isStorybookBluebirdHero,
 } from '../data/storybookAnimalSkills';
+import { applyHeroAssetSkillDefaults } from '../data/heroTraits';
 import { HERO_START_ENTITY_ID } from '../types/maker';
 import type {
   AssetCategory,
@@ -151,16 +153,19 @@ export {
   subscribeLivePlayerTelemetry,
 } from './liveTelemetry';
 import {
+  DECATEGORIZE_MIXAMO_MIGRATION_KEY,
   LOCAL_STORAGE_FALLBACK_MAX_BYTES,
   MAX_UNDO_HISTORY,
   STORAGE_KEY,
   THEME_KEY,
   VIEWPORT_QUALITY_KEY,
+  decategorizeMixamoInProject,
   loadInitialProjects,
   loadInitialTheme,
   loadInitialViewportQuality,
   migrateProject,
 } from './makerStorage';
+import { decategorizeMixamoPreset } from '../three/mixamoMotionImporter';
 import { createDefaultCanopyConfig } from '../data/canopyEnginePresets';
 import {
   buildCanopyConfigFromUserDefaults,
@@ -409,7 +414,20 @@ export function useMakerStore() {
     void loadProjectsSnapshotFromIDB().then((storedProjects) => {
       if (!active || !storedProjects || storedProjects.length === 0) return;
       if (hasUserMutatedProjectsRef.current) return;
-      const migrated = storedProjects.map((p) => migrateProject(p));
+      const shouldDecat =
+        typeof localStorage !== 'undefined' &&
+        localStorage.getItem(DECATEGORIZE_MIXAMO_MIGRATION_KEY) !== '1';
+      const migrated = storedProjects.map((p) => {
+        const base = migrateProject(p);
+        return shouldDecat ? decategorizeMixamoInProject(base) : base;
+      });
+      if (shouldDecat) {
+        try {
+          localStorage.setItem(DECATEGORIZE_MIXAMO_MIGRATION_KEY, '1');
+        } catch {
+          // ignore
+        }
+      }
       isFirstPersistRef.current = true;
       setProjects(migrated);
     });
@@ -639,7 +657,37 @@ export function useMakerStore() {
           // Non-fatal if GLB export fails during headless tests
         }
       }
-      if (active) setCustomAssets(rows);
+      let finalRows = rows;
+      const decatAssetsKey = 'maker.decategorizeMixamoAssets.v1';
+      if (typeof localStorage !== 'undefined' && localStorage.getItem(decatAssetsKey) !== '1') {
+        const updatedRows: CustomAssetMeta[] = [];
+        for (const meta of rows) {
+          if (!meta.customAnimations || meta.customAnimations.length === 0) {
+            updatedRows.push(meta);
+            continue;
+          }
+          let metaChanged = false;
+          const nextAnims = meta.customAnimations.map((p) => {
+            const c = decategorizeMixamoPreset(p);
+            if (c !== p) metaChanged = true;
+            return c;
+          });
+          if (metaChanged) {
+            const nextMeta: CustomAssetMeta = { ...meta, customAnimations: nextAnims };
+            updatedRows.push(nextMeta);
+            void updateAssetMetaRecord(nextMeta);
+          } else {
+            updatedRows.push(meta);
+          }
+        }
+        finalRows = updatedRows;
+        try {
+          localStorage.setItem(decatAssetsKey, '1');
+        } catch {
+          // ignore
+        }
+      }
+      if (active) setCustomAssets(finalRows);
     });
     listTextureMetas().then((rows) => {
       if (active) setCustomTextures(rows);
@@ -651,6 +699,40 @@ export function useMakerStore() {
       active = false;
     };
   }, []);
+
+  // Ensure any saved project whose hero is the Storybook Bluebird receives Apple Tree Picking + pickFruit by default
+  const syncedBluebirdProjectIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (customAssets.length === 0) return;
+    setProjects((prev) => {
+      let changed = false;
+      const next = prev.map((proj) => {
+        if (syncedBluebirdProjectIdsRef.current.has(proj.id)) return proj;
+        if (!isStorybookBluebirdHero(proj, customAssets)) return proj;
+        syncedBluebirdProjectIdsRef.current.add(proj.id);
+        if (proj.heroProfile?.disabledDefaultSkills?.includes('applePicker')) {
+          return proj;
+        }
+        const heroMeta = proj.heroCustomAssetId
+          ? customAssets.find((a) => a.id === proj.heroCustomAssetId) ?? null
+          : null;
+        const alreadyHasSkill = proj.heroProfile?.skills?.includes('applePicker');
+        const alreadyHasAction = proj.enabledActions.includes('pickFruit');
+        if (alreadyHasSkill && alreadyHasAction) return proj;
+        changed = true;
+        if (heroMeta) {
+          return applyHeroAssetSkillDefaults(proj, heroMeta);
+        }
+        return {
+          ...proj,
+          enabledActions: alreadyHasAction
+            ? proj.enabledActions
+            : [...proj.enabledActions, 'pickFruit'],
+        };
+      });
+      return changed ? next : prev;
+    });
+  }, [customAssets]);
 
   const toggleTheme = useCallback(() => {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
@@ -1151,18 +1233,109 @@ export function useMakerStore() {
           | 'upperBodyFriendly'
           | 'blendInSec'
           | 'blendOutSec'
+          | 'tags'
         >
       >
     ) => {
+      const nowIso = new Date().toISOString();
+      const applyPatch = (p: CustomMotionPreset): CustomMotionPreset =>
+        p.id === presetId ? { ...p, ...patch, updatedAt: nowIso } : p;
+
       updateProject('update motion metadata', (proj) => ({
         ...proj,
-        customMotionLibrary: (proj.customMotionLibrary ?? []).map((p) =>
-          p.id === presetId ? { ...p, ...patch, updatedAt: new Date().toISOString() } : p
+        customMotionLibrary: (proj.customMotionLibrary ?? []).map(applyPatch),
+        customMonsters: proj.customMonsters?.map((m) =>
+          m.customAnimations?.some((p) => p.id === presetId)
+            ? { ...m, customAnimations: m.customAnimations.map(applyPatch) }
+            : m
         ),
+        levels: proj.levels.map((lvl) => ({
+          ...lvl,
+          entities: lvl.entities.map((ent) =>
+            ent.motionCustomAnimations?.some((p) => p.id === presetId)
+              ? { ...ent, motionCustomAnimations: ent.motionCustomAnimations.map(applyPatch) }
+              : ent
+          ),
+        })),
       }));
+
+      setCustomAssets((prev) =>
+        prev.map((meta) => {
+          if (!meta.customAnimations?.some((p) => p.id === presetId)) return meta;
+          const nextMeta: CustomAssetMeta = {
+            ...meta,
+            customAnimations: meta.customAnimations.map(applyPatch),
+          };
+          void updateAssetMetaRecord(nextMeta);
+          return nextMeta;
+        })
+      );
     },
     [updateProject]
   );
+
+  const decategorizeAllMixamoMotions = useCallback((): number => {
+    let count = 0;
+    updateProject('decategorize all Mixamo motions', (proj) => {
+      const nextLib = (proj.customMotionLibrary ?? []).map((p) => {
+        const cleaned = decategorizeMixamoPreset(p);
+        if (cleaned !== p) count++;
+        return cleaned;
+      });
+      const nextMonsters = proj.customMonsters?.map((m) =>
+        m.customAnimations
+          ? {
+              ...m,
+              customAnimations: m.customAnimations.map((p) => {
+                const c = decategorizeMixamoPreset(p);
+                if (c !== p) count++;
+                return c;
+              }),
+            }
+          : m
+      );
+      const nextLevels = proj.levels.map((lvl) => ({
+        ...lvl,
+        entities: lvl.entities.map((ent) =>
+          ent.motionCustomAnimations
+            ? {
+                ...ent,
+                motionCustomAnimations: ent.motionCustomAnimations.map((p) => {
+                  const c = decategorizeMixamoPreset(p);
+                  if (c !== p) count++;
+                  return c;
+                }),
+              }
+            : ent
+        ),
+      }));
+      return {
+        ...proj,
+        customMotionLibrary: nextLib,
+        customMonsters: nextMonsters,
+        levels: nextLevels,
+      };
+    });
+    setCustomAssets((prev) =>
+      prev.map((meta) => {
+        if (!meta.customAnimations || meta.customAnimations.length === 0) return meta;
+        let changed = false;
+        const nextAnims = meta.customAnimations.map((p) => {
+          const c = decategorizeMixamoPreset(p);
+          if (c !== p) {
+            changed = true;
+            count++;
+          }
+          return c;
+        });
+        if (!changed) return meta;
+        const nextMeta: CustomAssetMeta = { ...meta, customAnimations: nextAnims };
+        void updateAssetMetaRecord(nextMeta);
+        return nextMeta;
+      })
+    );
+    return count;
+  }, [updateProject]);
 
   const saveMotionSequence = useCallback(
     (sequence: MotionSequencePreset) => {
@@ -1217,6 +1390,27 @@ export function useMakerStore() {
           },
         });
         return;
+      }
+
+      if (scope === 'allCharacters') {
+        setCustomAssets((prev) =>
+          prev.map((meta) => {
+            if (meta.category !== 'character') return meta;
+            const nextMeta: CustomAssetMeta = {
+              ...meta,
+              customAnimations: [
+                ...(meta.customAnimations ?? []).filter((p) => p.id !== preset.id),
+                preset,
+              ],
+              defaultSlotPresets: {
+                ...(meta.defaultSlotPresets ?? {}),
+                [slot]: preset.id,
+              },
+            };
+            void updateAssetMetaRecord(nextMeta);
+            return nextMeta;
+          })
+        );
       }
 
       updateProject(`assign motion to ${scope} (${slot})`, (proj) => {
@@ -1404,6 +1598,18 @@ export function useMakerStore() {
         delete next[slot];
         await updateCustomAssetMeta({ ...customAssetMeta, defaultSlotPresets: next });
         return;
+      }
+      if (scope === 'allCharacters') {
+        setCustomAssets((prev) =>
+          prev.map((meta) => {
+            if (meta.category !== 'character' || !meta.defaultSlotPresets?.[slot]) return meta;
+            const nextDefaults = { ...meta.defaultSlotPresets };
+            delete nextDefaults[slot];
+            const nextMeta: CustomAssetMeta = { ...meta, defaultSlotPresets: nextDefaults };
+            void updateAssetMetaRecord(nextMeta);
+            return nextMeta;
+          })
+        );
       }
       updateProject(`restore default ${slot}`, (proj) => {
         const dropKey = (m?: Partial<Record<CustomClipSlot, string>>) => {
@@ -4333,6 +4539,7 @@ export function useMakerStore() {
     deleteUniversalMotionPreset,
     importMotionPresetsBulk,
     updateMotionPresetMeta,
+    decategorizeAllMixamoMotions,
     saveMotionSequence,
     deleteMotionSequence,
     assignMotionPresetToScope,

@@ -1521,6 +1521,14 @@ export function buildSurfaceCoatAndSpikes(
               bladeNormSample.copy(sampleNorm);
             }
 
+            if (
+              sdfEvaluator &&
+              !tri.isOuterEar &&
+              sdfEvaluator.evaluate(bladePos.x, bladePos.y, bladePos.z) < -0.006
+            ) {
+              continue;
+            }
+
             const vStart = furPositions.length / 3;
             const bellyLift = isBladeBellyCur ? bellyFurOffset : 0;
 

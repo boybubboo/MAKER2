@@ -38,6 +38,8 @@ export interface BuiltTreeBase {
   twigAttachments: TwigAttachment[];
   hasHollow: boolean;
   hasRoots: boolean;
+  /** Local-space vertical sink offset so root undersides closest to the trunk sit below ground while top arches show above. */
+  rootSinkLocal: number;
 }
 
 export function hashTreeSeed(input: string, masterSeed: number): number {
@@ -409,6 +411,7 @@ export function buildProceduralTreeBase(
           twigAttachments: [],
           hasHollow: false,
           hasRoots: false,
+          rootSinkLocal: 0,
         };
       }
     }
@@ -700,6 +703,8 @@ export function buildProceduralTreeBase(
   const hasRoots =
     supportsRoots && shouldTriggerFrequency(config.rootMode, rand(), previewIndex);
 
+  let rootSinkLocal = 0;
+
   if (hasRoots) {
     const rootCount = Math.max(2, Math.min(10, Math.round(config.rootCount ?? 5)));
     const rootBaseH = THREE.MathUtils.clamp(
@@ -712,6 +717,9 @@ export function buildProceduralTreeBase(
     const rootThick = Math.max(0.35, config.rootThickness ?? 1.0);
     const rootRand = THREE.MathUtils.clamp(config.rootRandomness ?? 0.45, 0, 1);
     const rootStartAngle = rand() * Math.PI * 2;
+    let archBottomSum = 0;
+    let archTopSum = 0;
+    let rootGeomCount = 0;
 
     for (let r = 0; r < rootCount; r++) {
       const baseAngle = rootStartAngle + (r / rootCount) * Math.PI * 2;
@@ -740,14 +748,20 @@ export function buildProceduralTreeBase(
       );
       const rp3 = new THREE.Vector3(
         dx * (rBottom * 0.75 + reach) + sx * wiggle * 0.85,
-        Math.min(-0.44, collarY - 0.55),
-        dz * (rBottom * 0.75 + reach) + sz * wiggle * 0.85
+        Math.min(-0.52, collarY - 0.6),
+        dz * (rBottom * 0.75 + reach) + sx * wiggle * 0.85
       );
 
       const rootCurve = new THREE.CatmullRomCurve3([rp0, rp1, rp2, rp3]);
       const rrStart = Math.max(0.06, rBottom * 0.46 * rootThick * (0.85 + rand() * 0.3));
       const rrEnd = Math.max(0.018, rrStart * 0.22);
       const rootUvU = Math.max(0.65, 2.0 * (rrStart / Math.max(0.08, rBottom)));
+
+      // Track the near-trunk curved arch bottom & top so the tree can sink cleanly into the ground
+      const archRad = rrStart * 0.86;
+      archBottomSum += rp1.y - archRad;
+      archTopSum += rp1.y + archRad;
+      rootGeomCount++;
 
       barkParts.push(
         buildTaperedCurveTube({
@@ -787,6 +801,16 @@ export function buildProceduralTreeBase(
           })
         );
       }
+    }
+
+    if (rootGeomCount > 0) {
+      const avgArchBottomY = archBottomSum / rootGeomCount;
+      const avgArchTopY = archTopSum / rootGeomCount;
+      // Sink rooted trees so the bottom part of the roots closest to the trunk sits cleanly
+      // below ground (-0.04m), leaving only the top curved backs of the roots showing above!
+      const desiredSink = Math.max(0, avgArchBottomY + 0.04);
+      const maxSafeSink = Math.max(0, avgArchTopY - 0.14);
+      rootSinkLocal = THREE.MathUtils.clamp(Math.min(desiredSink, maxSafeSink), 0, 0.48);
     }
   }
 
@@ -875,5 +899,6 @@ export function buildProceduralTreeBase(
     twigAttachments,
     hasHollow,
     hasRoots,
+    rootSinkLocal,
   };
 }

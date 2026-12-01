@@ -166,6 +166,10 @@ export function buildVistaTreeSpeciesInstancedGroup(opts: {
       detail: 'forest',
     }
   );
+  const archRootSink = (archetype.userData.rootSinkLocal as number | undefined) ?? 0;
+  if (archRootSink > 0) {
+    archetype.position.y = -archRootSink;
+  }
   archetype.updateMatrixWorld(true);
 
   const buckets = new Map<string, VistaBucket>();

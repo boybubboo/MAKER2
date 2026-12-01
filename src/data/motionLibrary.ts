@@ -2387,6 +2387,7 @@ export function buildStandardMotionPresetTemplate(
     actorCategory: opts.actorCategory ?? 'hero',
     rigArchetype: archetype,
     hipsHeightRef: opts.hipsHeightRef ?? 0.56,
+    canonicalArmRestDeg: archetype === 'humanoid' ? 0 : undefined,
     sourcePresetId: `builtin_${slot}`,
     updatedAt: new Date().toISOString(),
   };

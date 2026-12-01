@@ -2,6 +2,7 @@ import type {
   CustomAssetMeta,
   CustomClipSlot,
   CustomMotionPreset,
+  GameProject,
   LevelEntity,
   RigBoneRole,
 } from '../types/maker';
@@ -22,8 +23,10 @@ export const STORYBOOK_ANIMAL_PRESET_IDS = [
 export type StorybookAnimalPresetId = (typeof STORYBOOK_ANIMAL_PRESET_IDS)[number];
 
 const STORYBOOK_PRESET_SET = new Set<string>(STORYBOOK_ANIMAL_PRESET_IDS);
-const STORYBOOK_NAME_RE = /\bstorybook\s+(bear|fox|rabbit|bunny|squirrel|horse|gecko|owl|tweety|bird|animal)\b/i;
+const STORYBOOK_NAME_RE =
+  /\b(storybook\s+(bear|fox|rabbit|bunny|squirrel|horse|gecko|owl|tweety|bluebird|bird|animal)|chubby\s+bluebird)\b/i;
 const STORYBOOK_BEAR_NAME_RE = /\bstorybook\s+bear\b/i;
+const STORYBOOK_BLUEBIRD_NAME_RE = /\b(storybook\s+|chubby\s+)?(bluebird|tweety)\b/i;
 
 /** Returns true if a saved asset or character recipe represents a Storybook Animal. */
 export function isStorybookAnimalMeta(meta?: CustomAssetMeta | null): boolean {
@@ -38,6 +41,26 @@ export function isStorybookBearMeta(meta?: CustomAssetMeta | null): boolean {
   if (!meta) return false;
   if (meta.characterRecipe?.presetId === 'storyBear') return true;
   return STORYBOOK_BEAR_NAME_RE.test(meta.name || '');
+}
+
+/** Returns true specifically for the Storybook Bluebird (Chubby Bluebird / storyTweety) preset/asset. */
+export function isStorybookBluebirdMeta(meta?: CustomAssetMeta | null): boolean {
+  if (!meta) return false;
+  if (meta.characterRecipe?.presetId === 'storyTweety') return true;
+  return STORYBOOK_BLUEBIRD_NAME_RE.test(meta.name || '');
+}
+
+/** Returns true when the project's playable hero is the Storybook Bluebird character. */
+export function isStorybookBluebirdHero(
+  project?: Pick<GameProject, 'heroCustomAssetId' | 'heroName'> | null,
+  customAssets?: CustomAssetMeta[]
+): boolean {
+  if (!project) return false;
+  if (project.heroCustomAssetId && customAssets && customAssets.length > 0) {
+    const heroMeta = customAssets.find((a) => a.id === project.heroCustomAssetId);
+    if (isStorybookBluebirdMeta(heroMeta)) return true;
+  }
+  return STORYBOOK_BLUEBIRD_NAME_RE.test(project.heroName || '');
 }
 
 /**

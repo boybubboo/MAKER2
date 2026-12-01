@@ -144,6 +144,7 @@ export type CreatureBodyId =
   | 'Owl';
 
 export type MotionActorTarget =
+  | { kind: 'standardHumanoid'; category: 'hero'; label: string }
   | { kind: 'builtInHero'; category: 'hero'; label: string }
   | { kind: 'customAsset'; category: MotionActorCategory; assetId: string; label: string }
   | { kind: 'proceduralNpc'; category: 'npc'; entityId?: string; label: string }
@@ -251,7 +252,7 @@ export const MOTION_LIBRARY_CATEGORIES: MotionLibraryCategoryMeta[] = [
   { id: 'working', label: 'Working', accent: '#F59E0B', description: 'Chop wood, dig, sweep, rake, water, harvest, lift, craft' },
   { id: 'pleasure', label: 'Pleasure', accent: '#20B46A', description: 'Drink, eat, sit, fish, dance, cheer, bask, sleep, snowballs' },
   { id: 'social', label: 'Social', accent: '#A855F7', description: 'Wave, talk, listen, greet, hug, laugh, look around, idle' },
-  { id: 'custom', label: 'Custom', accent: '#06B6D4', description: 'Imported Mixamo clips and custom studio creations' },
+  { id: 'custom', label: 'Uncategorized', accent: '#06B6D4', description: 'Uncategorized Mixamo imports and custom studio creations' },
 ];
 
 export interface CustomMotionPreset {

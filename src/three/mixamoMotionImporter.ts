@@ -42,21 +42,121 @@ const gltfLoader = new GLTFLoader();
 const DEFAULT_SAMPLE_COUNT = 64;
 
 function guessClipSlotFromName(name: string): CustomClipSlot {
+  const n = name.toLowerCase();
+  // Specific chores / daily life / expressions before generic autoMap
+  if (/\brake\b|raking/.test(n)) return 'rake';
+  if (/\bhoe\b|hoeing|till/.test(n)) return 'hoe';
+  if (/sweep|broom/.test(n)) return 'sweep';
+  if (/water.*garden|watering/.test(n)) return 'waterGarden';
+  if (/pick.*fruit|harvest|apple/.test(n)) return 'pickFruit';
+  if (/forage|berry|mushroom/.test(n)) return 'forage';
+  if (/chop|axe|woodcut/.test(n)) return 'chopWood';
+  if (/gather.*wood|firewood/.test(n)) return 'gatherWood';
+  if (/greet.*bow|bow.*greet/.test(n)) return 'greetBow';
+  if (/stretch|yawn/.test(n)) return 'stretchYawn';
+  if (/look.*around/.test(n)) return 'lookAround';
+  if (/laugh|giggle|chuckle/.test(n)) return 'laugh';
+  if (/drink|sip|mug|tea|coffee/.test(n)) return 'drink';
+  if (/eat|snack|bite|chew/.test(n)) return 'eat';
+  if (/skate/.test(n)) return 'iceSkate';
+  if (/snowball/.test(n)) return 'throwSnowball';
+  if (/tinker|hammer|forge|craft/.test(n)) return 'tinker';
+  if (/dance|hiphop|salsa|jazz|samba|groove/.test(n)) return 'dance';
+  if (/cheer|victory|celebrat/.test(n)) return 'celebrate';
+  if (/wave|hello/.test(n)) return 'wave';
+  if (/talk|speak|chat|argue/.test(n)) return 'talk';
+  if (/idle|stand|breath|wait/.test(n)) return 'idle';
+  if (/dying|death|\bdie\b/.test(n)) return 'dying';
+  if (/block|guard|shield/.test(n)) return 'block';
+
   const auto = autoMapAnimationClips([name]);
   const entries = Object.entries(auto) as [CustomClipSlot, string | undefined][];
   // Prefer specific non-idle match first (autoMapAnimationClips falls back to idle on slot 0)
   for (const [slot, val] of entries) {
-    if (slot !== 'idle' && val) return slot;
+    if (slot !== 'idle' && val) {
+      // Guard against greet-bow matching bowPull
+      if (slot === 'bowPull' && !/arrow|archery|draw.*bow|bow.*draw/.test(n)) continue;
+      return slot;
+    }
   }
-  if (/idle|stand|breath|wait/i.test(name)) return 'idle';
-  if (/dying|death|die|fall/i.test(name)) return 'dying';
-  if (/dance|cheer|emote|wave|victory/i.test(name)) return 'interact';
-  if (/block|guard|shield/i.test(name)) return 'block';
-  return 'attack';
+  return 'interact';
 }
 
 export function suggestSlotForMotionClip(clipName: string): CustomClipSlot {
   return guessClipSlotFromName(clipName);
+}
+
+const COMBAT_NAME_RE =
+  /sword|slash|punch|kick|box|martial|fight|combat|stab|archery|arrow|bow.*(draw|pull|shoot)|shoot|rifle|gun|block|parry|hit|hurt|die|death|dying|knock|dodge|roll|battle|spell|cast|attack/i;
+
+const COMBAT_AUTO_SLOTS = new Set<CustomClipSlot>([
+  'attack',
+  'stab',
+  'bowPull',
+  'swing',
+  'block',
+  'parry',
+  'hurt',
+  'dying',
+  'die',
+  'knockdown',
+  'punch',
+  'kick',
+]);
+
+export function isMixamoPreset(preset: CustomMotionPreset): boolean {
+  return (
+    preset.sourceType === 'mixamo' ||
+    Boolean(preset.tags?.some((t) => t.toLowerCase() === 'mixamo'))
+  );
+}
+
+/**
+ * Resets any imported Mixamo motion back to Uncategorized ('custom') and strips
+ * erroneously auto-guessed combat/sword slots when the clip name isn't actually combat.
+ */
+export function decategorizeMixamoPreset(preset: CustomMotionPreset): CustomMotionPreset {
+  if (!isMixamoPreset(preset)) return preset;
+  const resetCombatSlot =
+    COMBAT_AUTO_SLOTS.has(preset.slot) && !COMBAT_NAME_RE.test(preset.name);
+  const nextSlot: CustomClipSlot = resetCombatSlot ? 'interact' : preset.slot;
+  const nextTags = ['mixamo', 'custom', preset.loop ? 'loop' : 'one-shot'];
+  const alreadyClean =
+    preset.category === 'custom' &&
+    preset.slot === nextSlot &&
+    Array.isArray(preset.tags) &&
+    preset.tags.length === nextTags.length &&
+    preset.tags.every((t, idx) => t === nextTags[idx]);
+  if (alreadyClean) return preset;
+  return {
+    ...preset,
+    category: 'custom',
+    slot: nextSlot,
+    tags: nextTags,
+  };
+}
+
+export function getNeutralSlotForCategory(
+  category: MotionLibraryCategory,
+  currentSlot: CustomClipSlot
+): CustomClipSlot {
+  if (category === 'combat') {
+    return COMBAT_SLOTS.has(currentSlot) ? currentSlot : 'attack';
+  }
+  if (category === 'travel') {
+    return TRAVEL_SLOTS.has(currentSlot) ? currentSlot : 'walk';
+  }
+  if (category === 'working') {
+    return WORKING_SLOTS.has(currentSlot) ? currentSlot : 'interact';
+  }
+  if (category === 'pleasure') {
+    return PLEASURE_SLOTS.has(currentSlot) ? currentSlot : 'dance';
+  }
+  if (category === 'social') {
+    return SOCIAL_SLOTS.has(currentSlot) ? currentSlot : 'wave';
+  }
+  // 'custom' (Uncategorized): clear mistaken combat/sword fallback so no weapon spawns
+  return currentSlot === 'attack' || currentSlot === 'bowPull' ? 'interact' : currentSlot;
 }
 
 /**
@@ -472,6 +572,7 @@ export interface ConvertMixamoClipOptions {
   name: string;
   slot: CustomClipSlot;
   category?: MotionLibraryCategory;
+  autoCategorize?: boolean;
   targetKeyframes?: number;
   loop?: boolean;
   fitArmRestPose?: boolean;
@@ -525,6 +626,7 @@ export function convertClipToMotionPreset(
     name,
     slot,
     category,
+    autoCategorize = false,
     targetKeyframes = 16,
     loop = !isOneShotMotion(name, slot),
     fitArmRestPose = true,
@@ -746,7 +848,8 @@ export function convertClipToMotionPreset(
   }
 
   const finalName = name.trim() || clip.name || 'Mixamo Motion';
-  const resolvedCategory = category ?? guessMotionCategory(finalName, slot);
+  const resolvedCategory =
+    category ?? (autoCategorize ? guessMotionCategory(finalName, slot) : 'custom');
   const resolvedUpperBody = upperBodyFriendly ?? isUpperBodyFriendlyMotion(finalName, slot);
   const defaultBlendIn = resolvedCategory === 'combat' ? 0.18 : 0.3;
   const defaultBlendOut = resolvedCategory === 'combat' ? 0.24 : 0.34;
@@ -764,7 +867,7 @@ export function convertClipToMotionPreset(
     actorCategory: targetCategory,
     rigArchetype: targetArchetype,
     hipsHeightRef: Number(targetHipsHeightRef.toFixed(3)),
-    canonicalArmRestDeg: universalLibrary && fitArmRestPose ? 0 : undefined,
+    canonicalArmRestDeg: fitArmRestPose ? Math.round(canonicalTargetArmDeg) : undefined,
     blendInSec: defaultBlendIn,
     blendOutSec: defaultBlendOut,
     upperBodyFriendly: resolvedUpperBody,
@@ -828,8 +931,10 @@ function cleanFileBaseName(fileName: string): string {
  */
 export async function parseAndInspectBulkMotionFiles(
   files: File[],
-  onProgress?: (done: number, total: number, currentFile: string) => void
+  onProgress?: (done: number, total: number, currentFile: string) => void,
+  opts?: { autoCategorize?: boolean }
 ): Promise<BulkMixamoReviewItem[]> {
+  const autoCategorize = opts?.autoCategorize ?? false;
   const items: BulkMixamoReviewItem[] = [];
   const validFiles = files.filter((f) => /\.(fbx|glb|gltf)$/i.test(f.name));
 
@@ -869,8 +974,12 @@ export async function parseAndInspectBulkMotionFiles(
             : clipList.length > 1
             ? `${cleanFileBaseName(file.name)} · ${diag.name}`
             : diag.name;
-        const guessedSlot = suggestSlotForMotionClip(`${file.name} ${rawClipName}`);
-        const guessedCat = guessMotionCategory(`${file.name} ${rawClipName}`, guessedSlot);
+        const guessedSlot: CustomClipSlot = autoCategorize
+          ? suggestSlotForMotionClip(`${file.name} ${rawClipName}`)
+          : 'interact';
+        const guessedCat: MotionLibraryCategory = autoCategorize
+          ? guessMotionCategory(`${file.name} ${rawClipName}`, guessedSlot)
+          : 'custom';
         const loop = !isOneShotMotion(rawClipName, guessedSlot);
         const upperFriendly = isUpperBodyFriendlyMotion(rawClipName, guessedSlot);
         const warning =

@@ -1,5 +1,6 @@
 import type {
   BaddieHeroEffectKind,
+  CustomAssetMeta,
   EnvironmentType,
   GameLevel,
   GameProject,
@@ -13,6 +14,7 @@ import type {
 } from '../types/maker';
 import type { BaddieActionDef } from './baddieActionLibrary';
 import type { TerrainWeatherSample } from '../utils/terrain';
+import { isStorybookBluebirdHero, isStorybookBluebirdMeta } from './storybookAnimalSkills';
 
 export interface HeroSkillMeta {
   id: HeroSkillId;
@@ -78,6 +80,14 @@ export const HERO_SKILL_CATALOG: HeroSkillMeta[] = [
     kind: 'skill',
     effectSummary: '+16% Jump · +18% Glide Speed',
     detail: 'Springy leap height and agile midair parachute maneuvering.',
+  },
+  {
+    id: 'applePicker',
+    title: 'Apple Tree Picking',
+    kind: 'skill',
+    effectSummary: 'Fast Oak Climb · Shake Canopy & Gather Apples',
+    detail:
+      'Climbs fruit-bearing oaks swiftly, perches in the canopy to shake ripe apples loose with Use / E / Alt, and gathers them below (default for Storybook Bluebird).',
   },
   {
     id: 'frostBitten',
@@ -424,13 +434,32 @@ export const AFFINITY_LABELS: Record<
   '2': { short: '+2', label: 'Mastery', color: '#10B981' },
 };
 
-export function resolveHeroProfile(project?: GameProject | null): HeroProfileConfig {
+export function resolveHeroProfile(
+  project?: GameProject | null,
+  customAssets?: CustomAssetMeta[]
+): HeroProfileConfig {
   const raw = project?.heroProfile;
+  const isBluebird = isStorybookBluebirdHero(project, customAssets);
+  const disabledDefaults = Array.isArray(raw?.disabledDefaultSkills)
+    ? raw.disabledDefaultSkills
+    : [];
+  const baseSkills: HeroSkillId[] = Array.isArray(raw?.skills)
+    ? [...raw.skills]
+    : [...DEFAULT_HERO_PROFILE.skills];
+  if (
+    isBluebird &&
+    !baseSkills.includes('applePicker') &&
+    !disabledDefaults.includes('applePicker')
+  ) {
+    baseSkills.push('applePicker');
+  }
+
   if (!raw) {
     return {
       ...DEFAULT_HERO_PROFILE,
       stats: { ...DEFAULT_HERO_STATS },
-      skills: [...DEFAULT_HERO_PROFILE.skills],
+      skills: baseSkills,
+      disabledDefaultSkills: disabledDefaults,
       terrain: { ...DEFAULT_HERO_TERRAIN },
       temperature: { ...DEFAULT_HERO_PROFILE.temperature },
       enemies: { ...DEFAULT_HERO_PROFILE.enemies },
@@ -441,11 +470,49 @@ export function resolveHeroProfile(project?: GameProject | null): HeroProfileCon
     archetype: raw.archetype ?? DEFAULT_HERO_PROFILE.archetype,
     bio: raw.bio ?? DEFAULT_HERO_PROFILE.bio,
     stats: { ...DEFAULT_HERO_STATS, ...(raw.stats ?? {}) },
-    skills: Array.isArray(raw.skills) ? raw.skills : [],
+    skills: baseSkills,
+    disabledDefaultSkills: disabledDefaults,
     terrain: { ...DEFAULT_HERO_TERRAIN, ...(raw.terrain ?? {}) },
     temperature: { ...DEFAULT_HERO_PROFILE.temperature, ...(raw.temperature ?? {}) },
     enemies: { ...DEFAULT_HERO_PROFILE.enemies, ...(raw.enemies ?? {}) },
     environments: { ...DEFAULT_HERO_PROFILE.environments, ...(raw.environments ?? {}) },
+  };
+}
+
+/**
+ * Applies character-specific default skills & playable moves when assigning a custom 3D hero
+ * (e.g., Storybook Bluebird automatically gets Apple Tree Picking skill + pickFruit move).
+ */
+export function applyHeroAssetSkillDefaults(
+  project: GameProject,
+  asset?: CustomAssetMeta | null
+): GameProject {
+  const nextId = asset?.id;
+  if (!asset || !isStorybookBluebirdMeta(asset)) {
+    return {
+      ...project,
+      heroCustomAssetId: nextId,
+    };
+  }
+  const prevProfile = resolveHeroProfile({ ...project, heroCustomAssetId: nextId }, [asset]);
+  const nextSkills: HeroSkillId[] = prevProfile.skills.includes('applePicker')
+    ? prevProfile.skills
+    : [...prevProfile.skills, 'applePicker'];
+  const nextDisabled = (prevProfile.disabledDefaultSkills ?? []).filter(
+    (s) => s !== 'applePicker'
+  );
+  const nextActions = project.enabledActions.includes('pickFruit')
+    ? project.enabledActions
+    : [...project.enabledActions, 'pickFruit'];
+  return {
+    ...project,
+    heroCustomAssetId: nextId,
+    enabledActions: nextActions,
+    heroProfile: {
+      ...prevProfile,
+      skills: nextSkills,
+      disabledDefaultSkills: nextDisabled,
+    },
   };
 }
 

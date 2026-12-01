@@ -40,6 +40,7 @@ export interface PlayInteractionPromptsProps {
       | 'carryingBoulder'
       | 'wallTorch'
       | 'treeFruit'
+      | 'fallenApple'
       | 'choppingLog'
       | 'pullLever'
       | 'pullRope'
@@ -92,7 +93,10 @@ export const PlayInteractionPrompts: React.FC<PlayInteractionPromptsProps> = ({
               ? 'border-orange-400/75'
               : worldActionPrompt.kind === 'wallTorch' || worldActionPrompt.kind === 'choppingLog' || worldActionPrompt.kind === 'leafPile'
               ? 'border-amber-400/70'
-              : worldActionPrompt.kind === 'treeFruit' || worldActionPrompt.kind === 'gardenPatch' || worldActionPrompt.kind === 'bowDraw'
+              : worldActionPrompt.kind === 'treeFruit' ||
+                worldActionPrompt.kind === 'fallenApple' ||
+                worldActionPrompt.kind === 'gardenPatch' ||
+                worldActionPrompt.kind === 'bowDraw'
               ? 'border-emerald-400/70'
               : worldActionPrompt.kind === 'hugNpc'
               ? 'border-pink-400/70'
@@ -141,6 +145,17 @@ export const PlayInteractionPrompts: React.FC<PlayInteractionPromptsProps> = ({
                   <span className="text-slate-300 font-normal ml-1.5">· {worldDetail}</span>
                 )}
               </>
+            ) : worldActionPrompt.kind === 'treeFruit' || worldActionPrompt.kind === 'fallenApple' ? (
+              <>
+                Press{' '}
+                <span className="px-1.5 py-0.5 mx-0.5 rounded bg-emerald-500/25 text-emerald-200 font-mono text-[11px]">
+                  E / Alt
+                </span>{' '}
+                to <span className="text-emerald-300">{worldActionPrompt.label}</span>
+                {worldDetail && (
+                  <span className="text-slate-300 font-normal ml-1.5">· {worldDetail}</span>
+                )}
+              </>
             ) : (
               <>
                 Press <span className="px-1.5 py-0.5 mx-0.5 rounded bg-white/15 font-mono text-[11px]">E</span> to{' '}
@@ -148,7 +163,7 @@ export const PlayInteractionPrompts: React.FC<PlayInteractionPromptsProps> = ({
                   className={
                     worldActionPrompt.kind === 'wallTorch' || worldActionPrompt.kind === 'choppingLog' || worldActionPrompt.kind === 'leafPile'
                       ? 'text-amber-300'
-                      : worldActionPrompt.kind === 'treeFruit' || worldActionPrompt.kind === 'gardenPatch'
+                      : worldActionPrompt.kind === 'gardenPatch'
                       ? 'text-emerald-300'
                       : worldActionPrompt.kind === 'bed'
                       ? 'text-indigo-300'
@@ -265,7 +280,13 @@ export const PlayInteractionPrompts: React.FC<PlayInteractionPromptsProps> = ({
       )}
 
       {/* Climb Prompt */}
-      {climbPrompt && !sitPrompt && !chestInteractPrompt && !nearCraftingBench && !doorInteractPrompt && !harvestPrompt && (
+      {climbPrompt &&
+        !worldActionPrompt &&
+        !sitPrompt &&
+        !chestInteractPrompt &&
+        !nearCraftingBench &&
+        !doorInteractPrompt &&
+        !harvestPrompt && (
         <div
           className={`fixed ${bottomClass} left-1/2 -translate-x-1/2 px-4 py-2 rounded-xl bg-[#11141D]/92 border border-[#38BDF8]/50 text-white text-xs font-extrabold shadow-xl z-30 flex items-center gap-2 whitespace-nowrap`}
         >
