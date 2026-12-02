@@ -29,6 +29,7 @@ import {
 import type { MakerStore } from '../../store/useMakerStore';
 import type {
   MoonVisibilityMode,
+  SeasonId,
   StarTintMode,
   VistaPresetId,
   VistaPropItem,
@@ -387,6 +388,116 @@ export const AtmosphereInspectorPanel: React.FC<AtmosphereInspectorPanelProps> =
                     Reset
                   </button>
                 )}
+              </div>
+
+              {Boolean(currentLevel.autoCycleTime) && (
+                <div className="space-y-1 pt-1 border-t border-slate-200/70 dark:border-white/[0.06]">
+                  <div className="flex justify-between text-[11px] font-semibold">
+                    <span>24h Clock Speed</span>
+                    <span className="tabular-nums font-mono text-[10px] text-slate-500 dark:text-[#949BB0]">
+                      {(currentLevel.dayCycleSpeed ?? 0.24).toFixed(2)} hr/s
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.06}
+                    max={1.2}
+                    step={0.02}
+                    value={currentLevel.dayCycleSpeed ?? 0.24}
+                    onChange={(e) =>
+                      store.updateLevel(
+                        'adjust day cycle speed',
+                        (lvl) => ({ ...lvl, dayCycleSpeed: Number(e.target.value) }),
+                        false
+                      )
+                    }
+                    className="w-full accent-[#6D4AFF]"
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Seasons & Cycle Timing */}
+            <div className="space-y-2.5 p-3 rounded-2xl bg-slate-100 dark:bg-[#1F2430] border border-slate-200/70 dark:border-white/[0.06]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-extrabold text-slate-800 dark:text-[#E2E8F0]">
+                  Season &amp; Cycle Length
+                </span>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-[#6D4AFF] dark:text-[#A5B4FC]">
+                  {currentLevel.season ?? 'winter'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-4 gap-1.5">
+                {(
+                  [
+                    { id: 'winter', label: 'Winter' },
+                    { id: 'spring', label: 'Spring' },
+                    { id: 'summer', label: 'Summer' },
+                    { id: 'fall', label: 'Fall' },
+                  ] as { id: SeasonId; label: string }[]
+                ).map((s) => {
+                  const active = (currentLevel.season ?? 'winter') === s.id;
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() =>
+                        store.updateLevel(`set season to ${s.label}`, (lvl) => ({
+                          ...lvl,
+                          season: s.id,
+                        }))
+                      }
+                      className={`py-1.5 rounded-lg text-[11px] font-bold border transition-colors ${
+                        active
+                          ? 'bg-[#6D4AFF] text-white border-[#6D4AFF]'
+                          : 'bg-white/70 dark:bg-[#171A23] text-slate-700 dark:text-slate-300 border-slate-200 dark:border-white/10 hover:border-[#6D4AFF]/50'
+                      }`}
+                    >
+                      {s.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <label className="flex items-center justify-between text-xs font-semibold cursor-pointer pt-0.5">
+                <span>Auto-Cycle Seasons in Play</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(currentLevel.autoCycleSeasons)}
+                  onChange={(e) =>
+                    store.updateLevel('toggle season cycling', (lvl) => ({
+                      ...lvl,
+                      season: lvl.season ?? 'winter',
+                      autoCycleSeasons: e.target.checked,
+                    }))
+                  }
+                  className="accent-[#6D4AFF] w-4 h-4"
+                />
+              </label>
+
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px] font-semibold">
+                  <span>Season Duration</span>
+                  <span className="tabular-nums font-mono text-[10px] text-slate-500 dark:text-[#949BB0]">
+                    {Math.round(currentLevel.seasonDurationSec ?? 90)}s each
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={15}
+                  max={300}
+                  step={5}
+                  value={currentLevel.seasonDurationSec ?? 90}
+                  onChange={(e) =>
+                    store.updateLevel(
+                      'adjust season duration',
+                      (lvl) => ({ ...lvl, seasonDurationSec: Number(e.target.value) }),
+                      false
+                    )
+                  }
+                  className="w-full accent-[#6D4AFF]"
+                />
               </div>
             </div>
 

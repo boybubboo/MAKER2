@@ -112,7 +112,8 @@ export type RigTestOverride =
       libraryPresets?: CustomMotionPreset[];
     }
   | { kind: 'glide'; sway?: number; steerBank?: number }
-  | { kind: 'block'; speedNorm?: number };
+  | { kind: 'block'; speedNorm?: number }
+  | { kind: 'warmHearth'; elapsed: number };
 
 // Reusable scratch math objects (zero allocations inside per-frame animation update)
 const _qDeltaChar = new THREE.Quaternion();
@@ -136,6 +137,7 @@ const _matRootInv = new THREE.Matrix4();
 const _footProbe = new THREE.Vector3();
 const _tmpScale = new THREE.Vector3();
 const _tmpRootScale = new THREE.Vector3();
+const _hipsShiftVec = new THREE.Vector3();
 
 const CHAR_X = new THREE.Vector3(1, 0, 0);
 const CHAR_Y = new THREE.Vector3(0, 1, 0);
@@ -1269,6 +1271,7 @@ interface CapturedBone {
   parentCharQuat: THREE.Quaternion;
   parentCharQuatInv: THREE.Quaternion;
   charPosX: number;
+  charRestY: number;
   hasPostClipQuat: boolean;
   prePostClipQuat: THREE.Quaternion;
   postClipQuat: THREE.Quaternion;
@@ -1364,14 +1367,14 @@ export class ProceduralRigController {
   private drinkEpisodeDuration = 12.0;
   private drinkPropVisible = false;
   private drinkSipWeight = 0;
-  private smoothHipsY = 0;
-  private hasSmoothHipsY = false;
+  private smoothHipsPos = new THREE.Vector3();
+  private hasSmoothHipsPos = false;
   private runtimeLogicPreset: { preset: CustomMotionPreset; elapsed: number; fadeSec?: number } | null = null;
   private readonly chainBlendQuatsA = new Map<string, THREE.Quaternion>();
   private readonly chainBlendQuatsB = new Map<string, THREE.Quaternion>();
   private readonly transitionFromQuats = new Map<string, THREE.Quaternion>();
-  private transitionFromHipsY = 0;
-  private hasTransitionFromHipsY = false;
+  private transitionFromHipsPos = new THREE.Vector3();
+  private hasTransitionFromHipsPos = false;
   private transitionElapsed = 0;
   private transitionDuration = 0;
   private lastMotionDriverKey = '';
@@ -1429,6 +1432,7 @@ export class ProceduralRigController {
         parentCharQuat: pq.clone(),
         parentCharQuatInv: pq.clone().invert(),
         charPosX: wp.x,
+        charRestY: wp.y,
         hasPostClipQuat: false,
         prePostClipQuat: node.quaternion.clone(),
         postClipQuat: node.quaternion.clone(),
@@ -1785,6 +1789,7 @@ export class ProceduralRigController {
       cap.parentCharQuat.copy(pq);
       cap.parentCharQuatInv.copy(pq).invert();
       cap.charPosX = wp.x;
+      cap.charRestY = wp.y;
     });
     this.captureFootAnchors();
   }
@@ -1865,8 +1870,8 @@ export class ProceduralRigController {
     const hipsName = this.settings.boneMap.hips ?? this.resolvePresetBoneTarget('hips')?.node.name;
     const hipsCap = hipsName ? this.allBones.get(hipsName) : undefined;
     if (hipsCap) {
-      this.smoothHipsY = hipsCap.node.position.y;
-      this.hasSmoothHipsY = true;
+      this.smoothHipsPos.copy(hipsCap.node.position);
+      this.hasSmoothHipsPos = true;
     }
     this.beginPoseTransition(0.24);
     this.lastMotionDriverKey = '__clip__';
@@ -1882,7 +1887,7 @@ export class ProceduralRigController {
     this.allBones.forEach((b) => {
       b.hasSmoothQuat = false;
     });
-    this.hasSmoothHipsY = false;
+    this.hasSmoothHipsPos = false;
     this.transitionDuration = 0;
     this.transitionElapsed = 0;
     this.hasLivePoseForTransition = false;
@@ -1950,10 +1955,14 @@ export class ProceduralRigController {
     const hipsName = this.settings.boneMap.hips ?? this.resolvePresetBoneTarget('hips')?.node.name;
     const hipsCap = hipsName ? this.allBones.get(hipsName) : undefined;
     if (hipsCap) {
-      this.transitionFromHipsY = this.hasSmoothHipsY ? this.smoothHipsY : hipsCap.node.position.y;
-      this.hasTransitionFromHipsY = true;
+      if (this.hasSmoothHipsPos) {
+        this.transitionFromHipsPos.copy(this.smoothHipsPos);
+      } else {
+        this.transitionFromHipsPos.copy(hipsCap.node.position);
+      }
+      this.hasTransitionFromHipsPos = true;
     } else {
-      this.hasTransitionFromHipsY = false;
+      this.hasTransitionFromHipsPos = false;
     }
     this.transitionElapsed = 0;
     this.transitionDuration = dur;
@@ -1993,13 +2002,13 @@ export class ProceduralRigController {
         b.node.quaternion.copy(_qPoseA);
       }
     });
-    if (this.hasTransitionFromHipsY) {
+    if (this.hasTransitionFromHipsPos) {
       const hipsName = this.settings.boneMap.hips ?? this.resolvePresetBoneTarget('hips')?.node.name;
       const hipsCap = hipsName ? this.allBones.get(hipsName) : undefined;
       if (hipsCap) {
-        hipsCap.node.position.y = THREE.MathUtils.lerp(
-          this.transitionFromHipsY,
-          hipsCap.node.position.y,
+        hipsCap.node.position.lerpVectors(
+          this.transitionFromHipsPos,
+          hipsCap.node.position,
           alpha
         );
       }
@@ -2201,13 +2210,13 @@ export class ProceduralRigController {
     const hipsName = this.settings.boneMap.hips ?? this.resolvePresetBoneTarget('hips')?.node.name;
     const hipsCap = hipsName ? this.allBones.get(hipsName) : undefined;
     if (hipsCap) {
-      if (!this.hasSmoothHipsY) {
-        this.smoothHipsY = hipsCap.node.position.y;
-        this.hasSmoothHipsY = true;
+      if (!this.hasSmoothHipsPos) {
+        this.smoothHipsPos.copy(hipsCap.node.position);
+        this.hasSmoothHipsPos = true;
       } else {
         const yAlpha = 1 - Math.exp(-Math.min(18, Math.max(10, lambda)) * safeDt);
-        this.smoothHipsY = THREE.MathUtils.lerp(this.smoothHipsY, hipsCap.node.position.y, yAlpha);
-        hipsCap.node.position.y = this.smoothHipsY;
+        this.smoothHipsPos.lerp(hipsCap.node.position, yAlpha);
+        hipsCap.node.position.copy(this.smoothHipsPos);
       }
     }
   }
@@ -2798,6 +2807,23 @@ export class ProceduralRigController {
     this.charRoot.updateWorldMatrix(true, true);
 
     return { linePositions, jointPositions };
+  }
+
+  private shiftHipsCharY(hipsCap: CapturedBone, deltaCharY: number) {
+    _hipsShiftVec.set(0, deltaCharY, 0).applyQuaternion(hipsCap.parentCharQuatInv);
+    this.charRoot.updateWorldMatrix(true, false);
+    this.charRoot.getWorldScale(_tmpRootScale);
+    if (hipsCap.node.parent) {
+      hipsCap.node.parent.updateWorldMatrix(true, false);
+      hipsCap.node.parent.getWorldScale(_tmpScale);
+      const sx = _tmpScale.x / Math.max(0.0001, _tmpRootScale.x);
+      const sy = _tmpScale.y / Math.max(0.0001, _tmpRootScale.y);
+      const sz = _tmpScale.z / Math.max(0.0001, _tmpRootScale.z);
+      if (Math.abs(sx) > 0.0001) _hipsShiftVec.x /= sx;
+      if (Math.abs(sy) > 0.0001) _hipsShiftVec.y /= sy;
+      if (Math.abs(sz) > 0.0001) _hipsShiftVec.z /= sz;
+    }
+    hipsCap.node.position.copy(hipsCap.restPos).add(_hipsShiftVec);
   }
 
   /**
@@ -3495,6 +3521,53 @@ export class ProceduralRigController {
       return;
     }
 
+    // 2d. Fireplace / Hearth Warming: briskly rub hands together, then extend palms out toward fire
+    if (this.testOverride && this.testOverride.kind === 'warmHearth') {
+      const t = Math.max(0, this.testOverride.elapsed);
+      const cycleT = t % 12.0;
+      const toPalms = THREE.MathUtils.smoothstep(cycleT, 2.55, 3.2) * (1 - THREE.MathUtils.smoothstep(cycleT, 11.45, 11.95));
+      const rubIntensity = 1 - toPalms;
+      const rubA = Math.sin(t * 14.5) * rubIntensity;
+      const rubB = Math.cos(t * 14.5) * rubIntensity;
+      const sway = Math.sin(t * 1.9);
+
+      this.applyCharSpacePose('hips', 0.04, 0, sway * 0.018);
+      this.applyCharSpacePose('spine', THREE.MathUtils.lerp(0.16, 0.08, toPalms) * strength, 0, sway * 0.02);
+      this.applyCharSpacePose('chest', THREE.MathUtils.lerp(0.14, 0.07, toPalms) * strength, rubA * 0.035, 0);
+      this.applyCharSpacePose('head', THREE.MathUtils.lerp(0.12, -0.04, toPalms) * headMult, Math.sin(t * 1.1) * 0.08 * headMult, 0);
+
+      // Left & right arms blend smoothly from inward hand-rubbing to palms-out warmth toward fire
+      const lUpperX = THREE.MathUtils.lerp(-0.78 + rubA * 0.11, -1.06 + sway * 0.04, toPalms);
+      const rUpperX = THREE.MathUtils.lerp(-0.78 - rubA * 0.11, -1.06 - sway * 0.04, toPalms);
+      const lUpperY = THREE.MathUtils.lerp(-0.44 + rubB * 0.09, -0.14, toPalms);
+      const rUpperY = THREE.MathUtils.lerp(0.44 + rubB * 0.09, 0.14, toPalms);
+      const lUpperZ = THREE.MathUtils.lerp(leftRelax * 0.25, leftRelax * 0.42, toPalms);
+      const rUpperZ = THREE.MathUtils.lerp(rightRelax * 0.25, rightRelax * 0.42, toPalms);
+
+      this.applyCharSpacePose('leftUpperArm', lUpperX, lUpperY, lUpperZ, false);
+      this.applyCharSpacePose('rightUpperArm', rUpperX, rUpperY, rUpperZ, true);
+
+      const lLowerX = THREE.MathUtils.lerp(-1.18 + rubB * 0.18, -0.42, toPalms);
+      const rLowerX = THREE.MathUtils.lerp(-1.18 - rubB * 0.18, -0.42, toPalms);
+      this.applyCharSpacePoseLiveParent('leftLowerArm', lLowerX, THREE.MathUtils.lerp(-0.32, 0.05, toPalms), 0, false);
+      this.applyCharSpacePoseLiveParent('rightLowerArm', rLowerX, THREE.MathUtils.lerp(0.32, -0.05, toPalms), 0, true);
+
+      const palmPitch = THREE.MathUtils.lerp(0.12 * rubA, -0.62, toPalms);
+      this.applyCharSpacePose('leftHand', palmPitch, THREE.MathUtils.lerp(0.25, -0.18, toPalms), 0, false);
+      this.applyCharSpacePose('rightHand', -palmPitch * rubIntensity + (-0.62 * toPalms), THREE.MathUtils.lerp(-0.25, 0.18, toPalms), 0, true);
+
+      this.applyCharSpacePose('leftUpperLeg', -0.06, 0, -0.04, false);
+      this.applyCharSpacePose('rightUpperLeg', -0.04, 0, 0.04, true);
+      this.applyCharSpacePose('leftLowerLeg', 0.12, 0, 0, false);
+      this.applyCharSpacePose('rightLowerLeg', 0.1, 0, 0, true);
+
+      this.prepareRuntimeTransition('override:warmHearth', 0.22, 0.22);
+      this.applyActivePoseTransition(clampedDt);
+      this.smoothLiveBoneQuaternions(clampedDt, this.transitionDuration > 0 ? 24 : 18);
+      this.hasLivePoseForTransition = true;
+      return;
+    }
+
     // 3. Automated All-Limbs Cycle Test (Head -> Left Arm -> Right Arm -> Left Leg -> Right Leg)
     if (this.testOverride && this.testOverride.kind === 'limbCycle') {
       const stage = Math.floor(this.elapsed / 1.4) % 5;
@@ -4074,8 +4147,8 @@ export class ProceduralRigController {
       const breath = Math.sin(t * 1.3);
       const hipsCap = this.settings.boneMap.hips ? this.allBones.get(this.settings.boneMap.hips) : undefined;
       if (hipsCap) {
-        const refLen = Math.max(0.05, Math.min(1.5, Math.abs(hipsCap.restPos.y) || 0.8));
-        hipsCap.node.position.y = hipsCap.restPos.y - 0.72 * refLen;
+        const restCharH = Math.max(0.35, Math.abs(hipsCap.charRestY) || 0.85);
+        this.shiftHipsCharY(hipsCap, -0.78 * restCharH);
       }
       this.applyCharSpacePose('hips', -Math.PI * 0.48, 0, 0);
       this.applyCharSpacePose('spine', breath * 0.02, 0, 0);

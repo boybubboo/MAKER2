@@ -1198,6 +1198,8 @@ export interface SideScrollerConfig {
   movementTuning?: PlatformerMovementConfig;
 }
 
+export type SeasonId = 'spring' | 'summer' | 'fall' | 'winter';
+
 export interface GameLevel {
   id: string;
   name: string;
@@ -1211,6 +1213,15 @@ export interface GameLevel {
   sunAngle: number;
   timeOfDay?: number; // 0..24 hours
   autoCycleTime?: boolean;
+  /** 24-hour clock progression rate in game-hours per real second (default ~0.28) */
+  dayCycleSpeed?: number;
+  /** Active season for weather, snow cover, foliage ambience & seasonal hearth fire (default 'winter') */
+  season?: SeasonId;
+  autoCycleSeasons?: boolean;
+  /** Duration of each season in real seconds when autoCycleSeasons is enabled */
+  seasonDurationSec?: number;
+  /** Customizable season sequence */
+  seasonOrder?: SeasonId[];
   // Expanded Sun controls
   sunVisible?: boolean;
   sunSize?: number; // 0.4..2.4 (default 1.0)

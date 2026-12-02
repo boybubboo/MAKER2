@@ -41,6 +41,11 @@ import {
 } from '../../utils/defaultTreeStyles';
 import { StarterActions, defaultHUDProfile, defaultLevelAudio, createEntity } from './catalogs';
 import { createStarterOpenWorldPickups } from './inventoryDefaults';
+import {
+  buildFloatingIslandVillagePieces,
+  buildRiverhavenStarterObjective,
+  createFloatingIslandVillageEntities,
+} from '../floatingIslandVillageBlueprint';
 
 function makeCard(
   whenKey: string,
@@ -361,10 +366,12 @@ function buildFloatingIslandProject(name: string): GameProject {
   skyIsland.weather = 'leaves';
   skyIsland.vistaPreset = 'coastalArchipelago';
   skyIsland.terrain = createFloatingIslandTerrain();
+  skyIsland.promotedVillagePieces = buildFloatingIslandVillagePieces(skyIsland.terrain);
   skyIsland.audio = defaultLevelAudio('adventure');
   skyIsland.objectives = [
+    buildRiverhavenStarterObjective(),
     { id: uid(), text: 'Explore the central shrine & cove lagoon', isOptional: false },
-    { id: uid(), text: 'Cross the river bridge & reach the summit portal', isOptional: false },
+    { id: uid(), text: 'Reach the summit portal via the Sky Stone Lift', isOptional: false },
   ];
 
   const shrineCenter = IslandTerrain.worldToBoard(0, 0);
@@ -375,12 +382,20 @@ function buildFloatingIslandProject(name: string): GameProject {
 
   skyIsland.entities = [
     createEntity('npc', 'Skipper the Islander', 0.16, 0.77, {
-      dialogue: 'Welcome to the Floating Island! Check the central shrine and eastern cove before heading up to the summit portal.',
-      cards: [makeCard('playerTalks', ['say', 'playAnimation'], 'Check the shrine and cove lagoon before taking the bridge!')],
+      dialogue:
+        'Welcome to Floating Island Sanctuary! Follow the dirt lane northeast through the timber archway into Riverhaven Village—visit the Blacksmith, Bakery, Tavern, Apothecary, Covered Bridge, Orchard, and Pastures!',
+      cards: [
+        makeCard(
+          'playerTalks',
+          ['say', 'playAnimation'],
+          'Head through the timber archway into Riverhaven Village, or explore the Sky Shrine and Cove Lagoon!'
+        ),
+      ],
     }),
     createEntity('prop', 'Lantern Signpost', 0.21, 0.74, {
       propPreset: 'signpost',
-      dialogue: 'Trail East: River Footbridge & Summit · Trail Center: Sky Shrine · South Cove: Tidal Lagoon',
+      dialogue:
+        'Ahead NE: Riverhaven Village, Market Square & Covered Bridge · North: Orchard, Pastures & Sky Shrine · East: Tidal Lagoon',
     }),
     createEntity('treasure', 'Shrine Chest', shrineCenter.x, shrineCenter.y, {
       mechTemplate: 'treasureChest',
@@ -402,6 +417,7 @@ function buildFloatingIslandProject(name: string): GameProject {
       platformSpeed: 2.2,
       platformEnd: liftEnd,
     }),
+    ...createFloatingIslandVillageEntities(),
     ...createStarterOpenWorldPickups(),
   ];
 

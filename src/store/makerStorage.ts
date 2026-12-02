@@ -20,10 +20,16 @@ import {
 import {
   applyLushGroundFloraToTerrain,
   applyMountainCaveToTerrain,
+  applyRiverhavenVillageToTerrain,
   ensureUpgradedTerrain,
   getEnvironmentType,
   smoothOrganicMossLayers,
 } from '../utils/terrain';
+import {
+  buildFloatingIslandVillagePieces,
+  createFloatingIslandVillageEntities,
+  RIVERHAVEN_ENTITY_MARKER,
+} from '../data/floatingIslandVillageBlueprint';
 import { decategorizeMixamoPreset } from '../three/mixamoMotionImporter';
 
 export const STORAGE_KEY = 'maker.projects.v1';
@@ -38,6 +44,7 @@ const MOUNTAIN_CAVE_MIGRATION_KEY = 'maker.mountainCave.v1';
 const INVENTORY_STARTER_MIGRATION_KEY = 'maker.inventoryStarter.v1';
 const LUSH_FLORA_MIGRATION_KEY = 'maker.lushFlora.v1';
 const DUNGEON_BUILDER_FRONT_CAM_MIGRATION_KEY = 'maker.dungeonBuilderFrontCam.v1';
+const RIVERHAVEN_VILLAGE_MIGRATION_KEY = 'maker.riverhavenVillage.v1';
 export const DECATEGORIZE_MIXAMO_MIGRATION_KEY = 'maker.decategorizeMixamo.v1';
 
 export function decategorizeMixamoInProject(proj: GameProject): GameProject {
@@ -192,6 +199,8 @@ export function loadInitialProjects(): GameProject[] {
       localStorage.getItem(DUNGEON_BUILDER_FRONT_CAM_MIGRATION_KEY) !== '1';
     const shouldDecategorizeMixamo =
       localStorage.getItem(DECATEGORIZE_MIXAMO_MIGRATION_KEY) !== '1';
+    const shouldRiverhavenVillage =
+      localStorage.getItem(RIVERHAVEN_VILLAGE_MIGRATION_KEY) !== '1';
 
     const needsMigration =
       shouldWarmForest ||
@@ -200,7 +209,8 @@ export function loadInitialProjects(): GameProject[] {
       shouldInventoryStarter ||
       shouldLushFlora ||
       shouldDungeonBuilderFrontCam ||
-      shouldDecategorizeMixamo;
+      shouldDecategorizeMixamo ||
+      shouldRiverhavenVillage;
 
     const migrated = parsed.map((p) => {
       let base = migrateProject(p);
@@ -255,6 +265,46 @@ export function loadInitialProjects(): GameProject[] {
           ) {
             nextLvl = { ...nextLvl, cameraMode: 'front' };
           }
+          if (
+            shouldRiverhavenVillage &&
+            env === 'openWorld' &&
+            nextLvl.terrain &&
+            !nextLvl.terrain.freeformWorld &&
+            (nextLvl.name.includes('Floating Island') ||
+              nextLvl.entities.some((e) => e.name === 'Skipper the Islander'))
+          ) {
+            const existingPieces = nextLvl.promotedVillagePieces ?? [];
+            const hasRiverhavenPieces = existingPieces.some((p) => p.id.startsWith('rhv_'));
+            const shapedTerrain = hasRiverhavenPieces
+              ? nextLvl.terrain
+              : applyRiverhavenVillageToTerrain(nextLvl.terrain);
+            const mergedPieces = hasRiverhavenPieces
+              ? existingPieces
+              : [
+                  ...existingPieces,
+                  ...buildFloatingIslandVillagePieces(shapedTerrain).filter(
+                    (vp) =>
+                      !existingPieces.some(
+                        (ep) =>
+                          Math.hypot(
+                            ep.worldPos[0] - vp.worldPos[0],
+                            ep.worldPos[2] - vp.worldPos[2]
+                          ) < 2.2
+                      )
+                  ),
+                ];
+            const hasVillageEntities = nextLvl.entities.some(
+              (e) => e.name === RIVERHAVEN_ENTITY_MARKER
+            );
+            nextLvl = {
+              ...nextLvl,
+              terrain: shapedTerrain,
+              promotedVillagePieces: mergedPieces,
+              entities: hasVillageEntities
+                ? nextLvl.entities
+                : [...nextLvl.entities, ...createFloatingIslandVillageEntities()],
+            };
+          }
           return nextLvl;
         }),
       };
@@ -267,6 +317,7 @@ export function loadInitialProjects(): GameProject[] {
     if (shouldLushFlora) localStorage.setItem(LUSH_FLORA_MIGRATION_KEY, '1');
     if (shouldDungeonBuilderFrontCam) localStorage.setItem(DUNGEON_BUILDER_FRONT_CAM_MIGRATION_KEY, '1');
     if (shouldDecategorizeMixamo) localStorage.setItem(DECATEGORIZE_MIXAMO_MIGRATION_KEY, '1');
+    if (shouldRiverhavenVillage) localStorage.setItem(RIVERHAVEN_VILLAGE_MIGRATION_KEY, '1');
     return migrated;
   } catch {
     return starterProjects();

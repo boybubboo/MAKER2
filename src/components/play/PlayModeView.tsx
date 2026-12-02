@@ -31,6 +31,7 @@ import {
   defaultPlayerBuildingConfig,
   type BuilderHudSnapshot,
   type PlayerCottageCluster,
+  type SeasonId,
 } from '../../types/maker';
 import {
   Anvil,
@@ -39,6 +40,7 @@ import {
   Car,
   ChevronRight,
   Clapperboard,
+  Clock,
   Eye,
   Fish,
   Flame,
@@ -46,6 +48,7 @@ import {
   Hammer,
   Map as MapIcon,
   MessageCircle,
+  Moon,
   PackageOpen,
   PanelBottom,
   Pause,
@@ -53,7 +56,10 @@ import {
   RotateCcw,
   SkipForward,
   Skull,
+  Snowflake,
   Sparkles,
+  Sun,
+  Trees,
   Users,
   Volume2,
   VolumeX,
@@ -147,6 +153,7 @@ import type {
   SoundEffect,
   StoryCameraShot,
   StorySkit,
+  WeatherKind,
 } from '../../types/maker';
 import { AudioEngine } from '../../utils/audio';
 import { collectReferencedAudioIds } from '../../utils/audioVault';
@@ -645,10 +652,16 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
     active: false,
     birdEye: false,
     detachedCam: true,
+    navigateMode: false,
     removeMode: false,
     copyMode: false,
     clipboardLabel: null,
     resizeMode: false,
+    moveMode: false,
+    selectedMoveId: null,
+    selectedMoveLabel: null,
+    selectedMovePos: null,
+    selectedMoveRotDeg: null,
     freePlace: false,
     selectedCategory: 'structure',
     selectedPieceId: 'cottageFoundation',
@@ -667,6 +680,10 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
     selectedRoofPieceId: null,
     selectedRoofLabel: null,
     selectedRoofDims: null,
+    selectedRoofRotDeg: null,
+    selectedActionTargetId: null,
+    selectedActionTargetLabel: null,
+    selectedPieceAction: null,
     placementStatus: 'valid',
     placementReason: null,
     economyMode: playerBuildingConfig.economyMode,
@@ -680,6 +697,77 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
     text: string;
   } | null>(null);
   const villagerGreetingTimerRef = useRef<number | null>(null);
+
+  // Live 24-Hour Clock & Programmable Seasons (defaults to Winter for testing)
+  const [seasonClockPopoverOpen, setSeasonClockPopoverOpen] = useState(false);
+  const initialClockHour = currentLevel?.timeOfDay ?? 12;
+  const initialSeasonId: SeasonId = currentLevel?.season ?? 'winter';
+  const initialSeasonDur = currentLevel?.seasonDurationSec ?? 90;
+  const liveEnvControlRef = useRef<{
+    hour: number;
+    setHourRequested: number | null;
+    season: SeasonId;
+    autoCycleTime: boolean;
+    dayCycleSpeed: number;
+    autoCycleSeasons: boolean;
+    seasonDurationSec: number;
+    seasonElapsed: number;
+    seasonOrder: SeasonId[];
+  }>({
+    hour: initialClockHour,
+    setHourRequested: null,
+    season: initialSeasonId,
+    autoCycleTime: currentLevel?.autoCycleTime ?? true,
+    dayCycleSpeed: currentLevel?.dayCycleSpeed ?? 0.28,
+    autoCycleSeasons: currentLevel?.autoCycleSeasons ?? true,
+    seasonDurationSec: initialSeasonDur,
+    seasonElapsed: 0,
+    seasonOrder:
+      currentLevel?.seasonOrder && currentLevel.seasonOrder.length > 0
+        ? currentLevel.seasonOrder
+        : ['winter', 'spring', 'summer', 'fall'],
+  });
+  const [seasonHud, setSeasonHud] = useState<{
+    hour: number;
+    season: SeasonId;
+    autoCycleTime: boolean;
+    dayCycleSpeed: number;
+    autoCycleSeasons: boolean;
+    seasonDurationSec: number;
+    seasonSecLeft: number;
+  }>({
+    hour: initialClockHour,
+    season: initialSeasonId,
+    autoCycleTime: currentLevel?.autoCycleTime ?? true,
+    dayCycleSpeed: currentLevel?.dayCycleSpeed ?? 0.28,
+    autoCycleSeasons: currentLevel?.autoCycleSeasons ?? true,
+    seasonDurationSec: initialSeasonDur,
+    seasonSecLeft: initialSeasonDur,
+  });
+  useEffect(() => {
+    const ctrl = liveEnvControlRef.current;
+    ctrl.hour = currentLevel?.timeOfDay ?? 12;
+    ctrl.setHourRequested = ctrl.hour;
+    ctrl.season = currentLevel?.season ?? 'winter';
+    ctrl.autoCycleTime = currentLevel?.autoCycleTime ?? true;
+    ctrl.dayCycleSpeed = currentLevel?.dayCycleSpeed ?? 0.28;
+    ctrl.autoCycleSeasons = currentLevel?.autoCycleSeasons ?? true;
+    ctrl.seasonDurationSec = currentLevel?.seasonDurationSec ?? 90;
+    ctrl.seasonElapsed = 0;
+    ctrl.seasonOrder =
+      currentLevel?.seasonOrder && currentLevel.seasonOrder.length > 0
+        ? currentLevel.seasonOrder
+        : ['winter', 'spring', 'summer', 'fall'];
+    setSeasonHud({
+      hour: ctrl.hour,
+      season: ctrl.season,
+      autoCycleTime: ctrl.autoCycleTime,
+      dayCycleSpeed: ctrl.dayCycleSpeed,
+      autoCycleSeasons: ctrl.autoCycleSeasons,
+      seasonDurationSec: ctrl.seasonDurationSec,
+      seasonSecLeft: ctrl.seasonDurationSec,
+    });
+  }, [currentLevel?.id, resetTick]);
 
   // Grant Starter Builder Pouch when Gather Resources mode is active
   useEffect(() => {
@@ -2000,7 +2088,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         }
         if (e.code === 'KeyR' && !e.repeat) {
           e.preventDefault();
-          pbRt.rotateStep(1);
+          pbRt.rotateStep(e.shiftKey ? -1 : 1);
           return;
         }
         if (e.code === 'KeyQ' && !e.repeat) {
@@ -2016,6 +2104,16 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         if (e.code === 'KeyT' && !e.repeat) {
           e.preventDefault();
           pbRt.toggleResizeMode();
+          return;
+        }
+        if (e.code === 'KeyG' && !e.repeat) {
+          e.preventDefault();
+          pbRt.toggleMoveMode();
+          return;
+        }
+        if (e.code === 'KeyN' && !e.repeat) {
+          e.preventDefault();
+          pbRt.toggleNavigateMode();
           return;
         }
         if ((e.code === 'BracketRight' || e.code === 'PageUp') && !e.repeat) {
@@ -2441,6 +2539,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
     let postPipeline: PostProcessingPipeline | null = null;
     let wildlifeSystem: WildlifeFlockingSystem | null = null;
     let snowDriftSystem: SnowDriftGustSystem | null = null;
+    let weatherPts: THREE.Points | null = null;
     const snowAccum = new SnowAccumulationController();
     let worldInteract: WorldInteractivitySystem | null = null;
     let playerBuilder: PlayerBuildingRuntime | null = null;
@@ -3061,9 +3160,18 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
       if (disposed) return;
 
-      const weatherPts = buildWeatherParticles(activeLevel.weather);
+      const resolveSeasonWeather = (season: SeasonId, baseWeather: WeatherKind): WeatherKind => {
+        if (season === 'winter') return 'snow';
+        if (season === 'fall') {
+          return baseWeather === 'rain' || baseWeather === 'storm' ? baseWeather : 'leaves';
+        }
+        return baseWeather === 'rain' || baseWeather === 'storm' ? baseWeather : 'none';
+      };
+      let liveSeason: SeasonId = liveEnvControlRef.current.season;
+      let activeWeatherKind: WeatherKind = resolveSeasonWeather(liveSeason, activeLevel.weather);
+      weatherPts = buildWeatherParticles(activeWeatherKind);
       if (weatherPts) scene.add(weatherPts);
-      if (activeLevel.weather === 'snow') {
+      if (activeWeatherKind === 'snow') {
         snowDriftSystem = new SnowDriftGustSystem();
         scene.add(snowDriftSystem.group);
       }
@@ -5361,9 +5469,30 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       let stepTimer = 0;
       let gameElapsed = 0;
       let hudSyncTimer = 0;
-      let atmoSyncTimer = 0;
+      let atmoSyncTimer = 99;
       let weatherSyncTimer = 0;
-      let liveHour = activeLevel.timeOfDay ?? 12;
+      let liveHour = liveEnvControlRef.current.hour;
+      let lastAtmoSyncedHour = -999;
+      let lastSeasonHudKey = '';
+      const SEASON_LABELS: Record<SeasonId, string> = {
+        winter: 'Winter',
+        spring: 'Spring',
+        summer: 'Summer',
+        fall: 'Fall',
+      };
+      const computeNightLampFactor = (hour: number): number => {
+        const h = ((hour % 24) + 24) % 24;
+        if (h >= 18.75 || h < 5.4) return 1;
+        if (h >= 17.2) {
+          const t = (h - 17.2) / 1.55;
+          return t * t * (3 - 2 * t);
+        }
+        if (h < 7.0) {
+          const t = 1 - (h - 5.4) / 1.6;
+          return t * t * (3 - 2 * t);
+        }
+        return 0;
+      };
       let adaptiveScale = 1;
       let lowFpsStreak = 0;
       let highFpsStreak = 0;
@@ -5955,9 +6084,13 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       let sitTargetZ = 0;
       let sitFacingYaw = 0;
       let preSitCamMode: CameraMode | null = null;
-      const enterSitWithPov = (facingYaw: number) => {
+      const enterSitWithPov = (facingYaw: number, opts?: { keepCurrentCamera?: boolean }) => {
         if (isDriving || env === 'sideScroller') return;
         const curCam = resolvedCamModeRef.current;
+        if (opts?.keepCurrentCamera && curCam !== 'firstPerson') {
+          preSitCamMode = null;
+          return;
+        }
         const fallbackBehind: CameraMode =
           baseCamMode === 'firstPerson' || baseCamMode === 'heroFront' || baseCamMode === 'sideScroll'
             ? 'front'
@@ -5974,8 +6107,16 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       };
       const standUpFromSit = () => {
         isSitting = false;
-        heroY = Math.max(heroY, sampleLevelHeight(activeLevel, heroX, heroZ));
+        const pbFloor = playerBuilder?.sampleSurfaceY(heroX, heroZ, heroY + 0.5) ?? null;
+        heroY = Math.max(
+          heroY,
+          sampleLevelHeight(activeLevel, heroX, heroZ),
+          pbFloor ?? -999
+        );
         if (isDriving || env === 'sideScroller') return;
+        if (preSitCamMode === null && resolvedCamModeRef.current !== 'firstPerson') {
+          return;
+        }
         const fallbackBehind: CameraMode =
           baseCamMode === 'firstPerson' || baseCamMode === 'heroFront' || baseCamMode === 'sideScroll'
             ? 'front'
@@ -5995,6 +6136,18 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         resolvedCamModeRef.current = behindMode;
         setLiveCamMode(behindMode);
       };
+      let isWarmingHearth = false;
+      let warmHearthX = 0;
+      let warmHearthY = 0;
+      let warmHearthZ = 0;
+      let warmHearthYaw = 0;
+      let warmHearthLabel = 'Stone Hearth';
+      let warmHearthTimer = 0;
+      const exitWarmHearth = () => {
+        if (!isWarmingHearth) return;
+        isWarmingHearth = false;
+        warmHearthTimer = 0;
+      };
       let isSleeping = false;
       let sleepBedX = 0;
       let sleepBedY = 0;
@@ -6010,7 +6163,11 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         const sideZ = sleepBedZ - Math.sin(sleepBedYaw) * 1.05;
         heroX = sideX;
         heroZ = sideZ;
-        heroY = Math.max(sampleLevelHeight(activeLevel, heroX, heroZ), sleepBedY - 0.55);
+        const pbFloor = playerBuilder?.sampleSurfaceY(heroX, heroZ, sleepBedY + 0.5) ?? null;
+        heroY = Math.max(
+          sampleLevelHeight(activeLevel, heroX, heroZ),
+          pbFloor ?? sleepBedY - 0.55
+        );
         heroVelY = 0;
         showToast('Refreshed and ready to explore!');
       };
@@ -6168,7 +6325,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           gameElapsed += simDt;
           islandHandles.timeUniform.value = gameElapsed;
           islandHandles.windUniform.value = computeWeatherWindFactor(
-            activeLevel.weather,
+            activeWeatherKind,
             activeLevel.wind
           );
           updateSkyClouds(scene, gameElapsed, activeLevel.wind);
@@ -6186,17 +6343,60 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
 
           magic = Math.min(100, magic + dt * 5);
 
-          // Animate flickering torches in Dungeon / Castle
+          // 24-Hour Clock & Programmable Seasons progression
+          const envCtrl = liveEnvControlRef.current;
+          if (envCtrl.setHourRequested !== null) {
+            liveHour = ((envCtrl.setHourRequested % 24) + 24) % 24;
+            envCtrl.setHourRequested = null;
+            atmoSyncTimer = 99;
+          }
+          if (envCtrl.autoCycleTime && env !== 'dungeon') {
+            liveHour = (liveHour + dt * envCtrl.dayCycleSpeed) % 24;
+          }
+          envCtrl.hour = liveHour;
+          if (envCtrl.autoCycleSeasons && env !== 'dungeon') {
+            envCtrl.seasonElapsed += dt;
+            const dur = Math.max(10, envCtrl.seasonDurationSec);
+            if (envCtrl.seasonElapsed >= dur) {
+              envCtrl.seasonElapsed %= dur;
+              const order = envCtrl.seasonOrder.length > 0 ? envCtrl.seasonOrder : (['winter', 'spring', 'summer', 'fall'] as SeasonId[]);
+              const curIdx = order.indexOf(envCtrl.season);
+              const nextSeason = order[(curIdx + 1 + order.length) % order.length];
+              envCtrl.season = nextSeason;
+              showToast(`Season shifted to ${SEASON_LABELS[nextSeason]}!`);
+            }
+          }
+          liveSeason = envCtrl.season;
+
+          const outdoorNightFactor = env === 'dungeon' ? 1 : computeNightLampFactor(liveHour);
+
+          // Animate flickering torches (always lit inside dungeons; auto sunset/night -> morning off outdoors)
           for (const th of islandHandles.torchLights) {
-            th.light.intensity =
-              th.baseIntensity +
-              Math.sin(gameElapsed * 7.2 + th.phase) * 1.15 +
-              Math.cos(gameElapsed * 13.1 + th.phase * 1.7) * 0.5;
+            if (outdoorNightFactor <= 0.02) {
+              th.light.intensity = 0;
+              th.light.visible = false;
+            } else {
+              th.light.visible = true;
+              th.light.intensity =
+                (th.baseIntensity +
+                  Math.sin(gameElapsed * 7.2 + th.phase) * 1.15 +
+                  Math.cos(gameElapsed * 13.1 + th.phase * 1.7) * 0.5) *
+                outdoorNightFactor;
+            }
           }
           for (const fm of islandHandles.flameMeshes) {
-            fm.mesh.position.y = fm.baseY + Math.sin(gameElapsed * 8.5 + fm.phase) * 0.045;
-            const s = 1 + Math.sin(gameElapsed * 10 + fm.phase) * 0.12;
-            fm.mesh.scale.set(s, 1 + Math.cos(gameElapsed * 9 + fm.phase) * 0.18, s);
+            if (outdoorNightFactor <= 0.02) {
+              fm.mesh.visible = false;
+            } else {
+              fm.mesh.visible = true;
+              fm.mesh.position.y = fm.baseY + Math.sin(gameElapsed * 8.5 + fm.phase) * 0.045;
+              const s = (1 + Math.sin(gameElapsed * 10 + fm.phase) * 0.12) * Math.max(0.3, outdoorNightFactor);
+              fm.mesh.scale.set(
+                s,
+                (1 + Math.cos(gameElapsed * 9 + fm.phase) * 0.18) * Math.max(0.3, outdoorNightFactor),
+                s
+              );
+            }
           }
           updateRiverFishAnimations(islandHandles.riverFish, gameElapsed);
           updateCaveInteractiveAnimations(
@@ -6205,12 +6405,12 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             [heroX, heroY, heroZ]
           );
 
-          // Day-Night Cycle progression
-          if (activeLevel.autoCycleTime && env !== 'dungeon') {
-            liveHour = (liveHour + dt * 0.24) % 24;
+          // Day-Night Atmosphere sync (updates sun -> moon transition, moonlight, and horizon glow)
+          if (env !== 'dungeon') {
             atmoSyncTimer += dt;
-            if (atmoSyncTimer >= 0.2) {
+            if (atmoSyncTimer >= 0.18 || Math.abs(lastAtmoSyncedHour - liveHour) > 0.02) {
               atmoSyncTimer = 0;
+              lastAtmoSyncedHour = liveHour;
               currentAtmoRef = applyAtmosphere(scene, sun, hemi, activeLevel, renderer, liveHour);
               _sunOffset.copy(sun.position);
               if (Number.isFinite(lastShadowSnapX) && Number.isFinite(lastShadowSnapZ)) {
@@ -6676,6 +6876,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               heroKnockdownPhase = 'fall';
               heroKnockdownTimer = 0.28;
               isSitting = false;
+              isWarmingHearth = false;
               isClimbing = false;
               attackAnimTimer = 0;
               shieldGuardTimer = 0;
@@ -7098,16 +7299,28 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           if (inp.keys.has('KeyD') || inp.keys.has('ArrowRight')) moveX += 1;
 
           if (playerBuilder?.isActive()) {
-            // Hero stays stationary in Build Mode: directional keys precisely move the architecture block!
-            const nudgeFwd = (inp.keys.has('KeyW') ? 1 : 0) - (inp.keys.has('KeyS') ? 1 : 0);
-            const nudgeRight =
-              (inp.keys.has('KeyD') || inp.keys.has('ArrowRight') ? 1 : 0) -
-              (inp.keys.has('KeyA') || inp.keys.has('ArrowLeft') ? 1 : 0);
-            const nudgeUp =
-              (inp.keys.has('ArrowUp') || inp.keys.has('KeyE') ? 1 : 0) -
-              (inp.keys.has('ArrowDown') || inp.keys.has('KeyC') ? 1 : 0);
-            if (nudgeFwd !== 0 || nudgeRight !== 0 || nudgeUp !== 0) {
-              playerBuilder.nudgePiece(nudgeFwd, nudgeRight, nudgeUp, camera, dt);
+            // Hero stays stationary in Build Mode: directional keys pan camera in Navigate Mode, or precisely move the piece!
+            if (playerBuilder.isNavigateMode() && playerBuilder.isCameraDetached()) {
+              const navFwd =
+                (inp.keys.has('KeyW') || inp.keys.has('ArrowUp') ? 1 : 0) -
+                (inp.keys.has('KeyS') || inp.keys.has('ArrowDown') ? 1 : 0);
+              const navRight =
+                (inp.keys.has('KeyD') || inp.keys.has('ArrowRight') ? 1 : 0) -
+                (inp.keys.has('KeyA') || inp.keys.has('ArrowLeft') ? 1 : 0);
+              if (navFwd !== 0 || navRight !== 0) {
+                playerBuilder.panBirdEye(navFwd, navRight, dt);
+              }
+            } else {
+              const nudgeFwd = (inp.keys.has('KeyW') ? 1 : 0) - (inp.keys.has('KeyS') ? 1 : 0);
+              const nudgeRight =
+                (inp.keys.has('KeyD') || inp.keys.has('ArrowRight') ? 1 : 0) -
+                (inp.keys.has('KeyA') || inp.keys.has('ArrowLeft') ? 1 : 0);
+              const nudgeUp =
+                (inp.keys.has('ArrowUp') || inp.keys.has('KeyE') ? 1 : 0) -
+                (inp.keys.has('ArrowDown') || inp.keys.has('KeyC') ? 1 : 0);
+              if (nudgeFwd !== 0 || nudgeRight !== 0 || nudgeUp !== 0) {
+                playerBuilder.nudgePiece(nudgeFwd, nudgeRight, nudgeUp, camera, dt);
+              }
             }
             moveX = 0;
             moveZ = 0;
@@ -7175,6 +7388,11 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               standUpFromSit();
             }
           }
+          if (isWarmingHearth) {
+            if (inp.jumpQueued || inp.attackQueued || effectiveMoveMag > 0.22) {
+              exitWarmHearth();
+            }
+          }
 
           const useHeld =
             inp.keys.has('KeyE') ||
@@ -7189,6 +7407,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             !isGliding &&
             !isSwimming &&
             !isSitting &&
+            !isWarmingHearth &&
             !isSleeping &&
             !isClimbing &&
             heroKnockdownPhase === 'none' &&
@@ -7218,6 +7437,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 effectiveMoveMag > 0.08)) &&
             enabledSet.has('run') &&
             !isSitting &&
+            !isWarmingHearth &&
             !isClimbing &&
             !isGliding &&
             energy > 0.5;
@@ -7251,7 +7471,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             dist: number;
             tree?: (typeof islandHandles.choppableTrees)[number];
           } | null = null;
-          if (!isSitting && !isSleeping && !isSwimming && canWalk && !worldInteract?.carriedRock) {
+          if (!isSitting && !isWarmingHearth && !isSleeping && !isSwimming && canWalk && !worldInteract?.carriedRock) {
             for (const rt of runtimeEntities) {
               if (!rt.alive) continue;
               if (!getEntityAttrs(rt).includes('climbVertical')) continue;
@@ -7478,6 +7698,20 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             floorY = sampleGroundOrFrozenIceY(heroX, heroZ);
             energy = Math.min(100, energy + dt * 16);
             stamina = Math.min(maxStamina, stamina + dt * 32 * staminaRegenMult);
+          } else if (isWarmingHearth) {
+            heroX = warmHearthX;
+            heroY = warmHearthY;
+            heroZ = warmHearthZ;
+            heroYaw = warmHearthYaw;
+            heroVelY = 0;
+            airborneTimer = 0;
+            jumpsUsed = 0;
+            isSwimming = false;
+            isClimbingStairs = false;
+            warmHearthTimer += dt;
+            floorY = sampleGroundOrFrozenIceY(heroX, heroZ);
+            energy = Math.min(100, energy + dt * 18);
+            stamina = Math.min(maxStamina, stamina + dt * 36 * staminaRegenMult);
           } else if (isClimbing) {
             floorY =
               env === 'sideScroller'
@@ -8384,7 +8618,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             clearanceBelow > 0.35 &&
             (secondJumpHoldTime >= 0.08 || (heroVelY < -2.2 && secondJumpHoldTime >= 0.02));
 
-          if (!isSitting && !isSleeping && !isClimbing && !isSwimming && canWalk && hasParachuteBlanket && jumpHeld) {
+          if (!isSitting && !isWarmingHearth && !isSleeping && !isClimbing && !isSwimming && canWalk && hasParachuteBlanket && jumpHeld) {
             if (!isGliding && readyToOpenOnHold) {
               isGliding = true;
               if (heroVelY < 0) {
@@ -8421,12 +8655,13 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           }
           } // end !isSitting && !isClimbing
 
-          if (isSitting || isSleeping || isClimbing || isSwimming || isDriving) {
+          if (isSitting || isWarmingHearth || isSleeping || isClimbing || isSwimming || isDriving) {
             isGliding = false;
           }
 
           const moving =
             !isSitting &&
+            !isWarmingHearth &&
             !isSleeping &&
             !isClimbing &&
             !isGliding &&
@@ -8450,7 +8685,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             walkPhase += dt * (isRunning ? 8.8 : 5.4) * locoVelocityRatio;
           }
 
-          if (!isSitting && !isSleeping && !isClimbing) {
+          if (!isSitting && !isWarmingHearth && !isSleeping && !isClimbing) {
           if (isSwimming) {
             const waveBob = Math.sin(bobPhase) * 0.032;
             const targetFloatY = Math.max(
@@ -8558,7 +8793,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             }
           }
 
-          if (isSitting || isSleeping || isClimbing || isSwimming || isDriving) {
+          if (isSitting || isWarmingHearth || isSleeping || isClimbing || isSwimming || isDriving) {
             isGliding = false;
             airJumpPresses = 0;
             secondJumpHoldTime = 0;
@@ -8662,11 +8897,13 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           }
 
           // Hero animation (Custom GLB AnimationMixer OR Native Procedural Rig)
-          if (camModeNow === 'firstPerson') {
+          if (camModeNow === 'firstPerson' && !isSleeping) {
             heroYaw = Math.atan2(-Math.sin(inp.cameraYaw), -Math.cos(inp.cameraYaw));
           }
           liveHeroYawRef.current = heroYaw;
           heroRoot.position.set(heroX, heroY, heroZ);
+          heroRoot.rotation.order = 'XYZ';
+          heroRoot.rotation.x = 0;
           heroRoot.rotation.y = heroYaw;
           heroRoot.rotation.z = platStepOut.gravitySign < 0 ? Math.PI : 0;
           if (platformerCtrl.hasPlatformerModules) {
@@ -8679,6 +8916,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           const ikGroundedNow =
             !isSwimming &&
             !isSitting &&
+            !isWarmingHearth &&
             !isSleeping &&
             !isClimbing &&
             !isGliding &&
@@ -8687,7 +8925,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           if (wasAirborneForIK && ikGroundedNow) {
             heroFootIK.triggerImpact(0.65);
           }
-          wasAirborneForIK = !ikGroundedNow && !isSwimming && !isSitting && !isClimbing;
+          wasAirborneForIK = !ikGroundedNow && !isSwimming && !isSitting && !isWarmingHearth && !isClimbing;
           let yawDeltaForIK = heroYaw - prevHeroYawForIK;
           if (yawDeltaForIK > Math.PI) yawDeltaForIK -= Math.PI * 2;
           if (yawDeltaForIK < -Math.PI) yawDeltaForIK += Math.PI * 2;
@@ -8806,6 +9044,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             const isTrulyAirborne =
               !isSwimming &&
               !isSitting &&
+              !isWarmingHearth &&
               !isSleeping &&
               !isClimbing &&
               (jumpsUsed > 0 || (airborneTimer > 0.1 && heroY > floorY + 0.45));
@@ -8864,7 +9103,14 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               wasBlockingCustom = false;
             } else {
               heroCustom.setRuntimeLogicPreset(null);
-              if (isGliding) {
+              if (isWarmingHearth) {
+                heroCustom.setTestOverride({
+                  kind: 'warmHearth',
+                  elapsed: warmHearthTimer,
+                });
+                wasGlidingCustom = false;
+                wasBlockingCustom = false;
+              } else if (isGliding) {
                 heroCustom.setTestOverride({
                   kind: 'glide',
                   sway: Math.sin(gameElapsed * 2.9),
@@ -8899,6 +9145,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               heroCustom.setAction(kdSlot, 0.1);
             } else if (isSleeping) heroCustom.setAction('sleep', 0.14);
             else if (isSitting) heroCustom.setAction('sit', 0.12);
+            else if (isWarmingHearth) heroCustom.setAction('idle', 0.14);
             else if (isClimbing) heroCustom.setAction('climbVertical', 0.12);
             else if (pullAnimTimer > 0) heroCustom.setAction('pull', 0.08);
             else if (hugAnimTimer > 0) heroCustom.setAction('hug', 0.1);
@@ -8953,8 +9200,17 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   ? -0.58
                   : -0.25;
               heroCustom.group.children[0].rotation.x = kdTilt;
-            } else if (isSleeping && !heroCustom.clips.sleep && heroCustom.group.children[0]) {
-              heroCustom.group.children[0].rotation.x = -Math.PI * 0.46;
+            } else if (
+              isSleeping &&
+              !heroCustom.clips.sleep &&
+              heroCustom.activeDriver === 'none' &&
+              heroCustom.group.children[0]
+            ) {
+              heroCustom.group.children[0].rotation.x = 0;
+              heroCustom.group.rotation.order = 'YXZ';
+              heroCustom.group.rotation.x = -Math.PI * 0.48;
+            } else if (isSleeping && heroCustom.group.children[0]) {
+              heroCustom.group.children[0].rotation.x = 0;
             } else if (!heroCustom.clips.swim && heroCustom.group.children[0]) {
               heroCustom.group.children[0].rotation.x = swimTiltX * 0.72;
             } else if (heroCustom.group.children[0]) {
@@ -8978,7 +9234,12 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 : 1);
             heroCustom.update(simDt, spd);
             // Apply subtle pelvis slope drop, landing squash, breathing & turn banking additive to heroY
-            const customGrounded = heroKnockdownPhase === 'none' && !isSwimming && !isClimbing;
+            const customGrounded =
+              heroKnockdownPhase === 'none' &&
+              !isSwimming &&
+              !isClimbing &&
+              !isSleeping &&
+              !isSitting;
             const onFlatFloor =
               Math.abs(heroIKTargets.slopePitchRad) < 0.045 &&
               Math.abs(heroIKTargets.slopeRollRad) < 0.045;
@@ -8996,7 +9257,15 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                         : heroIKTargets.breathLift * 0.4)
                   )
                 : 0;
-            heroCustom.group.position.y = heroY + customIkDropY;
+            if (isSleeping && !heroCustom.clips.sleep && heroCustom.activeDriver === 'none') {
+              heroCustom.group.position.set(
+                heroX + Math.sin(heroYaw) * 0.72,
+                heroY + 0.1,
+                heroZ + Math.cos(heroYaw) * 0.72
+              );
+            } else {
+              heroCustom.group.position.y = heroY + customIkDropY;
+            }
             heroCustom.group.rotation.z =
               (platStepOut.gravitySign < 0 ? Math.PI : 0) +
               (customGrounded
@@ -9006,7 +9275,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               heroCustom.group.children[0].rotation.x += heroIKTargets.slopePitchRad * 0.45;
             }
           } else if (heroRig) {
-            heroRig.shadowDisc.visible = !isSwimming && !isClimbing;
+            heroRig.shadowDisc.visible = !isSwimming && !isClimbing && !isSleeping;
             const heldTool = heldDefNow?.toolKind ?? null;
 
             const dampJoint = (cur: number, target: number, lambda = 12) =>
@@ -9026,6 +9295,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             let targetForearmLX = -0.18;
             let targetForearmLY = 0;
             let targetForearmRX = -0.18;
+            let targetForearmRY = 0;
             let targetForearmRZ = 0;
             let targetLegLX = 0;
             let targetLegRX = 0;
@@ -9100,6 +9370,30 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               targetArmRX = -0.24;
               targetForearmLX = -0.36;
               targetForearmRX = -0.36;
+            } else if (isWarmingHearth) {
+              const cycleT = warmHearthTimer % 12.0;
+              const rubBlend =
+                cycleT < 2.4
+                  ? 1.0
+                  : cycleT < 3.0
+                  ? 1.0 - (cycleT - 2.4) / 0.6
+                  : cycleT > 11.4
+                  ? (cycleT - 11.4) / 0.6
+                  : 0.0;
+              const rubOsc = Math.sin(warmHearthTimer * 18.0);
+              targetBodyY = -0.03 + Math.sin(warmHearthTimer * 2.2) * 0.015;
+              targetBodyPitch = 0.08 + (1 - rubBlend) * 0.05;
+              targetHeadX = 0.08 + (1 - rubBlend) * 0.06;
+              targetArmLX = THREE.MathUtils.lerp(-1.22, -0.82 + rubOsc * 0.14, rubBlend);
+              targetArmRX = THREE.MathUtils.lerp(-1.22, -0.82 - rubOsc * 0.14, rubBlend);
+              targetArmLY = THREE.MathUtils.lerp(-0.18, 0.36 + rubOsc * 0.06, rubBlend);
+              targetArmRY = THREE.MathUtils.lerp(0.18, -0.36 - rubOsc * 0.06, rubBlend);
+              targetArmLZ = THREE.MathUtils.lerp(0.12, -0.22, rubBlend);
+              targetArmRZ = THREE.MathUtils.lerp(-0.12, 0.22, rubBlend);
+              targetForearmLX = THREE.MathUtils.lerp(-0.22, -1.05 + rubOsc * 0.12, rubBlend);
+              targetForearmRX = THREE.MathUtils.lerp(-0.22, -1.05 - rubOsc * 0.12, rubBlend);
+              targetForearmLY = THREE.MathUtils.lerp(0.28, 0.42, rubBlend);
+              targetForearmRY = THREE.MathUtils.lerp(-0.28, -0.42, rubBlend);
             } else if (isClimbing) {
               const reach = Math.sin(climbPhase);
               targetArmLX = -2.05 + reach * 0.52;
@@ -9557,6 +9851,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             }
             if (heroRig.forearmR) {
               heroRig.forearmR.rotation.x = dampJoint(heroRig.forearmR.rotation.x, targetForearmRX, armLambda);
+              heroRig.forearmR.rotation.y = dampJoint(heroRig.forearmR.rotation.y, targetForearmRY, armLambda);
               heroRig.forearmR.rotation.z = dampJoint(heroRig.forearmR.rotation.z, targetForearmRZ, armLambda);
             }
             const ikLegLFlex = ikGroundedNow ? heroIKTargets.leftHipFlexRad : 0;
@@ -9583,6 +9878,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             const isHeroAirborne =
               !isSwimming &&
               !isSitting &&
+              !isWarmingHearth &&
               !isSleeping &&
               !isClimbing &&
               (jumpsUsed > 0 || (airborneTimer > 0.1 && heroY > floorY + 0.45));
@@ -11781,27 +12077,102 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           inp.interactQueued = false;
           let interactConsumed = false;
 
-          // Player-Built Cottage Doors, Picket Garden Gates & Living Village Residents
+          // Player-Built Cottage Doors, Picket Garden Gates, Interactive Furniture & Living Village Residents
           if (playerBuilder && !isDriving) {
             heroPoseForBuilderRef.current.x = heroX;
             heroPoseForBuilderRef.current.y = heroY;
             heroPoseForBuilderRef.current.z = heroZ;
             heroPoseForBuilderRef.current.yaw = heroYaw;
-            playerBuilder.update(dt, gameElapsed, heroX, heroY, heroZ, liveHour, activeLevel.wind ?? 0.35);
+            playerBuilder.update(
+              dt,
+              gameElapsed,
+              heroX,
+              heroY,
+              heroZ,
+              liveHour,
+              activeLevel.wind ?? 0.35,
+              liveSeason
+            );
             if (playerBuilder.isActive()) {
               playerBuilder.updateAim(camera, heroX, heroY, heroZ, heroYaw);
               setVillagePrompt((cur) => (cur !== null ? null : cur));
+            } else if (isWarmingHearth) {
+              const hearthExitPrompt = `Press E · Step back from ${warmHearthLabel}`;
+              setVillagePrompt((cur) => (cur === hearthExitPrompt ? cur : hearthExitPrompt));
+              if (didInteract && !interactConsumed) {
+                exitWarmHearth();
+                interactConsumed = true;
+              }
+            } else if (isSitting || isSleeping) {
+              setVillagePrompt((cur) => (cur !== null ? null : cur));
             } else {
-              const nearDoor = playerBuilder.findNearestDoor(heroX, heroZ);
-              const nearVillager = !nearDoor ? playerBuilder.findNearestVillager(heroX, heroZ) : null;
-              const nextHint = nearDoor
-                ? `Press E · ${nearDoor.label}`
+              const nearPiece = playerBuilder.findNearestInteractivePiece(heroX, heroY, heroZ);
+              const nearVillager = !nearPiece ? playerBuilder.findNearestVillager(heroX, heroZ) : null;
+              const nextHint = nearPiece
+                ? `Press E · ${nearPiece.promptText}`
                 : nearVillager
                 ? `Press E · Greet ${nearVillager.name} (${nearVillager.role})`
                 : null;
               setVillagePrompt((cur) => (cur === nextHint ? cur : nextHint));
-              if (didInteract && nearDoor) {
-                playerBuilder.toggleDoor(nearDoor.id);
+              if (didInteract && nearPiece) {
+                if (nearPiece.action === 'toggleDoor' || nearPiece.action === 'toggleShutter') {
+                  const isNowOpen = playerBuilder.toggleDoor(nearPiece.id);
+                  if (nearPiece.action === 'toggleShutter') {
+                    showToast(
+                      isNowOpen ? `Opened ${nearPiece.label} shutters` : `Closed ${nearPiece.label} shutters`
+                    );
+                  }
+                } else if (nearPiece.action === 'sit') {
+                  isSitting = true;
+                  isClimbing = false;
+                  isWarmingHearth = false;
+                  heroVelY = 0;
+                  sitTargetX = nearPiece.targetX;
+                  sitTargetY = nearPiece.targetY;
+                  sitTargetZ = nearPiece.targetZ;
+                  sitFacingYaw = nearPiece.facingYaw;
+                  heroX = sitTargetX;
+                  heroY = sitTargetY;
+                  heroZ = sitTargetZ;
+                  heroYaw = sitFacingYaw;
+                  enterSitWithPov(sitFacingYaw, { keepCurrentCamera: true });
+                  showToast(`Sitting at ${nearPiece.label} — resting to recover Energy!`);
+                } else if (nearPiece.action === 'warmHearth') {
+                  isWarmingHearth = true;
+                  isSitting = false;
+                  isSleeping = false;
+                  isClimbing = false;
+                  heroVelY = 0;
+                  warmHearthX = nearPiece.targetX;
+                  warmHearthY = nearPiece.targetY;
+                  warmHearthZ = nearPiece.targetZ;
+                  warmHearthYaw = nearPiece.facingYaw;
+                  warmHearthLabel = nearPiece.label;
+                  warmHearthTimer = 0;
+                  heroX = warmHearthX;
+                  heroY = warmHearthY;
+                  heroZ = warmHearthZ;
+                  heroYaw = warmHearthYaw;
+                  showToast(`Warming hands by ${warmHearthLabel}!`);
+                } else if (nearPiece.action === 'sleep') {
+                  isSleeping = true;
+                  isSitting = false;
+                  isWarmingHearth = false;
+                  isClimbing = false;
+                  heroVelY = 0;
+                  sleepBedX = nearPiece.targetX;
+                  sleepBedY = nearPiece.targetY;
+                  sleepBedZ = nearPiece.targetZ;
+                  sleepBedYaw = nearPiece.facingYaw;
+                  sleepBedLabel = nearPiece.label;
+                  sleepHealAccum = 0;
+                  heroX = sleepBedX;
+                  heroY = sleepBedY;
+                  heroZ = sleepBedZ;
+                  heroYaw = sleepBedYaw;
+                  AudioEngine.playSound('chime');
+                  showToast(`Resting in ${sleepBedLabel} — recovering HP & Stamina!`);
+                }
                 interactConsumed = true;
               } else if (didInteract && nearVillager) {
                 const said = playerBuilder.greetVillager(nearVillager.id);
@@ -12320,15 +12691,32 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             if (rt.torchFlames && rt.torchFlames.length > 0) {
               for (let tf = 0; tf < rt.torchFlames.length; tf++) {
                 const item = rt.torchFlames[tf];
-                const flick =
-                  Math.sin(gameElapsed * 14 + item.phase) * 0.14 +
-                  Math.cos(gameElapsed * 23 + item.phase * 1.7) * 0.08;
-                item.mesh.scale.set(1 + flick * 0.28, 1 + flick * 0.55, 1 + flick * 0.28);
-                item.mesh.position.y = item.baseY + flick * 0.04;
+                if (outdoorNightFactor <= 0.02) {
+                  item.mesh.visible = false;
+                } else {
+                  item.mesh.visible = true;
+                  const flick =
+                    Math.sin(gameElapsed * 14 + item.phase) * 0.14 +
+                    Math.cos(gameElapsed * 23 + item.phase * 1.7) * 0.08;
+                  const scaleBase = Math.max(0.35, outdoorNightFactor);
+                  item.mesh.scale.set(
+                    (1 + flick * 0.28) * scaleBase,
+                    (1 + flick * 0.55) * scaleBase,
+                    (1 + flick * 0.28) * scaleBase
+                  );
+                  item.mesh.position.y = item.baseY + flick * 0.04;
+                }
               }
             }
             if (rt.wallTorchLight) {
-              rt.wallTorchLight.intensity = 4.3 + Math.sin(gameElapsed * 12 + rt.x * 0.4) * 0.55;
+              if (outdoorNightFactor <= 0.02) {
+                rt.wallTorchLight.intensity = 0;
+                rt.wallTorchLight.visible = false;
+              } else {
+                rt.wallTorchLight.visible = true;
+                rt.wallTorchLight.intensity =
+                  (4.3 + Math.sin(gameElapsed * 12 + rt.x * 0.4) * 0.55) * outdoorNightFactor;
+              }
             }
             if (rt.kind === 'door' || rt.buildingBlock?.shape === 'trapdoor') {
               applyDoorOpenAnimation(rt.mesh, rt.opened, dt);
@@ -14144,6 +14532,29 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               }
               if (didInteract && !interactConsumed && canTalkToNpcNow) {
                 interactConsumed = true;
+                if (rt.sourceEntity?.notes?.includes('orchardMerchant')) {
+                  if (!gameFlags.has('orchard_paid')) {
+                    if (coins >= 2) {
+                      coins -= 2;
+                      gameFlags.add('orchard_paid');
+                      addItemToBag('orchard_apple', 3, false);
+                      AudioEngine.playSound('chime');
+                      AudioEngine.playSound('sparkle');
+                      spawnCombatSparks(rt.x, rt.mesh.position.y + 1.2, rt.z, '#FACC15', 14, 5.2);
+                      showToast(
+                        'Paid 2 Coins to Bran! Orchard harvest pass unlocked (+3 Orchard Apples—climb & shake trees for more!).'
+                      );
+                    } else {
+                      showToast(
+                        'Orchard harvest pass costs 2 Coins — find coins in chests or market lanes first!'
+                      );
+                    }
+                  } else {
+                    showToast(
+                      'Your Riverhaven Orchard pass is active! Climb the apple trees or tend the garden beds anytime.'
+                    );
+                  }
+                }
                 if (rt.pickupable && rt.pickupItemId && !rt.giftGiven) {
                   rt.giftGiven = true;
                   const itemDef = itemByIdRef.current.get(rt.pickupItemId);
@@ -16390,7 +16801,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           // Detect nearest tactile interactive prop
           let nearestInteractiveProp: InteractivePropRuntime | null = null;
           let nearestInteractiveDist = 2.75;
-          if (!isDriving && !isSitting && !isSleeping && !isClimbing && !worldInteract?.carriedRock) {
+          if (!isDriving && !isSitting && !isWarmingHearth && !isSleeping && !isClimbing && !worldInteract?.carriedRock) {
             for (let ipi = 0; ipi < interactiveProps.length; ipi++) {
               const ip = interactiveProps[ipi];
               if (!ip.rt.alive) continue;
@@ -16418,7 +16829,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               isSitting = false;
               isClimbing = false;
               sleepBedX = pRt.x;
-              sleepBedY = propY + (ip.sleepSurfaceY ?? 0.7) * (pRt.entityScale ?? 1);
+              sleepBedY = propY + Math.max(0.45, (ip.sleepSurfaceY ?? 0.7) - 0.14) * (pRt.entityScale ?? 1);
               sleepBedZ = pRt.z;
               sleepBedYaw = pRt.entityYaw ?? 0;
               sleepBedLabel = pRt.name || 'Bed';
@@ -16504,7 +16915,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
 
           // Detect closest friendly NPC/Buddy for subtle Hug (G) prompt
           let nearestHugNpc: RuntimeEntity | null = null;
-          if (!isDriving && !isSitting && !isSleeping && !isClimbing && !worldInteract?.carriedRock && hugAnimTimer <= 0) {
+          if (!isDriving && !isSitting && !isWarmingHearth && !isSleeping && !isClimbing && !worldInteract?.carriedRock && hugAnimTimer <= 0) {
             let bestHugDist = 2.45;
             for (const rt of runtimeEntities) {
               if (!rt.alive || rt.kind !== 'npc') continue;
@@ -16518,7 +16929,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
 
           // World interactivity Use-button priorities: Wall Torches anywhere -> Organic Rocks/Boulders -> Prompts
           const nearestWallTorch =
-            !isDriving && !isSitting && !isSleeping && !isClimbing && !worldInteract?.carriedRock && !nearestInteractiveProp
+            !isDriving && !isSitting && !isWarmingHearth && !isSleeping && !isClimbing && !worldInteract?.carriedRock && !nearestInteractiveProp
               ? worldInteract?.findNearestWallTorch(heroX, heroY, heroZ) ?? null
               : null;
           if (didInteract && !interactConsumed && nearestWallTorch && worldInteract) {
@@ -16531,7 +16942,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           }
 
           const nearestPickupRock =
-            !isDriving && !isSitting && !isSleeping && !isClimbing && !worldInteract?.carriedRock && !nearestInteractiveProp && !nearestWallTorch
+            !isDriving && !isSitting && !isWarmingHearth && !isSleeping && !isClimbing && !worldInteract?.carriedRock && !nearestInteractiveProp && !nearestWallTorch
               ? worldInteract?.findNearestPickupRock(heroX, heroY, heroZ) ?? null
               : null;
           if (didInteract && !interactConsumed && nearestPickupRock && worldInteract) {
@@ -16795,7 +17206,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             entityYaw: number;
             cal?: ObjectInteractionCalibration;
           } | null = null;
-          if (!isDriving && !isSwimming && !isSitting) {
+          if (!isDriving && !isSwimming && !isSitting && !isWarmingHearth && !isSleeping) {
             for (const rt of runtimeEntities) {
               if (!rt.alive) continue;
               if (!getEntityAttrs(rt).includes('sit')) continue;
@@ -16940,6 +17351,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
 
           hasNearbyInteractablePrev = Boolean(
             isSitting ||
+              isWarmingHearth ||
               isSleeping ||
               canShakeCanopyNow ||
               nearestFallenApple ||
@@ -17085,12 +17497,34 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             }
           }
 
-          // Live snow accumulation on terrain/foliage/props & intermittent sky snow drifts
+          // Dynamic seasonal weather particles & live snow accumulation/melt
+          const desiredWeatherKind = resolveSeasonWeather(liveSeason, activeLevel.weather);
+          if (desiredWeatherKind !== activeWeatherKind) {
+            activeWeatherKind = desiredWeatherKind;
+            if (weatherPts) {
+              scene.remove(weatherPts);
+              weatherPts.geometry.dispose();
+              (weatherPts.material as THREE.Material).dispose();
+              weatherPts = null;
+            }
+            weatherPts = buildWeatherParticles(activeWeatherKind);
+            if (weatherPts) scene.add(weatherPts);
+            if (activeWeatherKind === 'snow' && !snowDriftSystem) {
+              snowDriftSystem = new SnowDriftGustSystem();
+              scene.add(snowDriftSystem.group);
+            } else if (activeWeatherKind !== 'snow' && snowDriftSystem) {
+              scene.remove(snowDriftSystem.group);
+              snowDriftSystem.dispose();
+              snowDriftSystem = null;
+            }
+          }
           const levelWind = activeLevel.wind ?? 0.45;
+          const seasonalSnowTarget =
+            activeWeatherKind === 'snow' ? activeLevel.snowAccumulation ?? 0.85 : 0;
           const playSnowCov = snowAccum.update(
             dt,
-            activeLevel.weather,
-            activeLevel.snowAccumulation,
+            activeWeatherKind,
+            seasonalSnowTarget,
             activeLevel.snowAutoAccumulate,
             levelWind
           );
@@ -17321,6 +17755,24 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   activeControlMode: platStepOut.activeControlMode,
                 });
               }
+            }
+            const curEnv = liveEnvControlRef.current;
+            const totalMin = Math.floor(((curEnv.hour % 24) + 24) % 24 * 60);
+            const secLeft = curEnv.autoCycleSeasons
+              ? Math.max(0, Math.ceil(curEnv.seasonDurationSec - curEnv.seasonElapsed))
+              : Math.round(curEnv.seasonDurationSec);
+            const sKey = `${Math.floor(totalMin / 2)}|${curEnv.season}|${curEnv.autoCycleTime ? 1 : 0}|${curEnv.autoCycleSeasons ? 1 : 0}|${secLeft}|${curEnv.dayCycleSpeed.toFixed(2)}|${Math.round(curEnv.seasonDurationSec)}`;
+            if (sKey !== lastSeasonHudKey) {
+              lastSeasonHudKey = sKey;
+              setSeasonHud({
+                hour: curEnv.hour,
+                season: curEnv.season,
+                autoCycleTime: curEnv.autoCycleTime,
+                dayCycleSpeed: curEnv.dayCycleSpeed,
+                autoCycleSeasons: curEnv.autoCycleSeasons,
+                seasonDurationSec: curEnv.seasonDurationSec,
+                seasonSecLeft: secLeft,
+              });
             }
           }
 
@@ -18409,6 +18861,12 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       currentAtmoRef = null;
       wildlifeSystem?.dispose();
       wildlifeSystem = null;
+      if (weatherPts) {
+        scene.remove(weatherPts);
+        weatherPts.geometry.dispose();
+        (weatherPts.material as THREE.Material).dispose();
+        weatherPts = null;
+      }
       snowDriftSystem?.dispose();
       snowDriftSystem = null;
       syncWorldSnowCoverage(0);
@@ -19109,35 +19567,247 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         </div>
       )}
 
-      {/* Top-right Framerate Viewer (sits cleanly above Minimap HUD at z-[60]) */}
+      {/* Top-right 24-Hour Clock & Seasons + Framerate Viewer (z-[60]) */}
       {!showTitle && (
         <div className="fixed top-4 right-4 z-[60] flex flex-col items-end gap-1.5">
-          <button
-            type="button"
-            onClick={() =>
-              setShowPerfHud((v) => {
-                if (!v) setPerfStats({ ...latestPerfSnapshotRef.current });
-                return !v;
-              })
-            }
-            className="px-2.5 py-1.5 rounded-xl bg-black/75 hover:bg-black/90 text-white text-[11px] font-mono font-bold border border-white/15 inline-flex items-center gap-1.5 tabular-nums shadow-lg"
-            title="Toggle detailed framerate, frame time, draw calls, triangles, and JS heap"
-          >
-            <span
-              ref={compactFpsDotRef}
-              className={`w-2 h-2 rounded-full ${
-                perfStats.fps >= 50
-                  ? 'bg-emerald-400'
-                  : perfStats.fps >= 30
-                  ? 'bg-amber-300'
-                  : 'bg-rose-400'
-              }`}
-            />
-            <span ref={compactFpsTextRef}>{perfStats.fps > 0 ? `${perfStats.fps} FPS` : '-- FPS'}</span>
-            <span ref={compactMsTextRef} className="text-white/55 text-[10px] font-sans">
-              {showPerfHud ? '▲' : `${perfStats.frameMs.toFixed(0)}ms`}
-            </span>
-          </button>
+          <div className="flex items-center gap-1.5">
+            {envType !== 'dungeon' && (
+              <button
+                type="button"
+                onClick={() => setSeasonClockPopoverOpen((v) => !v)}
+                className="px-2.5 py-1.5 rounded-xl bg-black/80 hover:bg-black/95 text-white text-[11px] font-bold border border-white/15 inline-flex items-center gap-1.5 tabular-nums shadow-lg"
+                title="24-Hour Clock & Season Controls"
+              >
+                {seasonHud.season === 'winter' ? (
+                  <Snowflake size={13} className="text-sky-300" />
+                ) : seasonHud.season === 'spring' ? (
+                  <Sparkles size={13} className="text-emerald-300" />
+                ) : seasonHud.season === 'summer' ? (
+                  <Sun size={13} className="text-amber-300" />
+                ) : (
+                  <Trees size={13} className="text-orange-300" />
+                )}
+                <span className="capitalize">{seasonHud.season}</span>
+                <span className="text-white/30">·</span>
+                {seasonHud.hour >= 6 && seasonHud.hour < 18.25 ? (
+                  <Sun size={12} className="text-amber-300" />
+                ) : (
+                  <Moon size={12} className="text-indigo-200" />
+                )}
+                <span className="font-mono">
+                  {(() => {
+                    const m = Math.floor(((seasonHud.hour % 24) + 24) % 24 * 60);
+                    const hh = Math.floor(m / 60).toString().padStart(2, '0');
+                    const mm = (m % 60).toString().padStart(2, '0');
+                    return `${hh}:${mm}`;
+                  })()}
+                </span>
+                {seasonHud.autoCycleSeasons && (
+                  <span className="text-[10px] text-white/55 font-mono">
+                    {seasonHud.seasonSecLeft}s
+                  </span>
+                )}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() =>
+                setShowPerfHud((v) => {
+                  if (!v) setPerfStats({ ...latestPerfSnapshotRef.current });
+                  return !v;
+                })
+              }
+              className="px-2.5 py-1.5 rounded-xl bg-black/75 hover:bg-black/90 text-white text-[11px] font-mono font-bold border border-white/15 inline-flex items-center gap-1.5 tabular-nums shadow-lg"
+              title="Toggle detailed framerate, frame time, draw calls, triangles, and JS heap"
+            >
+              <span
+                ref={compactFpsDotRef}
+                className={`w-2 h-2 rounded-full ${
+                  perfStats.fps >= 50
+                    ? 'bg-emerald-400'
+                    : perfStats.fps >= 30
+                    ? 'bg-amber-300'
+                    : 'bg-rose-400'
+                }`}
+              />
+              <span ref={compactFpsTextRef}>{perfStats.fps > 0 ? `${perfStats.fps} FPS` : '-- FPS'}</span>
+              <span ref={compactMsTextRef} className="text-white/55 text-[10px] font-sans">
+                {showPerfHud ? '▲' : `${perfStats.frameMs.toFixed(0)}ms`}
+              </span>
+            </button>
+          </div>
+          {seasonClockPopoverOpen && envType !== 'dungeon' && (
+            <div className="w-72 rounded-2xl bg-[#11141D] border border-white/15 shadow-2xl p-3.5 text-white space-y-3 text-xs">
+              <div className="flex items-center justify-between border-b border-white/10 pb-2">
+                <span className="font-extrabold inline-flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-slate-200">
+                  <Clock size={12} className="text-amber-300" />
+                  24h Clock &amp; Seasons
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSeasonClockPopoverOpen(false)}
+                  className="text-white/55 hover:text-white"
+                  aria-label="Close clock and season popover"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+
+              {/* 24-Hour Time Scrubber & Play/Pause */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-slate-300">Time of Day</span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-mono font-bold text-amber-300 tabular-nums">
+                      {(() => {
+                        const m = Math.floor(((seasonHud.hour % 24) + 24) % 24 * 60);
+                        const hh = Math.floor(m / 60).toString().padStart(2, '0');
+                        const mm = (m % 60).toString().padStart(2, '0');
+                        return `${hh}:${mm}`;
+                      })()}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !liveEnvControlRef.current.autoCycleTime;
+                        liveEnvControlRef.current.autoCycleTime = next;
+                        setSeasonHud((s) => ({ ...s, autoCycleTime: next }));
+                      }}
+                      className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[10px] font-bold inline-flex items-center gap-1"
+                    >
+                      {seasonHud.autoCycleTime ? <Pause size={10} /> : <Play size={10} />}
+                      {seasonHud.autoCycleTime ? 'Pause' : 'Run'}
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={23.75}
+                  step={0.25}
+                  value={seasonHud.hour}
+                  onChange={(e) => {
+                    const h = Number(e.target.value);
+                    liveEnvControlRef.current.setHourRequested = h;
+                    liveEnvControlRef.current.hour = h;
+                    setSeasonHud((s) => ({ ...s, hour: h }));
+                  }}
+                  className="w-full accent-amber-400"
+                />
+                <div className="grid grid-cols-4 gap-1">
+                  {[
+                    { label: 'Dawn', h: 6.2 },
+                    { label: 'Noon', h: 12.0 },
+                    { label: 'Sunset', h: 17.85 },
+                    { label: 'Night', h: 23.0 },
+                  ].map((p) => (
+                    <button
+                      key={p.label}
+                      type="button"
+                      onClick={() => {
+                        liveEnvControlRef.current.setHourRequested = p.h;
+                        liveEnvControlRef.current.hour = p.h;
+                        setSeasonHud((s) => ({ ...s, hour: p.h }));
+                      }}
+                      className="py-1 rounded-lg bg-white/[0.07] hover:bg-white/[0.15] text-[10px] font-bold text-slate-200"
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center justify-between gap-2 pt-0.5">
+                  <span className="text-[10px] text-slate-400">Clock Speed</span>
+                  <input
+                    type="range"
+                    min={0.05}
+                    max={1.5}
+                    step={0.05}
+                    value={seasonHud.dayCycleSpeed}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      liveEnvControlRef.current.dayCycleSpeed = v;
+                      setSeasonHud((s) => ({ ...s, dayCycleSpeed: v }));
+                    }}
+                    className="w-32 accent-[#6D4AFF]"
+                  />
+                  <span className="font-mono text-[10px] text-slate-300 tabular-nums w-12 text-right">
+                    {seasonHud.dayCycleSpeed.toFixed(2)}h/s
+                  </span>
+                </div>
+              </div>
+
+              {/* Programmable Season Selection & Duration */}
+              <div className="space-y-1.5 pt-2 border-t border-white/10">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-slate-300">Active Season</span>
+                  <label className="inline-flex items-center gap-1.5 text-[10px] text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={seasonHud.autoCycleSeasons}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        liveEnvControlRef.current.autoCycleSeasons = checked;
+                        liveEnvControlRef.current.seasonElapsed = 0;
+                        setSeasonHud((s) => ({ ...s, autoCycleSeasons: checked }));
+                      }}
+                      className="accent-[#6D4AFF] w-3.5 h-3.5"
+                    />
+                    Auto Cycle
+                  </label>
+                </div>
+                <div className="grid grid-cols-4 gap-1">
+                  {(['winter', 'spring', 'summer', 'fall'] as SeasonId[]).map((sid) => {
+                    const active = seasonHud.season === sid;
+                    return (
+                      <button
+                        key={sid}
+                        type="button"
+                        onClick={() => {
+                          liveEnvControlRef.current.season = sid;
+                          liveEnvControlRef.current.seasonElapsed = 0;
+                          setSeasonHud((s) => ({
+                            ...s,
+                            season: sid,
+                            seasonSecLeft: Math.round(s.seasonDurationSec),
+                          }));
+                        }}
+                        className={`py-1.5 rounded-lg text-[10px] font-bold capitalize border transition-colors ${
+                          active
+                            ? 'bg-[#6D4AFF] text-white border-[#6D4AFF]'
+                            : 'bg-white/[0.06] text-slate-300 border-white/10 hover:bg-white/[0.12]'
+                        }`}
+                      >
+                        {sid}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center justify-between gap-2 pt-0.5">
+                  <span className="text-[10px] text-slate-400">Length</span>
+                  <input
+                    type="range"
+                    min={15}
+                    max={300}
+                    step={5}
+                    value={seasonHud.seasonDurationSec}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      liveEnvControlRef.current.seasonDurationSec = v;
+                      setSeasonHud((s) => ({
+                        ...s,
+                        seasonDurationSec: v,
+                        seasonSecLeft: Math.max(0, Math.ceil(v - liveEnvControlRef.current.seasonElapsed)),
+                      }));
+                    }}
+                    className="w-32 accent-[#6D4AFF]"
+                  />
+                  <span className="font-mono text-[10px] text-slate-300 tabular-nums w-12 text-right">
+                    {Math.round(seasonHud.seasonDurationSec)}s
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
           {showPerfHud && (
             <div className="px-3 py-2 rounded-xl bg-black/85 text-white text-[11px] font-mono border border-white/15 shadow-xl space-y-0.5 tabular-nums min-w-[170px]">
               <div className="flex items-center justify-between gap-4 pb-1 mb-1 border-b border-white/10">
@@ -20255,11 +20925,18 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             const pose = heroPoseForBuilderRef.current;
             playerBuilderRef.current?.focusStructure(pose.x, pose.y, pose.z);
           }}
+          onToggleNavigate={() => playerBuilderRef.current?.toggleNavigateMode()}
           onToggleFreePlace={() => playerBuilderRef.current?.toggleFreePlace()}
-          onRotate={() => playerBuilderRef.current?.rotateStep(1)}
+          onRotate={(dir) => playerBuilderRef.current?.rotateStep(dir ?? 1)}
           onCycleVariant={() => playerBuilderRef.current?.cycleVariantSeed()}
           onStepElevation={(delta) => playerBuilderRef.current?.stepElevation(delta)}
           onToggleResizeMode={() => playerBuilderRef.current?.toggleResizeMode()}
+          onToggleMoveMode={() => playerBuilderRef.current?.toggleMoveMode()}
+          onNudgeMovePos={(patch) => playerBuilderRef.current?.nudgeSelectedMovePos(patch)}
+          onDoneMove={() => playerBuilderRef.current?.clearSelectedMove()}
+          onSetPieceAction={(pieceId, action) =>
+            playerBuilderRef.current?.setPieceInteractAction(pieceId, action)
+          }
           onAutoFitRoof={() => playerBuilderRef.current?.autoFitSelectedRoof()}
           onResizeRoofDims={(patch) => playerBuilderRef.current?.setSelectedRoofDimensions(patch)}
           onDoneResizeRoof={() => playerBuilderRef.current?.clearSelectedRoof()}

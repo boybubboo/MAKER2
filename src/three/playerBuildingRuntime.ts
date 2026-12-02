@@ -3,6 +3,7 @@ import type {
   BuildingMaterialId,
   BuildingStylePackId,
   BuilderHudSnapshot,
+  CottageInteractAction,
   CottagePieceCategory,
   CottagePieceId,
   CottageResourceCost,
@@ -10,6 +11,7 @@ import type {
   PlayerBuiltPiece,
   PlayerCottageCluster,
   PlayerVillageSaveData,
+  SeasonId,
 } from '../types/maker';
 import {
   COTTAGE_PIECES,
@@ -42,6 +44,19 @@ const _rayOrigin = new THREE.Vector3();
 const _tmpVec = new THREE.Vector3();
 const _tmpBox = new THREE.Box3();
 
+export interface InteractivePieceTarget {
+  id: string;
+  pieceId: CottagePieceId;
+  label: string;
+  action: CottageInteractAction;
+  promptText: string;
+  isOpen?: boolean;
+  targetX: number;
+  targetY: number;
+  targetZ: number;
+  facingYaw: number;
+}
+
 interface PlacedEntry {
   piece: PlayerBuiltPiece;
   mesh: THREE.Group;
@@ -50,6 +65,11 @@ interface PlacedEntry {
   settleT: number; // 0 -> 1 elastic settle
   roofFade: number; // 0 opaque -> 1 faded
   glowMeshes: THREE.Mesh[];
+  lanternLocalOffsets: THREE.Vector3[];
+  hearthFireGroup: THREE.Group | null;
+  spinningWaterwheel: THREE.Object3D | null;
+  bellowsPivot: THREE.Object3D | null;
+  fountainStream: THREE.Object3D | null;
   swayNodes: THREE.Object3D[];
   chimneyWorldPos: THREE.Vector3 | null;
 }
@@ -110,6 +130,12 @@ export interface PlayerBuildingCallbacks {
 }
 
 type RoofHandleKind = 'widthPos' | 'widthNeg' | 'lengthPos' | 'lengthNeg' | 'heightPos';
+type MoveHandleKind = 'moveX' | 'moveY' | 'moveZ' | 'moveXZ' | 'rotateY';
+
+type UndoEntry =
+  | { type: 'place'; piece: PlayerBuiltPiece }
+  | { type: 'remove'; piece: PlayerBuiltPiece }
+  | { type: 'modify'; piece: PlayerBuiltPiece };
 
 interface RoofMetrics {
   kind: 'pitched' | 'conical';
@@ -223,9 +249,11 @@ export class PlayerBuildingRuntime {
   private active = false;
   private birdEye = false;
   private detachedCam = true;
+  private navigateMode = false;
   private removeMode = false;
   private copyMode = false;
   private resizeMode = false;
+  private moveMode = false;
   private freePlace = false;
   private selectedCategory: CottagePieceCategory = 'structure';
   private selectedPieceId: CottagePieceId = 'cottageFoundation';
@@ -234,7 +262,7 @@ export class PlayerBuildingRuntime {
   private rotationDeg = 0;
   private elevationStep = 0;
   private variantSeed = 1;
-  private undoStack: { type: 'place' | 'remove'; piece: PlayerBuiltPiece }[] = [];
+  private undoStack: UndoEntry[] = [];
 
   // Copy & Paste clipboard + pasted brush overrides
   private clipboard: CopiedPieceTemplate | null = null;
@@ -259,6 +287,25 @@ export class PlayerBuildingRuntime {
   private dragStartWorldPt = new THREE.Vector3();
   private dragPlane = new THREE.Plane();
   private dragLastRebuildAt = 0;
+  private dragStartSnapshot: PlayerBuiltPiece | null = null;
+
+  // Interactive 3D Move Gizmo (X / Y / Z axes + XZ free horizontal handle, X-ray visible through objects)
+  private selectedMoveId: string | null = null;
+  private moveGizmoGroup: THREE.Group;
+  private moveOutline: THREE.LineSegments;
+  private moveAxisMeshes = new Map<MoveHandleKind, THREE.Mesh[]>();
+  private movePickMeshes: THREE.Mesh[] = [];
+  private moveAxisMatDefault = new Map<MoveHandleKind, THREE.MeshBasicMaterial>();
+  private moveAxisMatHover = new Map<MoveHandleKind, THREE.MeshBasicMaterial>();
+  private hoveredMoveHandle: MoveHandleKind | null = null;
+  private activeMoveHandle: MoveHandleKind | null = null;
+  private moveDragAxisDir = new THREE.Vector3();
+  private moveDragAnchorWorld = new THREE.Vector3();
+  private moveDragStartT = 0;
+  private moveDragStartYaw = 0;
+  private moveDragStartAngle = 0;
+  private moveDragOriginPos: [number, number, number] = [0, 0, 0];
+  private moveDragSnapshot: PlayerBuiltPiece | null = null;
 
   // Keyboard precision block-nudge state (directional keys move piece while hero stays stationary)
   private manualNudgeActive = false;
@@ -308,6 +355,11 @@ export class PlayerBuildingRuntime {
   private sharedDustGeo: THREE.BufferGeometry;
   private sharedSmokeGeo: THREE.BufferGeometry;
   private sharedProxyMat: THREE.MeshBasicMaterial;
+  // Pooled dynamic lights for dusk/night lanterns & seasonal hearths
+  private lampLightPool: THREE.PointLight[] = [];
+  private hearthLightPool: THREE.PointLight[] = [];
+  private _lampCandidates: { x: number; y: number; z: number; distSq: number }[] = [];
+  private _hearthCandidates: { x: number; y: number; z: number; distSq: number }[] = [];
 
   // Cached screen pointer NDC & camera
   private lastNdcX = 0;
@@ -390,50 +442,70 @@ export class PlayerBuildingRuntime {
     this.copyOutline.visible = false;
     this.rootGroup.add(this.copyOutline);
 
-    // 3D Roof Drag-to-Resize Gizmos (5 glowing golden handles + roof wireframe outline)
+    // 3D Roof Drag-to-Resize Gizmos (5 glowing golden handles + roof wireframe outline, X-ray visible through objects)
     this.resizeHandlesGroup = new THREE.Group();
     this.resizeHandlesGroup.visible = false;
+    this.resizeHandlesGroup.renderOrder = 998;
     this.rootGroup.add(this.resizeHandlesGroup);
 
     this.handleMatDefault = new THREE.MeshStandardMaterial({
       color: '#F2B857',
       emissive: '#B87216',
-      emissiveIntensity: 0.65,
-      roughness: 0.35,
+      emissiveIntensity: 0.72,
+      roughness: 0.32,
       metalness: 0.15,
+      transparent: true,
+      opacity: 0.94,
+      depthTest: false,
+      depthWrite: false,
     });
     this.handleMatHover = new THREE.MeshStandardMaterial({
       color: '#FFE299',
       emissive: '#E09F3E',
-      emissiveIntensity: 1.05,
+      emissiveIntensity: 1.15,
       roughness: 0.25,
       metalness: 0.2,
+      transparent: true,
+      opacity: 1.0,
+      depthTest: false,
+      depthWrite: false,
     });
     this.handleMatActive = new THREE.MeshStandardMaterial({
       color: '#FFF6D6',
       emissive: '#F5B841',
-      emissiveIntensity: 1.35,
+      emissiveIntensity: 1.4,
       roughness: 0.2,
       metalness: 0.25,
+      transparent: true,
+      opacity: 1.0,
+      depthTest: false,
+      depthWrite: false,
     });
 
     const resizeOutlineGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1));
     this.resizeOutline = new THREE.LineSegments(
       resizeOutlineGeo,
-      new THREE.LineBasicMaterial({ color: '#F2B857', transparent: true, opacity: 0.72 })
+      new THREE.LineBasicMaterial({
+        color: '#F2B857',
+        transparent: true,
+        opacity: 0.78,
+        depthTest: false,
+        depthWrite: false,
+      })
     );
+    this.resizeOutline.renderOrder = 998;
     this.resizeHandlesGroup.add(this.resizeOutline);
 
     const handleKinds: RoofHandleKind[] = ['widthPos', 'widthNeg', 'lengthPos', 'lengthNeg', 'heightPos'];
     const handlePickMat = new THREE.MeshBasicMaterial({ visible: false });
-    const pickSphereGeo = new THREE.SphereGeometry(0.56, 8, 8);
+    const pickSphereGeo = new THREE.SphereGeometry(0.44, 8, 8);
     for (const kind of handleKinds) {
       const visGeo =
         kind === 'heightPos'
           ? new THREE.OctahedronGeometry(0.24, 0)
           : new THREE.BoxGeometry(0.32, 0.24, 0.32);
       const vis = new THREE.Mesh(visGeo, this.handleMatDefault);
-      vis.renderOrder = 10;
+      vis.renderOrder = 1000;
       vis.userData.roofHandleKind = kind;
       this.resizeHandlesGroup.add(vis);
       this.handleVisualMeshes.set(kind, vis);
@@ -442,6 +514,119 @@ export class PlayerBuildingRuntime {
       pick.userData.roofHandleKind = kind;
       this.resizeHandlesGroup.add(pick);
       this.handlePickMeshes.push(pick);
+    }
+
+    // 3D X-Ray Move Gizmo (Red X, Green Y, Blue Z arrows + Gold XZ center diamond, visible through any object)
+    this.moveGizmoGroup = new THREE.Group();
+    this.moveGizmoGroup.visible = false;
+    this.moveGizmoGroup.renderOrder = 998;
+    this.rootGroup.add(this.moveGizmoGroup);
+
+    this.moveOutline = new THREE.LineSegments(
+      new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1)),
+      new THREE.LineBasicMaterial({
+        color: '#4FD1C5',
+        transparent: true,
+        opacity: 0.78,
+        depthTest: false,
+        depthWrite: false,
+      })
+    );
+    this.moveOutline.renderOrder = 998;
+    this.moveGizmoGroup.add(this.moveOutline);
+
+    const axisConfigs: { kind: MoveHandleKind; color: string; hoverColor: string }[] = [
+      { kind: 'moveX', color: '#F25F5C', hoverColor: '#FF9A98' },
+      { kind: 'moveY', color: '#68D968', hoverColor: '#B2F5B2' },
+      { kind: 'moveZ', color: '#56A3FF', hoverColor: '#A6D0FF' },
+      { kind: 'moveXZ', color: '#F2B857', hoverColor: '#FFF0C2' },
+      { kind: 'rotateY', color: '#C78BFF', hoverColor: '#EAD4FF' },
+    ];
+    const shaftGeo = new THREE.CylinderGeometry(0.052, 0.052, 1.32, 10);
+    const coneGeo = new THREE.ConeGeometry(0.145, 0.36, 12);
+    const axisPickGeo = new THREE.CylinderGeometry(0.28, 0.28, 1.85, 8);
+    const centerOrbGeo = new THREE.OctahedronGeometry(0.26, 0);
+    const centerRingGeo = new THREE.RingGeometry(0.32, 0.4, 24);
+    centerRingGeo.rotateX(-Math.PI / 2);
+    const centerPickGeo = new THREE.SphereGeometry(0.42, 8, 8);
+    const rotArcGeo = new THREE.TorusGeometry(1.42, 0.048, 10, 28, Math.PI * 0.8);
+    const rotPickGeo = new THREE.TorusGeometry(1.42, 0.25, 8, 20, Math.PI * 0.8);
+
+    for (const cfg of axisConfigs) {
+      const baseMat = new THREE.MeshBasicMaterial({
+        color: cfg.color,
+        transparent: true,
+        opacity: 0.94,
+        depthTest: false,
+        depthWrite: false,
+      });
+      const hoverMat = new THREE.MeshBasicMaterial({
+        color: cfg.hoverColor,
+        transparent: true,
+        opacity: 1.0,
+        depthTest: false,
+        depthWrite: false,
+      });
+      this.moveAxisMatDefault.set(cfg.kind, baseMat);
+      this.moveAxisMatHover.set(cfg.kind, hoverMat);
+
+      if (cfg.kind === 'moveXZ') {
+        const orb = new THREE.Mesh(centerOrbGeo, baseMat);
+        orb.renderOrder = 1003;
+        const ring = new THREE.Mesh(
+          centerRingGeo,
+          new THREE.MeshBasicMaterial({
+            color: cfg.color,
+            side: THREE.DoubleSide,
+            transparent: true,
+            opacity: 0.85,
+            depthTest: false,
+            depthWrite: false,
+          })
+        );
+        ring.renderOrder = 1001;
+        this.moveGizmoGroup.add(orb, ring);
+        this.moveAxisMeshes.set(cfg.kind, [orb, ring]);
+
+        const pick = new THREE.Mesh(centerPickGeo, handlePickMat);
+        pick.userData.moveHandleKind = cfg.kind;
+        this.moveGizmoGroup.add(pick);
+        this.movePickMeshes.push(pick);
+      } else if (cfg.kind === 'rotateY') {
+        const rotHolder = new THREE.Group();
+        const arcMesh = new THREE.Mesh(rotArcGeo, baseMat);
+        arcMesh.rotation.set(Math.PI / 2, 0, Math.PI * 0.85);
+        arcMesh.renderOrder = 1002;
+        const pick = new THREE.Mesh(rotPickGeo, handlePickMat);
+        pick.rotation.set(Math.PI / 2, 0, Math.PI * 0.85);
+        pick.userData.moveHandleKind = cfg.kind;
+
+        rotHolder.add(arcMesh, pick);
+        this.moveGizmoGroup.add(rotHolder);
+        this.moveAxisMeshes.set(cfg.kind, [arcMesh]);
+        this.movePickMeshes.push(pick);
+      } else {
+        const axisHolder = new THREE.Group();
+        const shaft = new THREE.Mesh(shaftGeo, baseMat);
+        shaft.position.y = 0.72;
+        shaft.renderOrder = 1002;
+        const tip = new THREE.Mesh(coneGeo, baseMat);
+        tip.position.y = 1.52;
+        tip.renderOrder = 1002;
+        const pick = new THREE.Mesh(axisPickGeo, handlePickMat);
+        pick.position.y = 0.94;
+        pick.userData.moveHandleKind = cfg.kind;
+
+        axisHolder.add(shaft, tip, pick);
+        if (cfg.kind === 'moveX') {
+          axisHolder.rotation.z = -Math.PI / 2;
+        } else if (cfg.kind === 'moveZ') {
+          axisHolder.rotation.x = Math.PI / 2;
+        }
+        this.moveGizmoGroup.add(axisHolder);
+        this.moveAxisMeshes.set(cfg.kind, [shaft, tip]);
+        this.movePickMeshes.push(pick);
+      }
     }
 
     this.sharedProxyMat = new THREE.MeshBasicMaterial({ visible: false });
@@ -489,6 +674,19 @@ export class PlayerBuildingRuntime {
       });
     }
 
+    for (let i = 0; i < 6; i++) {
+      const pl = new THREE.PointLight('#FFB45E', 0, 11.5, 1.6);
+      this.fxGroup.add(pl);
+      this.lampLightPool.push(pl);
+      this._lampCandidates.push({ x: 0, y: 0, z: 0, distSq: Infinity });
+    }
+    for (let i = 0; i < 3; i++) {
+      const hl = new THREE.PointLight('#FF7D2C', 0, 11.5, 1.6);
+      this.fxGroup.add(hl);
+      this.hearthLightPool.push(hl);
+      this._hearthCandidates.push({ x: 0, y: 0, z: 0, distSq: Infinity });
+    }
+
     // Load saved village (or promoted level village if fresh)
     const saved = loadSavedVillage(this.storageSubKey);
     if (saved && Array.isArray(saved.pieces)) {
@@ -496,6 +694,39 @@ export class PlayerBuildingRuntime {
       for (const p of saved.pieces) {
         if (COTTAGE_PIECE_BY_ID[p.pieceId]) {
           this.spawnPieceEntry(p, false);
+        }
+      }
+      // One-time merge for newly introduced Riverhaven village template pieces on pre-existing saves
+      if (options.initialPromotedPieces && options.initialPromotedPieces.length > 0) {
+        const rhvSyncKey = `maker.rhvMerged.v1::${this.storageSubKey}`;
+        let alreadySynced = false;
+        try {
+          alreadySynced = localStorage.getItem(rhvSyncKey) === '1';
+        } catch {
+          alreadySynced = false;
+        }
+        const hasRhv = saved.pieces.some((p) => p.id.startsWith('rhv_'));
+        if (!alreadySynced && !hasRhv) {
+          let mergedAny = false;
+          for (const p of options.initialPromotedPieces) {
+            if (!p.id.startsWith('rhv_') || !COTTAGE_PIECE_BY_ID[p.pieceId]) continue;
+            const overlapsExisting = saved.pieces.some(
+              (ep) =>
+                Math.hypot(ep.worldPos[0] - p.worldPos[0], ep.worldPos[2] - p.worldPos[2]) < 2.2
+            );
+            if (!overlapsExisting) {
+              this.spawnPieceEntry({ ...p }, false);
+              mergedAny = true;
+            }
+          }
+          try {
+            localStorage.setItem(rhvSyncKey, '1');
+          } catch {
+            // ignore storage quota
+          }
+          if (mergedAny) {
+            this.saveAll();
+          }
         }
       }
     } else if (options.initialPromotedPieces && options.initialPromotedPieces.length > 0) {
@@ -522,6 +753,10 @@ export class PlayerBuildingRuntime {
     return this.active && (this.detachedCam || this.birdEye);
   }
 
+  public isNavigateMode(): boolean {
+    return this.active && this.navigateMode;
+  }
+
   public getPieces(): PlayerBuiltPiece[] {
     const out: PlayerBuiltPiece[] = [];
     this.entries.forEach((e) => out.push({ ...e.piece }));
@@ -543,12 +778,17 @@ export class PlayerBuildingRuntime {
     this.active = nextActive;
     if (!nextActive) {
       this.birdEye = false;
+      this.navigateMode = false;
       this.removeMode = false;
       this.copyMode = false;
       this.resizeMode = false;
+      this.moveMode = false;
       this.selectedRoofId = null;
+      this.selectedMoveId = null;
       this.hoveredHandleKind = null;
       this.activeDragHandle = null;
+      this.hoveredMoveHandle = null;
+      this.activeMoveHandle = null;
       this.hoveredRemoveId = null;
       this.hoveredCopyId = null;
       this.manualNudgeActive = false;
@@ -557,15 +797,18 @@ export class PlayerBuildingRuntime {
       this.removeOutline.visible = false;
       this.copyOutline.visible = false;
       this.resizeHandlesGroup.visible = false;
+      this.moveGizmoGroup.visible = false;
     } else {
       // Auto-detach camera around the main structure when Build Mode engages!
       this.detachedCam = true;
+      this.navigateMode = false;
       this.copyMode = false;
       this.hoveredCopyId = null;
       this.copyOutline.visible = false;
       this.focusStructure(heroX, heroY, heroZ, heroYaw);
       this.ensureGhostMesh();
       this.updateResizeHandles();
+      this.updateMoveGizmo();
     }
     this.emitHud();
   }
@@ -701,22 +944,59 @@ export class PlayerBuildingRuntime {
     return this.birdEye;
   }
 
+  public setNavigateMode(next: boolean): void {
+    this.navigateMode = next;
+    if (next) {
+      this.detachedCam = true;
+      this.removeMode = false;
+      this.copyMode = false;
+      this.resizeMode = false;
+      this.moveMode = false;
+      this.selectedRoofId = null;
+      this.selectedMoveId = null;
+      this.hoveredHandleKind = null;
+      this.activeDragHandle = null;
+      this.hoveredMoveHandle = null;
+      this.activeMoveHandle = null;
+      this.hoveredRemoveId = null;
+      this.hoveredCopyId = null;
+      this.manualNudgeActive = false;
+      if (this.ghostGroup) this.ghostGroup.visible = false;
+      this.alignRing.visible = false;
+      this.removeOutline.visible = false;
+      this.copyOutline.visible = false;
+      this.resizeHandlesGroup.visible = false;
+      this.moveGizmoGroup.visible = false;
+    } else if (this.active && !this.removeMode && !this.copyMode && !this.resizeMode && !this.moveMode) {
+      this.ensureGhostMesh();
+    }
+    this.emitHud();
+  }
+
+  public toggleNavigateMode(): void {
+    this.setNavigateMode(!this.navigateMode);
+  }
+
   public setRemoveMode(next: boolean): void {
     this.removeMode = next;
     this.hoveredRemoveId = null;
     this.manualNudgeActive = false;
     if (next) {
+      this.navigateMode = false;
       this.resizeMode = false;
+      this.moveMode = false;
       this.copyMode = false;
       this.hoveredCopyId = null;
       this.copyOutline.visible = false;
       this.selectedRoofId = null;
+      this.selectedMoveId = null;
       this.resizeHandlesGroup.visible = false;
+      this.moveGizmoGroup.visible = false;
       if (this.ghostGroup) this.ghostGroup.visible = false;
       this.alignRing.visible = false;
     } else {
       this.removeOutline.visible = false;
-      if (this.active) this.ensureGhostMesh();
+      if (this.active && !this.navigateMode && !this.moveMode && !this.resizeMode) this.ensureGhostMesh();
     }
     this.emitHud();
   }
@@ -730,22 +1010,28 @@ export class PlayerBuildingRuntime {
     this.hoveredCopyId = null;
     this.manualNudgeActive = false;
     if (next) {
+      this.navigateMode = false;
       this.removeMode = false;
       this.resizeMode = false;
+      this.moveMode = false;
       this.removeOutline.visible = false;
       this.resizeHandlesGroup.visible = false;
+      this.moveGizmoGroup.visible = false;
       if (this.ghostGroup) this.ghostGroup.visible = false;
       this.alignRing.visible = false;
     } else {
       this.copyOutline.visible = false;
-      if (this.active && !this.removeMode && !this.resizeMode) this.ensureGhostMesh();
+      if (this.active && !this.navigateMode && !this.removeMode && !this.resizeMode && !this.moveMode) {
+        this.ensureGhostMesh();
+      }
     }
     this.emitHud();
   }
 
   public toggleCopyMode(): void {
-    if (!this.copyMode && this.selectedRoofId && this.entries.has(this.selectedRoofId)) {
-      const sel = this.entries.get(this.selectedRoofId)!;
+    const activeSelId = this.moveMode ? this.selectedMoveId : this.selectedRoofId;
+    if (!this.copyMode && activeSelId && this.entries.has(activeSelId)) {
+      const sel = this.entries.get(activeSelId)!;
       if (this.copyEntryToClipboard(sel)) {
         this.pasteFromClipboard(false);
         return;
@@ -781,9 +1067,10 @@ export class PlayerBuildingRuntime {
 
   public copyAtCursor(): boolean {
     if (!this.active) return false;
-    // 1. Selected roof/turret/gable/chimney takes priority
-    if (this.selectedRoofId && this.entries.has(this.selectedRoofId)) {
-      const sel = this.entries.get(this.selectedRoofId)!;
+    // 1. Selected roof/move piece takes priority
+    const activeSelId = this.moveMode ? this.selectedMoveId : this.selectedRoofId;
+    if (activeSelId && this.entries.has(activeSelId)) {
+      const sel = this.entries.get(activeSelId)!;
       if (this.copyEntryToClipboard(sel)) {
         this.cb.onToast?.(`Copied ${this.clipboard!.label} · Ctrl+V or Paste to place`);
         return true;
@@ -824,6 +1111,8 @@ export class PlayerBuildingRuntime {
       !this.copyMode &&
       !this.removeMode &&
       !this.resizeMode &&
+      !this.moveMode &&
+      !this.navigateMode &&
       this.selectedPieceId === clip.pieceId &&
       this.selectedMaterial === clip.material &&
       this.rotationDeg === clip.rotationDeg &&
@@ -846,15 +1135,19 @@ export class PlayerBuildingRuntime {
     this.activeRoofWingMaterial = clip.roofWingMaterial;
     this.activeHasFlowerBox = clip.hasFlowerBox;
 
+    this.navigateMode = false;
     this.copyMode = false;
     this.removeMode = false;
     this.resizeMode = false;
+    this.moveMode = false;
     this.selectedRoofId = null;
+    this.selectedMoveId = null;
     this.hoveredCopyId = null;
     this.hoveredRemoveId = null;
     this.copyOutline.visible = false;
     this.removeOutline.visible = false;
     this.resizeHandlesGroup.visible = false;
+    this.moveGizmoGroup.visible = false;
     this.manualNudgeActive = false;
 
     this.ensureGhostMesh(true);
@@ -864,20 +1157,33 @@ export class PlayerBuildingRuntime {
   }
 
   public setResizeMode(next: boolean): void {
+    const prevMoveId = this.selectedMoveId;
     this.resizeMode = next;
     this.hoveredHandleKind = null;
     this.activeDragHandle = null;
     this.manualNudgeActive = false;
     if (next) {
+      this.navigateMode = false;
       this.removeMode = false;
       this.copyMode = false;
+      this.moveMode = false;
+      this.selectedMoveId = null;
+      this.hoveredMoveHandle = null;
+      this.activeMoveHandle = null;
+      this.moveGizmoGroup.visible = false;
       this.hoveredCopyId = null;
       this.removeOutline.visible = false;
       this.copyOutline.visible = false;
       if (this.ghostGroup) this.ghostGroup.visible = false;
       this.alignRing.visible = false;
+      if (prevMoveId && this.entries.has(prevMoveId)) {
+        const mEntry = this.entries.get(prevMoveId)!;
+        if (this.isResizableRoof(mEntry.piece.pieceId)) {
+          this.selectedRoofId = prevMoveId;
+        }
+      }
       if (!this.selectedRoofId || !this.entries.has(this.selectedRoofId)) {
-        // Auto-select the most recently placed resizable roof so handles appear right away
+        // Auto-select the most recently placed resizable architectural piece so handles appear right away
         let latest: PlacedEntry | null = null;
         this.entries.forEach((e) => {
           if (this.isResizableRoof(e.piece.pieceId)) {
@@ -890,7 +1196,9 @@ export class PlayerBuildingRuntime {
     } else {
       this.selectedRoofId = null;
       this.resizeHandlesGroup.visible = false;
-      if (this.active && !this.removeMode && !this.copyMode) this.ensureGhostMesh();
+      if (this.active && !this.navigateMode && !this.removeMode && !this.copyMode && !this.moveMode) {
+        this.ensureGhostMesh();
+      }
     }
     this.emitHud();
   }
@@ -905,14 +1213,120 @@ export class PlayerBuildingRuntime {
     this.hoveredHandleKind = null;
     this.activeDragHandle = null;
     this.resizeHandlesGroup.visible = false;
-    if (this.active && !this.removeMode && !this.copyMode) {
+    if (this.active && !this.navigateMode && !this.removeMode && !this.copyMode && !this.moveMode) {
       this.ensureGhostMesh();
     }
     this.emitHud();
   }
 
+  public setMoveMode(next: boolean): void {
+    const prevRoofId = this.selectedRoofId;
+    this.moveMode = next;
+    this.hoveredMoveHandle = null;
+    this.activeMoveHandle = null;
+    this.manualNudgeActive = false;
+    if (next) {
+      this.navigateMode = false;
+      this.removeMode = false;
+      this.copyMode = false;
+      this.resizeMode = false;
+      this.selectedRoofId = null;
+      this.hoveredHandleKind = null;
+      this.activeDragHandle = null;
+      this.resizeHandlesGroup.visible = false;
+      this.hoveredCopyId = null;
+      this.removeOutline.visible = false;
+      this.copyOutline.visible = false;
+      if (this.ghostGroup) this.ghostGroup.visible = false;
+      this.alignRing.visible = false;
+      if (prevRoofId && this.entries.has(prevRoofId)) {
+        this.selectedMoveId = prevRoofId;
+      }
+      if (!this.selectedMoveId || !this.entries.has(this.selectedMoveId)) {
+        let latest: PlacedEntry | null = null;
+        this.entries.forEach((e) => {
+          if (!latest || e.piece.placedAt >= latest.piece.placedAt) latest = e;
+        });
+        this.selectedMoveId = latest ? (latest as PlacedEntry).piece.id : null;
+      }
+      this.updateMoveGizmo();
+    } else {
+      this.selectedMoveId = null;
+      this.moveGizmoGroup.visible = false;
+      if (this.active && !this.navigateMode && !this.removeMode && !this.copyMode && !this.resizeMode) {
+        this.ensureGhostMesh();
+      }
+    }
+    this.emitHud();
+  }
+
+  public toggleMoveMode(): void {
+    this.setMoveMode(!this.moveMode);
+  }
+
+  public clearSelectedMove(): void {
+    this.selectedMoveId = null;
+    this.moveMode = false;
+    this.hoveredMoveHandle = null;
+    this.activeMoveHandle = null;
+    this.moveGizmoGroup.visible = false;
+    if (this.active && !this.navigateMode && !this.removeMode && !this.copyMode && !this.resizeMode) {
+      this.ensureGhostMesh();
+    }
+    this.emitHud();
+  }
+
+  public isSelectedMoveResizable(): boolean {
+    if (!this.selectedMoveId) return false;
+    const entry = this.entries.get(this.selectedMoveId);
+    return entry ? this.isResizableRoof(entry.piece.pieceId) : false;
+  }
+
+  public nudgeSelectedMovePos(patch: Partial<{ x: number; y: number; z: number }>): void {
+    if (!this.selectedMoveId) return;
+    const entry = this.entries.get(this.selectedMoveId);
+    if (!entry) return;
+    const snapBefore: PlayerBuiltPiece = {
+      ...entry.piece,
+      worldPos: [...entry.piece.worldPos],
+      customDimensions: entry.piece.customDimensions ? { ...entry.piece.customDimensions } : undefined,
+      roofAttachAnchor: entry.piece.roofAttachAnchor ? { ...entry.piece.roofAttachAnchor } : undefined,
+    };
+    const nextX = patch.x !== undefined ? Number(patch.x.toFixed(3)) : entry.piece.worldPos[0];
+    const nextY = patch.y !== undefined ? Number(patch.y.toFixed(3)) : entry.piece.worldPos[1];
+    const nextZ = patch.z !== undefined ? Number(patch.z.toFixed(3)) : entry.piece.worldPos[2];
+    this.applyMovedPiecePosition(entry, nextX, nextY, nextZ, true);
+    this.undoStack.push({ type: 'modify', piece: snapBefore });
+    if (this.undoStack.length > 40) this.undoStack.shift();
+    this.updateMoveGizmo();
+    this.saveAll();
+    this.recomputeClusters(false);
+    this.emitHud();
+  }
+
+  public getEffectiveInteractAction(piece: PlayerBuiltPiece): CottageInteractAction {
+    if (piece.interactAction) return piece.interactAction;
+    return COTTAGE_PIECE_BY_ID[piece.pieceId]?.interactAction ?? 'none';
+  }
+
+  public setPieceInteractAction(pieceId: string, action: CottageInteractAction): void {
+    const entry = this.entries.get(pieceId);
+    if (!entry) return;
+    const snapBefore: PlayerBuiltPiece = {
+      ...entry.piece,
+      worldPos: [...entry.piece.worldPos],
+      customDimensions: entry.piece.customDimensions ? { ...entry.piece.customDimensions } : undefined,
+      roofAttachAnchor: entry.piece.roofAttachAnchor ? { ...entry.piece.roofAttachAnchor } : undefined,
+    };
+    entry.piece.interactAction = action;
+    this.undoStack.push({ type: 'modify', piece: snapBefore });
+    if (this.undoStack.length > 40) this.undoStack.shift();
+    this.saveAll();
+    this.emitHud();
+  }
+
   public isDraggingRoofHandle(): boolean {
-    return this.activeDragHandle !== null;
+    return this.activeDragHandle !== null || this.activeMoveHandle !== null;
   }
 
   public setFreePlace(next: boolean): void {
@@ -926,10 +1340,17 @@ export class PlayerBuildingRuntime {
 
   public selectCategory(cat: CottagePieceCategory): void {
     this.selectedCategory = cat;
+    this.navigateMode = false;
+    this.moveMode = false;
+    this.selectedMoveId = null;
+    this.moveGizmoGroup.visible = false;
     const first = COTTAGE_PIECES.find((p) => p.category === cat);
     if (first && COTTAGE_PIECE_BY_ID[this.selectedPieceId]?.category !== cat) {
       this.selectPiece(first.id);
       return;
+    }
+    if (this.active && !this.removeMode && !this.copyMode && !this.resizeMode && !this.moveMode) {
+      this.ensureGhostMesh();
     }
     this.emitHud();
   }
@@ -939,9 +1360,13 @@ export class PlayerBuildingRuntime {
     if (!def) return;
     this.selectedPieceId = pieceId;
     this.selectedCategory = def.category;
+    this.navigateMode = false;
     this.removeMode = false;
     this.copyMode = false;
     this.resizeMode = false;
+    this.moveMode = false;
+    this.selectedMoveId = null;
+    this.moveGizmoGroup.visible = false;
     this.manualNudgeActive = false;
     this.activeCustomDimensions = undefined;
     this.activeRoofWingMaterial = undefined;
@@ -950,7 +1375,7 @@ export class PlayerBuildingRuntime {
     this.removeOutline.visible = false;
     this.copyOutline.visible = false;
     // Clear active roof resize handles when switching to walls, yard pieces, or dormers so roof-slope placement is unobstructed
-    if (!this.isResizableRoof(pieceId)) {
+    if (!this.isResizableRoof(pieceId) || this.isRoofAttachmentPiece(pieceId)) {
       this.selectedRoofId = null;
       this.resizeHandlesGroup.visible = false;
     }
@@ -988,8 +1413,52 @@ export class PlayerBuildingRuntime {
     this.emitHud();
   }
 
+  private applyPlacedPieceRotation(entry: PlacedEntry, newRotDeg: number): void {
+    entry.piece.rotationDeg = ((Math.round(newRotDeg) % 360) + 360) % 360;
+    const yRad = (entry.piece.rotationDeg * Math.PI) / 180;
+    entry.mesh.rotation.y = yRad;
+    entry.proxy.rotation.y = yRad;
+    const dims = entry.piece.customDimensions;
+    if (entry.piece.pieceId === 'cottageGable' && dims && dims.length > 0.68) {
+      const localMidZ = (0.2 - dims.length) * 0.5;
+      entry.proxy.position.x = entry.piece.worldPos[0] + localMidZ * Math.sin(yRad);
+      entry.proxy.position.z = entry.piece.worldPos[2] + localMidZ * Math.cos(yRad);
+    }
+    if (entry.piece.pieceId === 'cottageTurret') {
+      this.syncAttachedTurretCaps(entry.piece.id);
+    } else if (this.isRoofSurfaceHost(entry.piece)) {
+      this.syncAttachedRoofAccessories(entry.piece.id);
+    }
+  }
+
   public rotateStep(dir: 1 | -1 = 1): void {
     const step = this.freePlace ? 15 : 90;
+    const targetId =
+      this.moveMode && this.selectedMoveId
+        ? this.selectedMoveId
+        : this.selectedRoofId && this.entries.has(this.selectedRoofId)
+        ? this.selectedRoofId
+        : null;
+    if (targetId) {
+      const entry = this.entries.get(targetId);
+      if (entry) {
+        const snapBefore: PlayerBuiltPiece = {
+          ...entry.piece,
+          worldPos: [...entry.piece.worldPos],
+          customDimensions: entry.piece.customDimensions ? { ...entry.piece.customDimensions } : undefined,
+        };
+        this.applyPlacedPieceRotation(entry, entry.piece.rotationDeg + dir * step);
+        this.undoStack.push({ type: 'modify', piece: snapBefore });
+        if (this.undoStack.length > 40) this.undoStack.shift();
+        this.updateMoveGizmo();
+        this.updateResizeHandles();
+        this.saveAll();
+        this.recomputeClusters(false);
+        AudioEngine.playSound('step');
+        this.emitHud();
+        return;
+      }
+    }
     this.rotationDeg = ((this.rotationDeg + dir * step) % 360 + 360) % 360;
     this.emitHud();
   }
@@ -1022,10 +1491,44 @@ export class PlayerBuildingRuntime {
       pieceId === 'mossyThatchRoof' ||
       pieceId === 'scallopedSlateRoof' ||
       pieceId === 'cottageGable' ||
+      pieceId === 'eyebrowDormer' ||
+      pieceId === 'roofGableWindow' ||
       pieceId === 'conicalTurretRoof' ||
       pieceId === 'cottageTurret' ||
-      pieceId === 'stoneChimney'
+      pieceId === 'stoneChimney' ||
+      pieceId === 'timberPorchShelter'
     );
+  }
+
+  private getResizableBounds(pieceId: CottagePieceId): {
+    minW: number;
+    maxW: number;
+    minL: number;
+    maxL: number;
+    minH: number;
+    maxH: number;
+    isRadial: boolean;
+    isSquare: boolean;
+    isCentered: boolean;
+  } {
+    switch (pieceId) {
+      case 'eyebrowDormer':
+        return { minW: 0.75, maxW: 4.2, minL: 0.9, maxL: 5.0, minH: 0.75, maxH: 3.6, isRadial: false, isSquare: false, isCentered: true };
+      case 'roofGableWindow':
+        return { minW: 0.78, maxW: 4.5, minL: 0.95, maxL: 5.2, minH: 0.8, maxH: 3.8, isRadial: false, isSquare: false, isCentered: true };
+      case 'timberPorchShelter':
+        return { minW: 1.5, maxW: 6.0, minL: 1.1, maxL: 4.5, minH: 2.1, maxH: 4.6, isRadial: false, isSquare: false, isCentered: true };
+      case 'cottageGable':
+        return { minW: 1.2, maxW: 14.0, minL: 0.45, maxL: 16.0, minH: 0.65, maxH: 4.8, isRadial: false, isSquare: false, isCentered: false };
+      case 'conicalTurretRoof':
+        return { minW: 1.08, maxW: 9.5, minL: 1.08, maxL: 9.5, minH: 0.94, maxH: 6.5, isRadial: true, isSquare: false, isCentered: true };
+      case 'cottageTurret':
+        return { minW: 1.35, maxW: 5.2, minL: 1.35, maxL: 5.2, minH: 0.9, maxH: 7.5, isRadial: true, isSquare: false, isCentered: true };
+      case 'stoneChimney':
+        return { minW: 0.65, maxW: 2.4, minL: 0.65, maxL: 2.4, minH: 1.3, maxH: 6.5, isRadial: false, isSquare: true, isCentered: true };
+      default:
+        return { minW: 1.6, maxW: 16.0, minL: 1.6, maxL: 16.0, minH: 0.8, maxH: 5.2, isRadial: false, isSquare: false, isCentered: false };
+    }
   }
 
   private isRoofSurfaceHost(piece: PlayerBuiltPiece): boolean {
@@ -1036,7 +1539,7 @@ export class PlayerBuildingRuntime {
     ) {
       return true;
     }
-    if (piece.pieceId === 'cottageGable' && (piece.customDimensions?.length ?? 0.52) > 0.68) {
+    if (piece.pieceId === 'cottageGable' && (piece.customDimensions?.length ?? 0.52) > 0.65) {
       return true;
     }
     return false;
@@ -1072,6 +1575,15 @@ export class PlayerBuildingRuntime {
     }
     if (piece.pieceId === 'cottageGable') {
       return { width: 2.04, length: 0.52, height: 1.48 };
+    }
+    if (piece.pieceId === 'eyebrowDormer') {
+      return { width: 1.35, length: 1.65, height: 1.25 };
+    }
+    if (piece.pieceId === 'roofGableWindow') {
+      return { width: 1.38, length: 1.75, height: 1.38 };
+    }
+    if (piece.pieceId === 'timberPorchShelter') {
+      return { width: 2.25, length: 1.65, height: 2.85 };
     }
     if (piece.pieceId === 'scallopedSlateRoof') {
       return { width: 2.35, length: 2.24, height: 1.52 };
@@ -1259,10 +1771,12 @@ export class PlayerBuildingRuntime {
     const isTurret = entry.piece.pieceId === 'cottageTurret';
     const isChimney = entry.piece.pieceId === 'stoneChimney';
     const isGable = entry.piece.pieceId === 'cottageGable';
+    const isDormer = entry.piece.pieceId === 'eyebrowDormer' || entry.piece.pieceId === 'roofGableWindow';
+    const isPorch = entry.piece.pieceId === 'timberPorchShelter';
     const isRadial = isConical || isTurret;
     const halfSpan =
       metrics?.halfSpan ??
-      (isConical ? dims.width * 0.52 : isTurret ? dims.width * 0.51 : dims.width * 0.5 + 0.16);
+      (isConical ? dims.width * 0.52 : isTurret ? dims.width * 0.51 : dims.width * 0.5 + 0.14);
     const halfLen = isRadial ? halfSpan : dims.length * 0.5;
     const peakY = metrics?.peakY ?? dims.height;
     const eaveY = metrics?.eaveY ?? 0.0;
@@ -1278,27 +1792,36 @@ export class PlayerBuildingRuntime {
     const gableCenterZ = (0.22 - dims.length) * 0.5;
     this.resizeOutline.position.set(0, (peakY + eaveY) * 0.5, isGable ? gableCenterZ : 0);
     this.resizeOutline.scale.set(
-      Math.max(0.6, halfSpan * 2),
-      Math.max(0.5, peakY - eaveY + 0.12),
+      Math.max(0.55, halfSpan * 2),
+      Math.max(0.45, peakY - eaveY + 0.12),
       Math.max(0.5, isGable ? dims.length + 0.22 : halfLen * 2)
     );
 
+    const sideHandleY =
+      isTurret || isChimney || isDormer
+        ? Math.max(0.28, (peakY + eaveY) * 0.48)
+        : isPorch
+        ? Math.max(0.6, eaveY)
+        : isGable
+        ? Math.max(0.32, eaveY + 0.35)
+        : eaveY + 0.24;
+
     const handleCoords: Record<RoofHandleKind, [number, number, number, boolean]> = {
-      widthPos: [halfSpan + 0.34, isTurret ? peakY * 0.45 : eaveY + 0.22, 0, !isChimney],
-      widthNeg: [-halfSpan - 0.34, isTurret ? peakY * 0.45 : eaveY + 0.22, 0, !isChimney],
+      widthPos: [halfSpan + 0.32, sideHandleY, 0, true],
+      widthNeg: [-halfSpan - 0.32, sideHandleY, 0, true],
       lengthPos: [
         0,
-        (peakY + eaveY) * 0.42,
-        isGable ? 0.5 : halfLen + 0.34,
+        isDormer || isPorch ? sideHandleY : (peakY + eaveY) * 0.45,
+        isGable ? 0.5 : halfLen + 0.32,
         !isRadial && !isChimney,
       ],
       lengthNeg: [
         0,
-        (peakY + eaveY) * 0.42,
-        isGable ? -dims.length - 0.34 : -halfLen - 0.34,
+        isGable ? peakY + 0.14 : isDormer || isPorch ? sideHandleY : (peakY + eaveY) * 0.45,
+        isGable ? -dims.length - 0.28 : -halfLen - 0.32,
         !isRadial && !isChimney,
       ],
-      heightPos: [0, peakY + 0.42, isGable && dims.length > 0.7 ? -dims.length * 0.35 : 0, true],
+      heightPos: [0, peakY + 0.38, isGable && dims.length > 0.7 ? -dims.length * 0.35 : 0, true],
     };
 
     for (const pick of this.handlePickMeshes) {
@@ -1317,8 +1840,154 @@ export class PlayerBuildingRuntime {
           : isHover
           ? this.handleMatHover
           : this.handleMatDefault;
+        visMesh.renderOrder = isActive ? 1003 : isHover ? 1002 : 1000;
         visMesh.scale.setScalar(isActive ? 1.32 : isHover ? 1.18 : 1.0);
       }
+    }
+  }
+
+  private updateMoveGizmo(): void {
+    if (!this.active || !this.moveMode || !this.selectedMoveId) {
+      this.moveGizmoGroup.visible = false;
+      return;
+    }
+    const entry = this.entries.get(this.selectedMoveId);
+    if (!entry) {
+      this.selectedMoveId = null;
+      this.moveGizmoGroup.visible = false;
+      return;
+    }
+
+    const def = COTTAGE_PIECE_BY_ID[entry.piece.pieceId];
+    const dims = entry.piece.customDimensions;
+    const isGable = entry.piece.pieceId === 'cottageGable';
+    const boxW = Math.max(0.55, dims ? dims.width + 0.12 : def ? def.footprint[0] : 1.2);
+    const boxH = Math.max(0.45, dims ? dims.height + 0.1 : def ? def.footprint[1] : 1.2);
+    const boxL = Math.max(0.5, dims ? dims.length + 0.12 : def ? def.footprint[2] : 1.2);
+    const centerLocalY = boxH * 0.5;
+    const centerLocalZ = isGable && dims ? (0.22 - dims.length) * 0.5 : 0;
+    const rYaw = (entry.piece.rotationDeg * Math.PI) / 180;
+    const cos = Math.cos(rYaw);
+    const sin = Math.sin(rYaw);
+    const gx = entry.piece.worldPos[0] + centerLocalZ * sin;
+    const gy = entry.piece.worldPos[1] + centerLocalY;
+    const gz = entry.piece.worldPos[2] + centerLocalZ * cos;
+
+    this.moveGizmoGroup.visible = true;
+    this.moveGizmoGroup.position.set(gx, gy, gz);
+    this.moveGizmoGroup.rotation.y = rYaw;
+    this.moveOutline.position.set(0, 0, 0);
+    this.moveOutline.scale.set(boxW, boxH, boxL);
+
+    const camDist = this.lastCamera
+      ? Math.hypot(
+          this.lastCamera.position.x - gx,
+          this.lastCamera.position.y - gy,
+          this.lastCamera.position.z - gz
+        )
+      : this.buildCamDistance;
+    const gScale = THREE.MathUtils.clamp(camDist * 0.085, 0.9, 1.85);
+
+    this.moveAxisMeshes.forEach((meshes, kind) => {
+      const isHighlighted = this.activeMoveHandle === kind || this.hoveredMoveHandle === kind;
+      const mat = isHighlighted
+        ? this.moveAxisMatHover.get(kind)!
+        : this.moveAxisMatDefault.get(kind)!;
+      const parentHolder =
+        kind === 'moveXZ' ? null : (meshes[0]?.parent as THREE.Group | null);
+      if (parentHolder) {
+        parentHolder.scale.setScalar(gScale * (isHighlighted ? 1.1 : 1.0));
+      }
+      for (const m of meshes) {
+        if (kind !== 'moveXZ' || m === meshes[0]) {
+          m.material = mat;
+        }
+        if (kind === 'moveXZ') {
+          m.scale.setScalar(gScale * (isHighlighted ? 1.2 : 1.0));
+        }
+        m.renderOrder = isHighlighted ? 1004 : 1002;
+      }
+    });
+    for (const pick of this.movePickMeshes) {
+      if (pick.userData.moveHandleKind === 'moveXZ') {
+        pick.scale.setScalar(gScale);
+      }
+    }
+  }
+
+  private applyMovedPiecePosition(
+    entry: PlacedEntry,
+    newX: number,
+    newY: number,
+    newZ: number,
+    updateRoofAttachment: boolean
+  ): void {
+    entry.piece.worldPos = [
+      Number(newX.toFixed(3)),
+      Number(newY.toFixed(3)),
+      Number(newZ.toFixed(3)),
+    ];
+    if (updateRoofAttachment && entry.piece.attachedToRoofId) {
+      const hostRoof = this.entries.get(entry.piece.attachedToRoofId);
+      if (hostRoof && entry.piece.roofAttachAnchor) {
+        const [rx, , rz] = hostRoof.piece.worldPos;
+        const rYaw = (hostRoof.piece.rotationDeg * Math.PI) / 180;
+        const rCos = Math.cos(rYaw);
+        const rSin = Math.sin(rYaw);
+        const dx = newX - rx;
+        const dz = newZ - rz;
+        const lx = dx * rCos - dz * rSin;
+        const lz = dx * rSin + dz * rCos;
+        const rDims = this.getRoofDims(hostRoof.piece);
+        const metrics = hostRoof.mesh.userData.roofMetrics as RoofMetrics | undefined;
+        const halfSpan = metrics?.halfSpan ?? rDims.width * 0.5 + 0.16;
+        const halfLen = rDims.length * 0.5;
+        if (metrics?.kind === 'conical' || hostRoof.piece.pieceId === 'conicalTurretRoof') {
+          const rad = metrics?.radius ?? rDims.width * 0.52;
+          if (Math.hypot(lx, lz) <= rad + 0.8) {
+            entry.piece.roofAttachAnchor = {
+              side: 1,
+              uLength: Math.atan2(lz, lx),
+              vSlope: THREE.MathUtils.clamp(Math.hypot(lx, lz) / Math.max(0.3, rad), 0.12, 0.85),
+            };
+          } else {
+            entry.piece.attachedToRoofId = undefined;
+            entry.piece.roofAttachAnchor = undefined;
+          }
+        } else if (Math.abs(lx) <= halfSpan + 0.8 && Math.abs(lz) <= halfLen + 0.8) {
+          entry.piece.roofAttachAnchor = {
+            side: lx >= 0 ? 1 : -1,
+            uLength: THREE.MathUtils.clamp(lz / Math.max(0.4, halfLen), -0.88, 0.88),
+            vSlope: THREE.MathUtils.clamp(Math.abs(lx) / Math.max(0.3, halfSpan), 0.04, 0.82),
+          };
+        } else {
+          entry.piece.attachedToRoofId = undefined;
+          entry.piece.roofAttachAnchor = undefined;
+        }
+      }
+    }
+    entry.mesh.position.set(newX, newY, newZ);
+    entry.baseY = newY;
+    const def = COTTAGE_PIECE_BY_ID[entry.piece.pieceId];
+    const dims = entry.piece.customDimensions;
+    const ph = Math.max(0.45, dims ? dims.height + 0.15 : def ? def.footprint[1] : 1.0);
+    let pxOff = 0;
+    let pzOff = 0;
+    if (entry.piece.pieceId === 'cottageGable' && dims && dims.length > 0.68) {
+      const localMidZ = (0.2 - dims.length) * 0.5;
+      const yRad = (entry.piece.rotationDeg * Math.PI) / 180;
+      pxOff = localMidZ * Math.sin(yRad);
+      pzOff = localMidZ * Math.cos(yRad);
+    }
+    entry.proxy.position.set(newX + pxOff, newY + Math.max(0.25, ph * 0.5), newZ + pzOff);
+    if (entry.chimneyWorldPos && def) {
+      const topY = (entry.mesh.userData.chimneyTopLocalY as number | undefined) ?? def.footprint[1] + 0.15;
+      entry.chimneyWorldPos.set(newX, newY + topY * (entry.piece.scale || 1), newZ);
+    }
+    if (entry.piece.pieceId === 'cottageTurret') {
+      this.syncAttachedTurretCaps(entry.piece.id);
+    } else if (this.isRoofSurfaceHost(entry.piece)) {
+      this.syncAttachedRoofAccessories(entry.piece.id);
     }
   }
 
@@ -1338,15 +2007,26 @@ export class PlayerBuildingRuntime {
     mesh.scale.setScalar(piece.scale || 1);
 
     const glowMeshes: THREE.Mesh[] = [];
+    const lanternLocalOffsets: THREE.Vector3[] = [];
     const swayNodes: THREE.Object3D[] = [];
     mesh.traverse((child) => {
       if (child.userData?.cottageGlowMesh && (child as THREE.Mesh).isMesh) {
         glowMeshes.push(child as THREE.Mesh);
       }
+      if (child.userData?.isLanternSource) {
+        const lPos = new THREE.Vector3();
+        let cur: THREE.Object3D | null = child;
+        while (cur && cur !== mesh) {
+          lPos.add(cur.position);
+          cur = cur.parent;
+        }
+        lanternLocalOffsets.push(lPos);
+      }
       if (child.userData?.breezeSway) {
         swayNodes.push(child);
       }
     });
+    const hearthFireGroup = (mesh.userData.hearthFireGroup as THREE.Group | undefined) ?? null;
 
     let chimneyWorldPos: THREE.Vector3 | null = null;
     if (def.hasChimneySmoke || typeof mesh.userData.chimneyTopLocalY === 'number') {
@@ -1384,6 +2064,8 @@ export class PlayerBuildingRuntime {
     entry.baseY = piece.worldPos[1];
     entry.roofFade = 0;
     entry.glowMeshes = glowMeshes;
+    entry.lanternLocalOffsets = lanternLocalOffsets;
+    entry.hearthFireGroup = hearthFireGroup;
     entry.swayNodes = swayNodes;
     entry.chimneyWorldPos = chimneyWorldPos;
   }
@@ -1571,19 +2253,105 @@ export class PlayerBuildingRuntime {
   }
 
   /**
+   * Closest parameter t along 3D line (origin + t * axisDir) to pointer ray.
+   */
+  private computeRayAxisClosestT(
+    ray: THREE.Ray,
+    axisOrigin: THREE.Vector3,
+    axisDir: THREE.Vector3
+  ): number | null {
+    const b = ray.direction.dot(axisDir);
+    const denom = 1 - b * b;
+    if (denom <= 0.015) return null;
+    _tmpVec.subVectors(ray.origin, axisOrigin);
+    const d = ray.direction.dot(_tmpVec);
+    const e = axisDir.dot(_tmpVec);
+    return (e - b * d) / denom;
+  }
+
+  /**
    * Called on left pointer-down in Build Mode.
-   * Returns 'handleDrag' if dragging a 3D roof resize handle, 'selectRoof' if clicking a roof in Resize Mode, or 'none'.
+   * Returns 'handleDrag' if dragging a 3D resize or move gizmo handle, 'selectRoof' if selecting a piece, or 'none'.
    */
   public beginPointerAction(
     ndcX: number,
     ndcY: number,
     camera: THREE.Camera
   ): 'handleDrag' | 'selectRoof' | 'none' {
-    if (!this.active || this.removeMode || this.copyMode) return 'none';
+    if (!this.active || this.removeMode || this.copyMode || this.navigateMode) return 'none';
     _ndcVec.set(ndcX, ndcY);
     _raycaster.setFromCamera(_ndcVec, camera);
 
-    // 1. Check 3D roof resize handles first whenever a roof is selected
+    // 0. Check 3D Move Gizmo handles when Move Mode is active
+    if (this.moveMode && this.selectedMoveId && this.moveGizmoGroup.visible) {
+      const mHits = _raycaster.intersectObjects(this.movePickMeshes, false);
+      if (mHits.length > 0) {
+        const mKind = mHits[0].object.userData.moveHandleKind as MoveHandleKind | undefined;
+        const entry = this.entries.get(this.selectedMoveId);
+        if (mKind && entry) {
+          this.activeMoveHandle = mKind;
+          this.hoveredMoveHandle = mKind;
+          this.moveDragOriginPos = [...entry.piece.worldPos];
+          this.moveDragSnapshot = {
+            ...entry.piece,
+            worldPos: [...entry.piece.worldPos],
+            customDimensions: entry.piece.customDimensions ? { ...entry.piece.customDimensions } : undefined,
+            roofAttachAnchor: entry.piece.roofAttachAnchor ? { ...entry.piece.roofAttachAnchor } : undefined,
+          };
+          this.moveDragAnchorWorld.copy(this.moveGizmoGroup.position);
+
+          const rYaw = (entry.piece.rotationDeg * Math.PI) / 180;
+          const cos = Math.cos(rYaw);
+          const sin = Math.sin(rYaw);
+          if (mKind === 'moveX') {
+            this.moveDragAxisDir.set(cos, 0, -sin).normalize();
+            this.moveDragStartT =
+              this.computeRayAxisClosestT(_raycaster.ray, this.moveDragAnchorWorld, this.moveDragAxisDir) ?? 0;
+          } else if (mKind === 'moveY') {
+            this.moveDragAxisDir.set(0, 1, 0);
+            this.moveDragStartT =
+              this.computeRayAxisClosestT(_raycaster.ray, this.moveDragAnchorWorld, this.moveDragAxisDir) ?? 0;
+          } else if (mKind === 'moveZ') {
+            this.moveDragAxisDir.set(sin, 0, cos).normalize();
+            this.moveDragStartT =
+              this.computeRayAxisClosestT(_raycaster.ray, this.moveDragAnchorWorld, this.moveDragAxisDir) ?? 0;
+          } else if (mKind === 'rotateY') {
+            this.dragPlane.set(new THREE.Vector3(0, 1, 0), -this.moveDragAnchorWorld.y);
+            if (!_raycaster.ray.intersectPlane(this.dragPlane, _hitPoint)) {
+              _hitPoint.copy(mHits[0].point);
+            }
+            this.moveDragStartYaw = entry.piece.rotationDeg;
+            this.moveDragStartAngle = Math.atan2(
+              _hitPoint.x - this.moveDragAnchorWorld.x,
+              _hitPoint.z - this.moveDragAnchorWorld.z
+            );
+          } else {
+            this.dragPlane.set(new THREE.Vector3(0, 1, 0), -mHits[0].point.y);
+            if (!_raycaster.ray.intersectPlane(this.dragPlane, this.dragStartWorldPt)) {
+              this.dragStartWorldPt.copy(mHits[0].point);
+            }
+          }
+          this.updateMoveGizmo();
+          return 'handleDrag';
+        }
+      }
+
+      // Clicking any placed piece in Move Mode selects it for moving; empty space orbits 360°!
+      const pieceHits = _raycaster.intersectObjects(this.proxyMeshes, false);
+      if (pieceHits.length > 0) {
+        const foundId = pieceHits[0].object.userData.playerBuiltPieceId as string | undefined;
+        if (foundId && this.entries.has(foundId)) {
+          this.selectedMoveId = foundId;
+          this.updateMoveGizmo();
+          AudioEngine.playSound('step');
+          this.emitHud();
+          return 'selectRoof';
+        }
+      }
+      return 'none';
+    }
+
+    // 1. Check 3D resize handles first whenever any piece is selected
     if (this.selectedRoofId && this.resizeHandlesGroup.visible) {
       const visiblePicks = this.handlePickMeshes.filter((m) => m.visible);
       const hits = _raycaster.intersectObjects(visiblePicks, false);
@@ -1596,18 +2364,25 @@ export class PlayerBuildingRuntime {
           this.dragStartDims = this.getRoofDims(entry.piece);
           this.dragStartPos = [...entry.piece.worldPos];
           this.dragLastRebuildAt = 0;
+          this.dragStartSnapshot = {
+            ...entry.piece,
+            worldPos: [...entry.piece.worldPos],
+            customDimensions: entry.piece.customDimensions ? { ...entry.piece.customDimensions } : undefined,
+            roofAttachAnchor: entry.piece.roofAttachAnchor ? { ...entry.piece.roofAttachAnchor } : undefined,
+          };
 
-          const [rx, ry, rz] = entry.piece.worldPos;
           if (kind === 'heightPos') {
-            // Vertical plane facing camera through roof center
+            // Vertical plane facing camera through the grabbed handle point
             camera.getWorldDirection(_tmpVec);
             _tmpVec.y = 0;
-            if (_tmpVec.lengthSq() < 0.001) _tmpVec.set(0, 0, 1);
+            if (_tmpVec.lengthSq() < 0.001) {
+              _tmpVec.set(Math.sin(this.buildCamYaw), 0, Math.cos(this.buildCamYaw));
+            }
             _tmpVec.normalize();
-            this.dragPlane.setFromNormalAndCoplanarPoint(_tmpVec, new THREE.Vector3(rx, ry, rz));
+            this.dragPlane.setFromNormalAndCoplanarPoint(_tmpVec, hits[0].point);
           } else {
-            // Horizontal plane at the handle's Y height
-            this.dragPlane.set(new THREE.Vector3(0, 1, 0), -(ry + 0.22));
+            // Horizontal plane passing directly through the grabbed handle Y
+            this.dragPlane.set(new THREE.Vector3(0, 1, 0), -hits[0].point.y);
           }
           if (!_raycaster.ray.intersectPlane(this.dragPlane, this.dragStartWorldPt)) {
             this.dragStartWorldPt.copy(hits[0].point);
@@ -1618,7 +2393,8 @@ export class PlayerBuildingRuntime {
       }
     }
 
-    // 2. In Resize Roof mode, clicking any placed roof selects it for 3D dragging
+    // 2. In Resize Mode, clicking any placed roof/gable/dormer/turret/chimney/porch selects it;
+    // clicking empty space returns 'none' so left-drag still orbits smoothly!
     if (this.resizeMode) {
       const roofMeshes: THREE.Object3D[] = [];
       this.entries.forEach((e) => {
@@ -1646,13 +2422,79 @@ export class PlayerBuildingRuntime {
           return 'selectRoof';
         }
       }
-      return 'selectRoof';
+      return 'none';
     }
 
     return 'none';
   }
 
   public updateHandleDrag(ndcX: number, ndcY: number, camera: THREE.Camera): boolean {
+    if (this.activeMoveHandle && this.selectedMoveId) {
+      const entry = this.entries.get(this.selectedMoveId);
+      if (!entry) return false;
+      _ndcVec.set(ndcX, ndcY);
+      _raycaster.setFromCamera(_ndcVec, camera);
+
+      if (this.activeMoveHandle === 'rotateY') {
+        if (_raycaster.ray.intersectPlane(this.dragPlane, _hitPoint)) {
+          const curAngle = Math.atan2(
+            _hitPoint.x - this.moveDragAnchorWorld.x,
+            _hitPoint.z - this.moveDragAnchorWorld.z
+          );
+          let deltaDeg = ((curAngle - this.moveDragStartAngle) * 180) / Math.PI;
+          const snapInc = this.freePlace ? 5 : 15;
+          deltaDeg = Math.round(deltaDeg / snapInc) * snapInc;
+          const nextRot = ((this.moveDragStartYaw + deltaDeg) % 360 + 360) % 360;
+          if (Math.abs(nextRot - entry.piece.rotationDeg) > 0.05) {
+            this.applyPlacedPieceRotation(entry, nextRot);
+            this.updateMoveGizmo();
+            const now = performance.now();
+            if (now - this.dragLastRebuildAt >= 50) {
+              this.dragLastRebuildAt = now;
+              this.emitHud();
+            }
+          }
+        }
+        return true;
+      }
+
+      const round05 = (v: number) => Math.round(v * 20) / 20;
+      let nextX = this.moveDragOriginPos[0];
+      let nextY = this.moveDragOriginPos[1];
+      let nextZ = this.moveDragOriginPos[2];
+
+      if (this.activeMoveHandle === 'moveXZ') {
+        if (_raycaster.ray.intersectPlane(this.dragPlane, _hitPoint)) {
+          nextX = round05(this.moveDragOriginPos[0] + (_hitPoint.x - this.dragStartWorldPt.x));
+          nextZ = round05(this.moveDragOriginPos[2] + (_hitPoint.z - this.dragStartWorldPt.z));
+        }
+      } else {
+        const curT = this.computeRayAxisClosestT(
+          _raycaster.ray,
+          this.moveDragAnchorWorld,
+          this.moveDragAxisDir
+        );
+        if (curT !== null) {
+          const dt = THREE.MathUtils.clamp(curT - this.moveDragStartT, -24, 24);
+          nextX = round05(this.moveDragOriginPos[0] + this.moveDragAxisDir.x * dt);
+          nextY = round05(this.moveDragOriginPos[1] + this.moveDragAxisDir.y * dt);
+          nextZ = round05(this.moveDragOriginPos[2] + this.moveDragAxisDir.z * dt);
+        }
+      }
+
+      const minGround = this.cb.sampleGroundY(nextX, nextZ) - 1.2;
+      if (nextY < minGround) nextY = minGround;
+
+      this.applyMovedPiecePosition(entry, nextX, nextY, nextZ, false);
+      this.updateMoveGizmo();
+      const now = performance.now();
+      if (now - this.dragLastRebuildAt >= 65) {
+        this.dragLastRebuildAt = now;
+        this.emitHud();
+      }
+      return true;
+    }
+
     if (!this.activeDragHandle || !this.selectedRoofId) return false;
     const entry = this.entries.get(this.selectedRoofId);
     if (!entry) return false;
@@ -1668,15 +2510,13 @@ export class PlayerBuildingRuntime {
     const rYaw = (entry.piece.rotationDeg * Math.PI) / 180;
     const cos = Math.cos(rYaw);
     const sin = Math.sin(rYaw);
-    // Project world delta into roof's local X (width) and Z (length) axes
+    // Project world delta into piece's local X (width) and Z (length) axes
     const dLocalX = dxW * cos - dzW * sin;
     const dLocalZ = dxW * sin + dzW * cos;
 
-    const isConical = entry.piece.pieceId === 'conicalTurretRoof';
+    const bounds = this.getResizableBounds(entry.piece.pieceId);
     const isTurret = entry.piece.pieceId === 'cottageTurret';
-    const isChimney = entry.piece.pieceId === 'stoneChimney';
     const isGable = entry.piece.pieceId === 'cottageGable';
-    const isRadial = isConical || isTurret;
     let nextW = this.dragStartDims.width;
     let nextL = this.dragStartDims.length;
     let nextH = this.dragStartDims.height;
@@ -1684,10 +2524,8 @@ export class PlayerBuildingRuntime {
     let shiftLocalZ = 0;
 
     if (this.activeDragHandle === 'heightPos') {
-      const minH = isTurret ? 0.9 : isChimney ? 1.5 : 0.8;
-      const maxH = isTurret ? 7.5 : isChimney ? 6.2 : 5.2;
-      nextH = THREE.MathUtils.clamp(this.dragStartDims.height + dyW, minH, maxH);
-    } else if (isRadial) {
+      nextH = THREE.MathUtils.clamp(this.dragStartDims.height + dyW, bounds.minH, bounds.maxH);
+    } else if (bounds.isRadial || bounds.isSquare) {
       const radialDelta =
         this.activeDragHandle === 'widthPos'
           ? dLocalX * 2
@@ -1696,36 +2534,45 @@ export class PlayerBuildingRuntime {
           : this.activeDragHandle === 'lengthPos'
           ? dLocalZ * 2
           : -dLocalZ * 2;
-      const minD = isTurret ? 1.35 : 1.55;
-      const maxD = isTurret ? 5.2 : 10.0;
-      const nextDiam = THREE.MathUtils.clamp(this.dragStartDims.width + radialDelta, minD, maxD);
+      const nextDiam = THREE.MathUtils.clamp(this.dragStartDims.width + radialDelta, bounds.minW, bounds.maxW);
       nextW = nextDiam;
       nextL = nextDiam;
     } else if (isGable) {
       if (this.activeDragHandle === 'widthPos') {
-        nextW = THREE.MathUtils.clamp(this.dragStartDims.width + dLocalX, 1.4, 14.0);
+        nextW = THREE.MathUtils.clamp(this.dragStartDims.width + dLocalX, bounds.minW, bounds.maxW);
         shiftLocalX = (nextW - this.dragStartDims.width) * 0.5;
       } else if (this.activeDragHandle === 'widthNeg') {
-        nextW = THREE.MathUtils.clamp(this.dragStartDims.width - dLocalX, 1.4, 14.0);
+        nextW = THREE.MathUtils.clamp(this.dragStartDims.width - dLocalX, bounds.minW, bounds.maxW);
         shiftLocalX = -(nextW - this.dragStartDims.width) * 0.5;
       } else if (this.activeDragHandle === 'lengthNeg') {
-        nextL = THREE.MathUtils.clamp(this.dragStartDims.length - dLocalZ, 0.45, 16.0);
+        nextL = THREE.MathUtils.clamp(this.dragStartDims.length - dLocalZ, bounds.minL, bounds.maxL);
         shiftLocalZ = 0;
       } else if (this.activeDragHandle === 'lengthPos') {
-        nextL = THREE.MathUtils.clamp(this.dragStartDims.length + dLocalZ, 0.45, 16.0);
+        nextL = THREE.MathUtils.clamp(this.dragStartDims.length + dLocalZ, bounds.minL, bounds.maxL);
         shiftLocalZ = nextL - this.dragStartDims.length;
       }
+    } else if (bounds.isCentered) {
+      // Dormers & porches stay centered on their roof/door attachment point while resizing symmetrically
+      if (this.activeDragHandle === 'widthPos') {
+        nextW = THREE.MathUtils.clamp(this.dragStartDims.width + dLocalX * 2, bounds.minW, bounds.maxW);
+      } else if (this.activeDragHandle === 'widthNeg') {
+        nextW = THREE.MathUtils.clamp(this.dragStartDims.width - dLocalX * 2, bounds.minW, bounds.maxW);
+      } else if (this.activeDragHandle === 'lengthPos') {
+        nextL = THREE.MathUtils.clamp(this.dragStartDims.length + dLocalZ * 2, bounds.minL, bounds.maxL);
+      } else if (this.activeDragHandle === 'lengthNeg') {
+        nextL = THREE.MathUtils.clamp(this.dragStartDims.length - dLocalZ * 2, bounds.minL, bounds.maxL);
+      }
     } else if (this.activeDragHandle === 'widthPos') {
-      nextW = THREE.MathUtils.clamp(this.dragStartDims.width + dLocalX, 1.6, 16.0);
+      nextW = THREE.MathUtils.clamp(this.dragStartDims.width + dLocalX, bounds.minW, bounds.maxW);
       shiftLocalX = (nextW - this.dragStartDims.width) * 0.5;
     } else if (this.activeDragHandle === 'widthNeg') {
-      nextW = THREE.MathUtils.clamp(this.dragStartDims.width - dLocalX, 1.6, 16.0);
+      nextW = THREE.MathUtils.clamp(this.dragStartDims.width - dLocalX, bounds.minW, bounds.maxW);
       shiftLocalX = -(nextW - this.dragStartDims.width) * 0.5;
     } else if (this.activeDragHandle === 'lengthPos') {
-      nextL = THREE.MathUtils.clamp(this.dragStartDims.length + dLocalZ, 1.6, 16.0);
+      nextL = THREE.MathUtils.clamp(this.dragStartDims.length + dLocalZ, bounds.minL, bounds.maxL);
       shiftLocalZ = (nextL - this.dragStartDims.length) * 0.5;
     } else if (this.activeDragHandle === 'lengthNeg') {
-      nextL = THREE.MathUtils.clamp(this.dragStartDims.length - dLocalZ, 1.6, 16.0);
+      nextL = THREE.MathUtils.clamp(this.dragStartDims.length - dLocalZ, bounds.minL, bounds.maxL);
       shiftLocalZ = -(nextL - this.dragStartDims.length) * 0.5;
     }
 
@@ -1747,12 +2594,12 @@ export class PlayerBuildingRuntime {
     const now = performance.now();
     if (now - this.dragLastRebuildAt >= 42) {
       this.dragLastRebuildAt = now;
-      if (isTurret && entry.piece.attachedToRoofId) {
+      if (entry.piece.attachedToRoofId && entry.piece.roofAttachAnchor) {
         const hostRoof = this.entries.get(entry.piece.attachedToRoofId);
-        if (hostRoof && entry.piece.roofAttachAnchor) {
+        if (hostRoof) {
           const pose = this.computeRoofAttachmentWorldPose(
             hostRoof,
-            'cottageTurret',
+            entry.piece.pieceId,
             entry.piece.roofAttachAnchor,
             entry.piece.rotationDeg,
             nextW
@@ -1774,17 +2621,54 @@ export class PlayerBuildingRuntime {
   }
 
   public endHandleDrag(): void {
+    if (this.activeMoveHandle) {
+      const moveId = this.selectedMoveId;
+      const wasRotate = this.activeMoveHandle === 'rotateY';
+      this.activeMoveHandle = null;
+      const entry = moveId ? this.entries.get(moveId) : undefined;
+      if (moveId && entry) {
+        if (!wasRotate) {
+          this.applyMovedPiecePosition(
+            entry,
+            entry.piece.worldPos[0],
+            entry.piece.worldPos[1],
+            entry.piece.worldPos[2],
+            true
+          );
+        }
+        const posChanged =
+          this.moveDragSnapshot &&
+          (Math.abs(this.moveDragSnapshot.worldPos[0] - entry.piece.worldPos[0]) > 0.005 ||
+            Math.abs(this.moveDragSnapshot.worldPos[1] - entry.piece.worldPos[1]) > 0.005 ||
+            Math.abs(this.moveDragSnapshot.worldPos[2] - entry.piece.worldPos[2]) > 0.005);
+        const rotChanged =
+          this.moveDragSnapshot &&
+          Math.abs(((entry.piece.rotationDeg - this.moveDragSnapshot.rotationDeg + 540) % 360) - 180) > 0.1;
+        if (this.moveDragSnapshot && (posChanged || rotChanged)) {
+          this.undoStack.push({ type: 'modify', piece: this.moveDragSnapshot });
+          if (this.undoStack.length > 40) this.undoStack.shift();
+        }
+        this.moveDragSnapshot = null;
+        this.updateMoveGizmo();
+        this.saveAll();
+        this.recomputeClusters(false);
+        AudioEngine.playSound('step');
+      }
+      this.emitHud();
+      return;
+    }
+
     if (!this.activeDragHandle) return;
     const roofId = this.selectedRoofId;
     this.activeDragHandle = null;
     const entry = roofId ? this.entries.get(roofId) : undefined;
     if (roofId && entry) {
-      if (entry.piece.pieceId === 'cottageTurret' && entry.piece.attachedToRoofId) {
+      if (entry.piece.attachedToRoofId && entry.piece.roofAttachAnchor) {
         const hostRoof = this.entries.get(entry.piece.attachedToRoofId);
-        if (hostRoof && entry.piece.roofAttachAnchor) {
+        if (hostRoof) {
           const pose = this.computeRoofAttachmentWorldPose(
             hostRoof,
-            'cottageTurret',
+            entry.piece.pieceId,
             entry.piece.roofAttachAnchor,
             entry.piece.rotationDeg,
             entry.piece.customDimensions?.width
@@ -1792,6 +2676,11 @@ export class PlayerBuildingRuntime {
           entry.piece.roofDropDepth = pose.roofDropDepth;
           entry.piece.worldPos[1] = Number(pose.y.toFixed(3));
         }
+      }
+      if (this.dragStartSnapshot) {
+        this.undoStack.push({ type: 'modify', piece: this.dragStartSnapshot });
+        if (this.undoStack.length > 40) this.undoStack.shift();
+        this.dragStartSnapshot = null;
       }
       this.rebuildPieceEntry(roofId);
       if (entry.piece.pieceId === 'cottageTurret') {
@@ -1814,31 +2703,22 @@ export class PlayerBuildingRuntime {
     const entry = this.entries.get(this.selectedRoofId);
     if (!entry || !this.isResizableRoof(entry.piece.pieceId)) return;
     const cur = this.getRoofDims(entry.piece);
-    const isConical = entry.piece.pieceId === 'conicalTurretRoof';
+    const bounds = this.getResizableBounds(entry.piece.pieceId);
     const isTurret = entry.piece.pieceId === 'cottageTurret';
-    const isGable = entry.piece.pieceId === 'cottageGable';
-    const isChimney = entry.piece.pieceId === 'stoneChimney';
-    const isRadial = isConical || isTurret;
-    const minW = isTurret ? 1.35 : isGable ? 1.4 : isChimney ? 0.96 : 1.55;
-    const maxW = isTurret ? 5.2 : isChimney ? 0.96 : 16.0;
-    const minL = isGable ? 0.45 : 1.6;
-    const minH = isTurret ? 0.9 : isChimney ? 1.5 : 0.8;
-    const maxH = isTurret ? 7.5 : isChimney ? 6.2 : 5.2;
 
-    const nextW = THREE.MathUtils.clamp(Number((patch.width ?? cur.width).toFixed(2)), minW, maxW);
-    const nextL = isRadial
-      ? nextW
-      : isChimney
-      ? cur.length
-      : THREE.MathUtils.clamp(Number((patch.length ?? cur.length).toFixed(2)), minL, 16.0);
-    const nextH = THREE.MathUtils.clamp(Number((patch.height ?? cur.height).toFixed(2)), minH, maxH);
+    const nextW = THREE.MathUtils.clamp(Number((patch.width ?? cur.width).toFixed(2)), bounds.minW, bounds.maxW);
+    const nextL =
+      bounds.isRadial || bounds.isSquare
+        ? nextW
+        : THREE.MathUtils.clamp(Number((patch.length ?? cur.length).toFixed(2)), bounds.minL, bounds.maxL);
+    const nextH = THREE.MathUtils.clamp(Number((patch.height ?? cur.height).toFixed(2)), bounds.minH, bounds.maxH);
     entry.piece.customDimensions = { width: nextW, length: nextL, height: nextH };
-    if (isTurret && entry.piece.attachedToRoofId) {
+    if (entry.piece.attachedToRoofId && entry.piece.roofAttachAnchor) {
       const hostRoof = this.entries.get(entry.piece.attachedToRoofId);
-      if (hostRoof && entry.piece.roofAttachAnchor) {
+      if (hostRoof) {
         const pose = this.computeRoofAttachmentWorldPose(
           hostRoof,
-          'cottageTurret',
+          entry.piece.pieceId,
           entry.piece.roofAttachAnchor,
           entry.piece.rotationDeg,
           nextW
@@ -2064,6 +2944,31 @@ export class PlayerBuildingRuntime {
       this.saveAll();
       this.recomputeClusters(false);
       AudioEngine.playSound('chime');
+    } else if (last.type === 'modify') {
+      const existing = this.entries.get(last.piece.id);
+      if (existing) {
+        existing.piece.worldPos = [...last.piece.worldPos];
+        existing.piece.rotationDeg = last.piece.rotationDeg;
+        existing.piece.customDimensions = last.piece.customDimensions
+          ? { ...last.piece.customDimensions }
+          : undefined;
+        existing.piece.roofAttachAnchor = last.piece.roofAttachAnchor
+          ? { ...last.piece.roofAttachAnchor }
+          : undefined;
+        existing.piece.roofDropDepth = last.piece.roofDropDepth;
+        existing.piece.isUpperStory = last.piece.isUpperStory;
+        this.rebuildPieceEntry(existing.piece.id);
+        if (existing.piece.pieceId === 'cottageTurret') {
+          this.syncAttachedTurretCaps(existing.piece.id);
+        } else if (this.isRoofSurfaceHost(existing.piece)) {
+          this.syncAttachedRoofAccessories(existing.piece.id);
+        }
+        this.updateResizeHandles();
+        this.updateMoveGizmo();
+        this.saveAll();
+        this.recomputeClusters(false);
+        AudioEngine.playSound('step');
+      }
     }
     this.emitHud();
   }
@@ -2086,8 +2991,11 @@ export class PlayerBuildingRuntime {
     this.insideClusterId = null;
     this.insideCottageName = null;
     this.selectedRoofId = null;
+    this.selectedMoveId = null;
     this.resizeMode = false;
+    this.moveMode = false;
     this.resizeHandlesGroup.visible = false;
+    this.moveGizmoGroup.visible = false;
     this.saveAll();
     this.emitHud();
     this.cb.onToast?.('Village cleared');
@@ -2185,8 +3093,38 @@ export class PlayerBuildingRuntime {
     camera: THREE.Camera,
     dt: number
   ): void {
-    if (!this.active || this.removeMode || this.copyMode || this.resizeMode || this.activeDragHandle) return;
+    if (!this.active || this.removeMode || this.copyMode || this.resizeMode || this.activeDragHandle || this.activeMoveHandle) {
+      return;
+    }
     const safeDt = Math.min(dt, 0.05);
+
+    if (this.moveMode && this.selectedMoveId) {
+      const entry = this.entries.get(this.selectedMoveId);
+      if (!entry) return;
+      camera.getWorldDirection(_tmpVec);
+      _tmpVec.y = 0;
+      if (_tmpVec.lengthSq() < 1e-4) _tmpVec.set(0, 0, -1);
+      else _tmpVec.normalize();
+      const fx = _tmpVec.x;
+      const fz = _tmpVec.z;
+      const rx = -fz;
+      const rz = fx;
+      const horizSpeed = 3.2;
+      const vertSpeed = 2.4;
+      const nx = entry.piece.worldPos[0] + (fx * forwardInput + rx * rightInput) * horizSpeed * safeDt;
+      const nz = entry.piece.worldPos[2] + (fz * forwardInput + rz * rightInput) * horizSpeed * safeDt;
+      const minG = this.cb.sampleGroundY(nx, nz) - 1.2;
+      const ny = Math.max(minG, entry.piece.worldPos[1] + upInput * vertSpeed * safeDt);
+      this.applyMovedPiecePosition(entry, nx, ny, nz, true);
+      this.updateMoveGizmo();
+      const now = performance.now();
+      if (now - this.dragLastRebuildAt >= 80) {
+        this.dragLastRebuildAt = now;
+        this.saveAll();
+        this.emitHud();
+      }
+      return;
+    }
 
     if (!this.manualNudgeActive) {
       this.manualNudgeActive = true;
@@ -2260,11 +3198,29 @@ export class PlayerBuildingRuntime {
     _ndcVec.set(ndcX, ndcY);
     _raycaster.setFromCamera(_ndcVec, camera);
 
-    // If actively dragging a 3D roof resize handle, keep handles bright & hide placement ghost
-    if (this.activeDragHandle) {
+    // If actively dragging a 3D resize or move gizmo handle, keep handles bright & hide placement ghost
+    if (this.activeDragHandle || this.activeMoveHandle) {
       if (this.ghostGroup) this.ghostGroup.visible = false;
       this.alignRing.visible = false;
       return;
+    }
+
+    // Check hover on visible 3D Move Gizmo handles
+    if (this.moveMode && this.selectedMoveId && this.moveGizmoGroup.visible) {
+      if (this.ghostGroup) this.ghostGroup.visible = false;
+      this.alignRing.visible = false;
+      const mHits = _raycaster.intersectObjects(this.movePickMeshes, false);
+      const nextMoveHover =
+        mHits.length > 0
+          ? ((mHits[0].object.userData.moveHandleKind as MoveHandleKind | undefined) ?? null)
+          : null;
+      if (nextMoveHover !== this.hoveredMoveHandle) {
+        this.hoveredMoveHandle = nextMoveHover;
+      }
+      this.updateMoveGizmo();
+      return;
+    } else if (this.hoveredMoveHandle !== null) {
+      this.hoveredMoveHandle = null;
     }
 
     // Check hover on visible 3D roof resize handles (works right after placing a roof OR in Resize Mode!)
@@ -2289,7 +3245,20 @@ export class PlayerBuildingRuntime {
       this.updateResizeHandles();
     }
 
-    // Resize Roof Mode: hide placement ghost so player can cleanly pick & drag any roof
+    // Navigate / Deselect mode: keep scene uncluttered so player can orbit, pan & zoom freely
+    if (this.navigateMode) {
+      if (this.ghostGroup) this.ghostGroup.visible = false;
+      this.alignRing.visible = false;
+      this.removeOutline.visible = false;
+      this.copyOutline.visible = false;
+      if (this.hoveredHandleKind !== null) {
+        this.hoveredHandleKind = null;
+        this.updateResizeHandles();
+      }
+      return;
+    }
+
+    // Resize Roof Mode: hide placement ghost so player can cleanly pick & drag any architectural piece
     if (this.resizeMode) {
       if (this.ghostGroup) this.ghostGroup.visible = false;
       this.alignRing.visible = false;
@@ -3056,8 +4025,10 @@ export class PlayerBuildingRuntime {
           }
         }
       } else if (def.snapKind === 'turretRoof') {
-        // Snap cleanly onto the peak of nearest round turret (respecting resized turret height & diameter)!
+        // Snap cleanly onto the peak of nearest round turret (respecting resized turret height & diameter),
+        // or fallback onto nearest main roof peak/slope as a cupola if no turret tower is nearby!
         let bestDist = 3.4;
+        let matchedTurret = false;
         for (const e of allEntries) {
           if (e.piece.pieceId !== 'cottageTurret') continue;
           const [tx, ty, tz] = e.piece.worldPos;
@@ -3073,6 +4044,36 @@ export class PlayerBuildingRuntime {
             const capDiam = Number(THREE.MathUtils.clamp(tDims.width * 1.17, 1.55, 6.4).toFixed(2));
             customDimensions = { width: capDiam, length: capDiam, height: 2.38 };
             snappedLabel = 'Crowned on round turret';
+            matchedTurret = true;
+          }
+        }
+        if (!matchedTurret) {
+          let bestRoofDist = 3.4;
+          for (const e of allEntries) {
+            if (e.piece.pieceId !== 'mossyThatchRoof' && e.piece.pieceId !== 'scallopedSlateRoof') continue;
+            const [rx, , rz] = e.piece.worldPos;
+            const d = Math.hypot(rawX - rx, rawZ - rz);
+            if (d < bestRoofDist) {
+              bestRoofDist = d;
+              const anchor: NonNullable<PlayerBuiltPiece['roofAttachAnchor']> = {
+                side: 1,
+                uLength: 0,
+                vSlope: 0.25,
+              };
+              const pose = this.computeRoofAttachmentWorldPose(e, pieceId, anchor, this.rotationDeg);
+              x = pose.x;
+              y = pose.y;
+              z = pose.z;
+              rotDeg = pose.rotationDeg;
+              attachedToRoofId = e.piece.id;
+              roofAttachAnchor = anchor;
+              roofDropDepth = pose.roofDropDepth;
+              customDimensions = { width: 2.3, length: 2.3, height: 2.15 };
+              if (def.allowedMaterials.includes(e.piece.material)) {
+                inheritedMaterial = e.piece.material;
+              }
+              snappedLabel = 'Cupola fitted to rooftop';
+            }
           }
         }
       } else if (def.snapKind === 'roof') {
@@ -3080,7 +4081,14 @@ export class PlayerBuildingRuntime {
           // Fallback if aiming near a roof edge without directly hitting the slope mesh
           let bestDist = 3.2;
           for (const e of allEntries) {
-            if (!this.isResizableRoof(e.piece.pieceId) || e.piece.pieceId === 'cottageGable' || e.piece.pieceId === 'cottageTurret' || e.piece.pieceId === 'stoneChimney') continue;
+            if (
+              e.piece.pieceId !== 'mossyThatchRoof' &&
+              e.piece.pieceId !== 'scallopedSlateRoof' &&
+              e.piece.pieceId !== 'conicalTurretRoof' &&
+              !(e.piece.pieceId === 'cottageGable' && (e.piece.customDimensions?.length ?? 0.52) > 0.65)
+            ) {
+              continue;
+            }
             const [rx, , rz] = e.piece.worldPos;
             const d = Math.hypot(rawX - rx, rawZ - rz);
             if (d < bestDist) {
@@ -3394,7 +4402,7 @@ export class PlayerBuildingRuntime {
       return false;
     }
 
-    if (this.resizeMode || this.hoveredHandleKind) {
+    if (this.resizeMode || this.moveMode || this.navigateMode || this.hoveredHandleKind || this.hoveredMoveHandle) {
       return false;
     }
 
@@ -3485,15 +4493,29 @@ export class PlayerBuildingRuntime {
     }
 
     const glowMeshes: THREE.Mesh[] = [];
+    const lanternLocalOffsets: THREE.Vector3[] = [];
     const swayNodes: THREE.Object3D[] = [];
     mesh.traverse((child) => {
       if (child.userData?.cottageGlowMesh && (child as THREE.Mesh).isMesh) {
         glowMeshes.push(child as THREE.Mesh);
       }
+      if (child.userData?.isLanternSource) {
+        const lPos = new THREE.Vector3();
+        let cur: THREE.Object3D | null = child;
+        while (cur && cur !== mesh) {
+          lPos.add(cur.position);
+          cur = cur.parent;
+        }
+        lanternLocalOffsets.push(lPos);
+      }
       if (child.userData?.breezeSway) {
         swayNodes.push(child);
       }
     });
+    const hearthFireGroup = (mesh.userData.hearthFireGroup as THREE.Group | undefined) ?? null;
+    const spinningWaterwheel = (mesh.userData.spinningWaterwheel as THREE.Object3D | undefined) ?? null;
+    const bellowsPivot = (mesh.userData.bellowsPivot as THREE.Object3D | undefined) ?? null;
+    const fountainStream = (mesh.userData.fountainStream as THREE.Object3D | undefined) ?? null;
 
     let chimneyWorldPos: THREE.Vector3 | null = null;
     if (def.hasChimneySmoke || typeof mesh.userData.chimneyTopLocalY === 'number') {
@@ -3544,6 +4566,11 @@ export class PlayerBuildingRuntime {
       settleT: animateIn ? 0 : 1,
       roofFade: 0,
       glowMeshes,
+      lanternLocalOffsets,
+      hearthFireGroup,
+      spinningWaterwheel,
+      bellowsPivot,
+      fountainStream,
       swayNodes,
       chimneyWorldPos,
     });
@@ -3568,6 +4595,10 @@ export class PlayerBuildingRuntime {
     if (this.selectedRoofId === id) {
       this.selectedRoofId = null;
       this.resizeHandlesGroup.visible = false;
+    }
+    if (this.selectedMoveId === id) {
+      this.selectedMoveId = null;
+      this.moveGizmoGroup.visible = false;
     }
 
     if (refund && this.config.economyMode === 'gatherResources' && def) {
@@ -3627,7 +4658,7 @@ export class PlayerBuildingRuntime {
         m.material = this.ghostMatValid;
       }
     });
-    grp.visible = this.active && !this.removeMode && !this.copyMode && !this.resizeMode;
+    grp.visible = this.active && !this.navigateMode && !this.removeMode && !this.copyMode && !this.resizeMode && !this.moveMode;
     this.ghostGroup = grp;
     this.ghostSignature = sig;
     this.rootGroup.add(grp);
@@ -3668,7 +4699,7 @@ export class PlayerBuildingRuntime {
         for (const other of structuralEntries) {
           if (visited.has(other.piece.id)) continue;
           const [ox, , oz] = other.piece.worldPos;
-          if (Math.hypot(cx - ox, cz - oz) <= 3.7) {
+          if (Math.hypot(cx - ox, cz - oz) <= 3.55) {
             visited.add(other.piece.id);
             queue.push(other);
           }
@@ -3923,6 +4954,111 @@ export class PlayerBuildingRuntime {
   }
 
   /**
+   * Finds nearest interactive player-built door, gate, bench, tea table, hearth, bed,
+   * or any piece with a user-assigned Use action.
+   */
+  public findNearestInteractivePiece(
+    heroX: number,
+    heroY: number,
+    heroZ: number
+  ): InteractivePieceTarget | null {
+    let bestScore = Infinity;
+    let found: InteractivePieceTarget | null = null;
+
+    this.entries.forEach((e) => {
+      const def = COTTAGE_PIECE_BY_ID[e.piece.pieceId];
+      if (!def) return;
+      const action = this.getEffectiveInteractAction(e.piece);
+      if (action === 'none') return;
+
+      const [wx, wy, wz] = e.piece.worldPos;
+      if (Math.abs(heroY - wy) > 2.25) return;
+
+      const s = Math.max(0.4, e.piece.scale || 1);
+      const maxRange =
+        action === 'sleep' ? 2.55 : action === 'warmHearth' ? 2.5 : action === 'sit' ? 2.45 : 2.4;
+      const dx = heroX - wx;
+      const dz = heroZ - wz;
+      const d = Math.hypot(dx, dz);
+      if (d > maxRange) return;
+
+      const yaw = (e.piece.rotationDeg * Math.PI) / 180;
+      const cos = Math.cos(yaw);
+      const sin = Math.sin(yaw);
+      const lx = dx * cos - dz * sin;
+      const lz = dx * sin + dz * cos;
+
+      let tlx = 0;
+      let tly = 0;
+      let tlz = 0;
+      let facingYaw = yaw;
+      let promptText = `Use ${def.shortLabel}`;
+      let isOpen: boolean | undefined;
+
+      if (action === 'toggleDoor' || action === 'toggleShutter') {
+        isOpen = this.openedDoors.has(e.piece.id);
+        promptText = `${isOpen ? 'Close' : 'Open'} ${def.shortLabel}`;
+      } else if (action === 'sit') {
+        if (e.piece.pieceId === 'cottageTable') {
+          const benchSign = lz >= 0 ? 1 : -1;
+          tlx = THREE.MathUtils.clamp(lx, -0.46 * s, 0.46 * s) / s;
+          tly = 0.42;
+          tlz = benchSign * 0.62;
+          facingYaw = benchSign > 0 ? yaw + Math.PI : yaw;
+          promptText = `Sit at ${def.shortLabel}`;
+        } else if (e.piece.pieceId === 'gardenBench') {
+          tlx = THREE.MathUtils.clamp(lx, -0.48 * s, 0.48 * s) / s;
+          tly = 0.44;
+          tlz = 0.06;
+          facingYaw = yaw;
+          promptText = `Sit on ${def.shortLabel}`;
+        } else {
+          tlx = 0;
+          tly = 0.44;
+          tlz = 0;
+          facingYaw = yaw;
+          promptText = `Sit on ${def.shortLabel}`;
+        }
+      } else if (action === 'warmHearth') {
+        tlx = 0;
+        tly = 0;
+        tlz = 1.02;
+        facingYaw = yaw + Math.PI;
+        promptText = `Warm hands at ${def.shortLabel}`;
+      } else if (action === 'sleep') {
+        tlx = 0;
+        tly = e.piece.pieceId === 'quiltBed' ? 0.46 : 0.44;
+        tlz = 0.08;
+        facingYaw = yaw;
+        promptText = `Get into ${def.shortLabel}`;
+      }
+
+      // Slight priority bonus to doors, shutters & gates directly in threshold
+      const score = action === 'toggleDoor' || action === 'toggleShutter' ? d * 0.85 : d;
+      if (score < bestScore) {
+        bestScore = score;
+        const targetX = wx + (tlx * cos + tlz * sin) * s;
+        const targetY = wy + tly * s;
+        const targetZ = wz + (-tlx * sin + tlz * cos) * s;
+        found = {
+          id: e.piece.id,
+          pieceId: e.piece.pieceId,
+          label: def.shortLabel,
+          action,
+          promptText,
+          isOpen,
+          targetX,
+          targetY,
+          targetZ,
+          facingYaw,
+        };
+      }
+    });
+
+    return found;
+  }
+
+  /**
    * Finds nearest interactive player-built door, Hobbit door, or picket garden gate.
    */
   public findNearestDoor(heroX: number, heroZ: number): { id: string; label: string; isOpen: boolean } | null {
@@ -4013,7 +5149,8 @@ export class PlayerBuildingRuntime {
 
   /**
    * Per-frame living village update: spring settle, intact roofs + interior tracking,
-   * dusk window glow, chimney smoke, breeze-swaying flora, hinged door swing, and strolling villagers.
+   * sunset/night automatic lantern lighting, fall/winter fireplace fire + chimney smoke,
+   * breeze-swaying flora, hinged door swing, and strolling villagers.
    */
   public update(
     dt: number,
@@ -4022,7 +5159,8 @@ export class PlayerBuildingRuntime {
     heroY: number,
     heroZ: number,
     liveHour: number,
-    windStrength = 0.35
+    windStrength = 0.35,
+    activeSeason: SeasonId = 'winter'
   ): void {
     const safeDt = Math.min(dt, 0.05);
 
@@ -4052,15 +5190,29 @@ export class PlayerBuildingRuntime {
       this.emitHud();
     }
 
-    // Dusk/evening factor (0..1): golden afternoon warmth rising into cozy glowing night
-    const isEvening = liveHour >= 17 || liveHour <= 6.5;
-    const duskGlowMult = isEvening
-      ? 1.55
-      : liveHour >= 15
-      ? THREE.MathUtils.lerp(0.62, 1.45, (liveHour - 15) / 2)
-      : 0.62;
+    // Automatic Dusk/Night Lamp curve: OFF (0) during daytime (07:00..17:15), smooth ON during sunset (17:15..18:45) and Night, smooth OFF in morning (05:30..07:00)
+    const hr = ((liveHour % 24) + 24) % 24;
+    let nightLampFactor = 0;
+    if (hr >= 18.75 || hr <= 5.4) {
+      nightLampFactor = 1;
+    } else if (hr >= 17.2) {
+      nightLampFactor = THREE.MathUtils.smoothstep(hr, 17.2, 18.75);
+    } else if (hr > 5.4 && hr <= 7.0) {
+      nightLampFactor = 1 - THREE.MathUtils.smoothstep(hr, 5.4, 7.0);
+    }
 
-    // 2. Update placed pieces (settle animation, doors, keep roofs 100% solid & intact, glow, sway)
+    // Constant fire in fireplaces during Fall & Winter; unlit during Spring & Summer
+    const isHearthLitSeason = activeSeason === 'fall' || activeSeason === 'winter';
+
+    // Reset pooled lamp/hearth distance slots
+    for (let li = 0; li < this._lampCandidates.length; li++) {
+      this._lampCandidates[li].distSq = Infinity;
+    }
+    for (let hi = 0; hi < this._hearthCandidates.length; hi++) {
+      this._hearthCandidates[hi].distSq = Infinity;
+    }
+
+    // 2. Update placed pieces (settle animation, doors, roofs, lamps/windows, hearths, sway)
     this.entries.forEach((entry) => {
       const def = COTTAGE_PIECE_BY_ID[entry.piece.pieceId];
       if (!def) return;
@@ -4099,14 +5251,108 @@ export class PlayerBuildingRuntime {
         }
       }
 
-      // Dusk-reactive warm window & lantern glow (transparent windows glow softly while staying clear!)
+      // Sunset/night-only lanterns, candles & glowing window panes; season-driven hearth embers
       if (entry.glowMeshes.length > 0) {
-        const flicker = 0.96 + Math.sin(elapsed * 3.1 + entry.piece.worldPos[0]) * 0.04;
+        const flicker = 0.94 + Math.sin(elapsed * 4.2 + entry.piece.worldPos[0]) * 0.06;
         for (let g = 0; g < entry.glowMeshes.length; g++) {
           const gm = entry.glowMeshes[g];
           const std = gm.material as THREE.MeshStandardMaterial;
           const baseGlow = (gm.userData.baseGlowIntensity as number | undefined) ?? 0.85;
-          std.emissiveIntensity = baseGlow * duskGlowMult * flicker;
+          if (gm.userData.isHearthGlow) {
+            std.emissiveIntensity = isHearthLitSeason
+              ? baseGlow * (0.9 + Math.sin(elapsed * 11 + entry.piece.worldPos[2]) * 0.14)
+              : 0;
+          } else {
+            std.emissiveIntensity = baseGlow * nightLampFactor * 1.45 * flicker;
+          }
+        }
+      }
+
+      // Seasonal fireplace flames
+      if (entry.hearthFireGroup) {
+        entry.hearthFireGroup.visible = isHearthLitSeason;
+        if (isHearthLitSeason) {
+          const tongues = entry.hearthFireGroup.children;
+          for (let ti = 0; ti < tongues.length; ti++) {
+            const tMesh = tongues[ti];
+            const phase = (tMesh.userData.flamePhase as number | undefined) ?? ti * 1.3;
+            const baseY = (tMesh.userData.flameBaseY as number | undefined) ?? 0.16;
+            const flickA = Math.sin(elapsed * 11.5 + phase);
+            const flickB = Math.cos(elapsed * 17.3 + phase * 1.7);
+            tMesh.scale.set(
+              1 + flickA * 0.16,
+              1 + flickB * 0.28 + 0.08,
+              1 + flickA * 0.14
+            );
+            tMesh.position.y = baseY + flickB * 0.025;
+            tMesh.rotation.z = flickA * 0.09;
+          }
+          // Track closest lit hearths for pooled warm firelight
+          const [hx, hy, hz] = entry.piece.worldPos;
+          const hYaw = (entry.piece.rotationDeg * Math.PI) / 180;
+          const hs = Math.max(0.4, entry.piece.scale || 1);
+          const lx = hx + 0.56 * Math.sin(hYaw) * hs;
+          const ly = hy + 0.48 * hs;
+          const lz = hz + 0.56 * Math.cos(hYaw) * hs;
+          const dSq = (lx - heroX) * (lx - heroX) + (lz - heroZ) * (lz - heroZ);
+          let worstIdx = -1;
+          let worstDist = dSq;
+          for (let ci = 0; ci < this._hearthCandidates.length; ci++) {
+            if (this._hearthCandidates[ci].distSq > worstDist) {
+              worstDist = this._hearthCandidates[ci].distSq;
+              worstIdx = ci;
+            }
+          }
+          if (worstIdx >= 0) {
+            this._hearthCandidates[worstIdx].x = lx;
+            this._hearthCandidates[worstIdx].y = ly;
+            this._hearthCandidates[worstIdx].z = lz;
+            this._hearthCandidates[worstIdx].distSq = dSq;
+          }
+        }
+      }
+
+      // Living town mechanical animations: overshot watermill wheel, blacksmith bellows, town fountain stream
+      if (entry.spinningWaterwheel) {
+        entry.spinningWaterwheel.rotation.x += safeDt * 1.15;
+      }
+      if (entry.bellowsPivot) {
+        entry.bellowsPivot.rotation.x = Math.sin(elapsed * 2.6 + entry.piece.worldPos[0]) * 0.14;
+      }
+      if (entry.fountainStream) {
+        const pulse = 0.94 + Math.sin(elapsed * 6.4) * 0.08;
+        entry.fountainStream.scale.set(pulse, 0.92 + Math.cos(elapsed * 7.8) * 0.1, pulse);
+        entry.fountainStream.rotation.y += safeDt * 0.45;
+      }
+
+      // Track closest active dusk/night lanterns for pooled PointLights
+      if (nightLampFactor > 0.02 && entry.lanternLocalOffsets.length > 0) {
+        const [px, py, pz] = entry.piece.worldPos;
+        const pYaw = (entry.piece.rotationDeg * Math.PI) / 180;
+        const cos = Math.cos(pYaw);
+        const sin = Math.sin(pYaw);
+        const ps = Math.max(0.4, entry.piece.scale || 1);
+        for (let oi = 0; oi < entry.lanternLocalOffsets.length; oi++) {
+          const off = entry.lanternLocalOffsets[oi];
+          const wx = px + (off.x * cos + off.z * sin) * ps;
+          const wy = py + off.y * ps;
+          const wz = pz + (-off.x * sin + off.z * cos) * ps;
+          const dSq = (wx - heroX) * (wx - heroX) + (wz - heroZ) * (wz - heroZ);
+          if (dSq > 1600) continue;
+          let worstIdx = -1;
+          let worstDist = dSq;
+          for (let ci = 0; ci < this._lampCandidates.length; ci++) {
+            if (this._lampCandidates[ci].distSq > worstDist) {
+              worstDist = this._lampCandidates[ci].distSq;
+              worstIdx = ci;
+            }
+          }
+          if (worstIdx >= 0) {
+            this._lampCandidates[worstIdx].x = wx;
+            this._lampCandidates[worstIdx].y = wy;
+            this._lampCandidates[worstIdx].z = wz;
+            this._lampCandidates[worstIdx].distSq = dSq;
+          }
         }
       }
 
@@ -4120,19 +5366,44 @@ export class PlayerBuildingRuntime {
       }
     });
 
-    // 3. Emit & animate chimney smoke plumes
+    // Apply pooled PointLights cleanly
+    for (let li = 0; li < this.lampLightPool.length; li++) {
+      const pl = this.lampLightPool[li];
+      const cand = this._lampCandidates[li];
+      if (nightLampFactor > 0.02 && Number.isFinite(cand.distSq)) {
+        pl.position.set(cand.x, cand.y, cand.z);
+        const gentle = 0.94 + Math.sin(elapsed * 3.8 + li * 1.9) * 0.06;
+        pl.intensity = nightLampFactor * 4.4 * gentle;
+      } else {
+        pl.intensity = 0;
+      }
+    }
+    for (let hi = 0; hi < this.hearthLightPool.length; hi++) {
+      const hl = this.hearthLightPool[hi];
+      const cand = this._hearthCandidates[hi];
+      if (isHearthLitSeason && Number.isFinite(cand.distSq)) {
+        hl.position.set(cand.x, cand.y, cand.z);
+        hl.intensity = 4.2 + Math.sin(elapsed * 10.2 + hi * 2.1) * 0.6 + Math.cos(elapsed * 16.4 + hi) * 0.3;
+      } else {
+        hl.intensity = 0;
+      }
+    }
+
+    // 3. Emit & animate chimney smoke plumes (only when fireplaces are lit in Fall/Winter)
     this.smokeEmitAccum += safeDt;
     if (this.smokeEmitAccum >= 0.42) {
       this.smokeEmitAccum = 0;
-      this.entries.forEach((entry) => {
-        if (!entry.chimneyWorldPos) return;
-        this.emitSmokePuff(
-          entry.chimneyWorldPos.x,
-          entry.chimneyWorldPos.y,
-          entry.chimneyWorldPos.z,
-          windStrength
-        );
-      });
+      if (isHearthLitSeason) {
+        this.entries.forEach((entry) => {
+          if (!entry.chimneyWorldPos) return;
+          this.emitSmokePuff(
+            entry.chimneyWorldPos.x,
+            entry.chimneyWorldPos.y,
+            entry.chimneyWorldPos.z,
+            windStrength
+          );
+        });
+      }
     }
 
     for (let i = 0; i < this.smokePool.length; i++) {
@@ -4297,14 +5568,36 @@ export class PlayerBuildingRuntime {
       : null;
     const selRoofDims = selRoofEntry ? this.getRoofDims(selRoofEntry.piece) : null;
 
+    const selMoveEntry =
+      this.selectedMoveId && this.entries.has(this.selectedMoveId)
+        ? this.entries.get(this.selectedMoveId)!
+        : null;
+    const selMoveLabel = selMoveEntry
+      ? COTTAGE_PIECE_BY_ID[selMoveEntry.piece.pieceId]?.shortLabel ?? selMoveEntry.piece.pieceId
+      : null;
+
+    const selActionEntry = selMoveEntry ?? selRoofEntry ?? null;
+    const selActionLabel = selActionEntry
+      ? COTTAGE_PIECE_BY_ID[selActionEntry.piece.pieceId]?.shortLabel ?? selActionEntry.piece.pieceId
+      : null;
+
     return {
       active: this.active,
       birdEye: this.birdEye,
       detachedCam: this.detachedCam,
+      navigateMode: this.navigateMode,
       removeMode: this.removeMode,
       copyMode: this.copyMode,
       clipboardLabel: this.clipboard ? this.clipboard.label : null,
       resizeMode: this.resizeMode,
+      moveMode: this.moveMode,
+      selectedMoveId: selMoveEntry ? selMoveEntry.piece.id : null,
+      selectedMoveLabel: selMoveLabel,
+      selectedMovePos: selMoveEntry ? [...selMoveEntry.piece.worldPos] : null,
+      selectedMoveRotDeg: selMoveEntry ? Math.round(selMoveEntry.piece.rotationDeg) : null,
+      selectedActionTargetId: selActionEntry ? selActionEntry.piece.id : null,
+      selectedActionTargetLabel: selActionLabel,
+      selectedPieceAction: selActionEntry ? this.getEffectiveInteractAction(selActionEntry.piece) : null,
       freePlace: this.freePlace,
       selectedCategory: this.selectedCategory,
       selectedPieceId: this.selectedPieceId,
@@ -4323,6 +5616,7 @@ export class PlayerBuildingRuntime {
       selectedRoofPieceId: selRoofEntry ? selRoofEntry.piece.pieceId : null,
       selectedRoofLabel: selRoofLabel,
       selectedRoofDims: selRoofDims,
+      selectedRoofRotDeg: selRoofEntry ? Math.round(selRoofEntry.piece.rotationDeg) : null,
       placementStatus: this.ghostTransform.status,
       placementReason: this.ghostTransform.reason,
       economyMode: this.config.economyMode,
@@ -4364,6 +5658,9 @@ export class PlayerBuildingRuntime {
     this.handleMatHover.dispose();
     this.handleMatActive.dispose();
     disposeObject3D(this.resizeHandlesGroup);
+    this.moveAxisMatDefault.forEach((m) => m.dispose());
+    this.moveAxisMatHover.forEach((m) => m.dispose());
+    disposeObject3D(this.moveGizmoGroup);
     this.alignRing.geometry.dispose();
     (this.alignRing.material as THREE.Material).dispose();
     this.removeOutline.geometry.dispose();

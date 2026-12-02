@@ -27,6 +27,7 @@ export type CottagePieceCategory =
   | 'roofs'
   | 'porch'
   | 'yard'
+  | 'village'
   | 'interior';
 
 export type CottageSnapKind =
@@ -47,8 +48,14 @@ export type CottagePieceId =
   | 'cottageWall'
   | 'cottageHalfWall'
   | 'cottageLoftWindow'
+  | 'crossbeamTimberWall'
+  | 'jettedUpperWall'
+  | 'ashlarBankWall'
   | 'cottageTurret'
   | 'archedWindowWall'
+  | 'pictureBayWindowWall'
+  | 'roundWindowWall'
+  | 'shutteredWindowWall'
   | 'archedDoorway'
   | 'hobbitDoor'
   | 'timberBeamPost'
@@ -66,25 +73,70 @@ export type CottagePieceId =
   | 'windowFlowerBox'
   | 'climbingIvyDrape'
   | 'cottageLantern'
+  | 'streetLampPost'
   // Yard & Fence
   | 'organicPicketFence'
   | 'picketGardenGate'
+  | 'rusticTimberFence'
+  | 'rusticTimberGate'
   | 'steppingStonePath'
+  | 'cobbleRoadPatch'
   | 'wildflowerBed'
   | 'woodlandHedge'
   | 'gardenBench'
   | 'stoneWell'
-  // Interior
+  // Village Landmarks, Bridges, Mill, Silo & Guild Signs
+  | 'villageEntranceArch'
+  | 'roofedNoticeBoard'
+  | 'townSquareFountain'
+  | 'greatVillageOak'
+  | 'coveredWoodBridge'
+  | 'riverDock'
+  | 'woodenRowboat'
+  | 'horseHitchingArea'
+  | 'watermillWheel'
+  | 'grainSilo'
+  | 'lumberSawmillYard'
+  | 'blacksmithPlatform'
+  | 'coveredMarketCart'
+  | 'signBlacksmith'
+  | 'signBakery'
+  | 'signMercantile'
+  | 'signBank'
+  | 'signButcher'
+  | 'signGreengrocer'
+  | 'signApothecary'
+  | 'signTavern'
+  // Shop Interiors, Blacksmith Gear & Crafts
   | 'stoneHearth'
   | 'cottageTable'
   | 'quiltBed'
   | 'bookshelf'
-  | 'wovenRug';
+  | 'wovenRug'
+  | 'blacksmithForge'
+  | 'weaponToolRack'
+  | 'bakeryBrickOven'
+  | 'bakeryDisplayRack'
+  | 'greengrocerProduceStall'
+  | 'butcherCounterBlock'
+  | 'apothecaryPotionShelf'
+  | 'hangingHerbBundles'
+  | 'mercantileCounter'
+  | 'bankTellerCounter'
+  | 'tavernBarCounter';
 
 export interface CottageResourceCost {
   itemId: string;
   qty: number;
 }
+
+export type CottageInteractAction =
+  | 'none'
+  | 'toggleDoor'
+  | 'toggleShutter'
+  | 'sit'
+  | 'warmHearth'
+  | 'sleep';
 
 export interface CottagePieceDef {
   id: CottagePieceId;
@@ -101,6 +153,8 @@ export interface CottagePieceDef {
   costs: CottageResourceCost[];
   /** Walkable top surface offset above piece base Y, if walkable */
   walkableHeight?: number;
+  /** Default Use-key action/motion assigned to this object */
+  interactAction?: CottageInteractAction;
   /** True if piece acts as an interactive swinging door or garden gate */
   isDoor?: boolean;
   /** True if piece counts as a roof that fades out when hero enters the cottage */
@@ -169,6 +223,8 @@ export interface PlayerBuiltPiece {
     /** 0.1..0.9 up slope from eave (0) to ridge (1) */
     vSlope: number;
   };
+  /** Optional user-assigned interaction action/motion override for this placed object */
+  interactAction?: CottageInteractAction;
   placedAt: number;
 }
 
@@ -207,6 +263,8 @@ export interface BuilderHudSnapshot {
   birdEye: boolean;
   /** True when build camera is detached from the hero to freely orbit, pan & zoom around structures */
   detachedCam: boolean;
+  /** True when player deselected piece/tool brushes to freely navigate around the structure */
+  navigateMode: boolean;
   removeMode: boolean;
   /** True when Copy-Pick eyedropper mode is active */
   copyMode: boolean;
@@ -231,11 +289,23 @@ export interface BuilderHudSnapshot {
   insideCottageName: string | null;
   /** True when roof/turret selection & 3D resize handle tool is active */
   resizeMode: boolean;
+  /** True when 3D Move Gizmo tool is active for repositioning any placed piece */
+  moveMode: boolean;
+  /** Currently selected placed piece ID in Move Mode */
+  selectedMoveId: string | null;
+  selectedMoveLabel: string | null;
+  selectedMovePos: [number, number, number] | null;
+  selectedMoveRotDeg: number | null;
+  /** Effective assigned Use-action for the currently selected piece (Move or Resize) */
+  selectedActionTargetId: string | null;
+  selectedActionTargetLabel: string | null;
+  selectedPieceAction: CottageInteractAction | null;
   /** Currently selected placed roof, gable, or turret ID (for live 3D drag-resizing & Auto-Fit) */
   selectedRoofId: string | null;
   selectedRoofPieceId: CottagePieceId | null;
   selectedRoofLabel: string | null;
   selectedRoofDims: { width: number; length: number; height: number } | null;
+  selectedRoofRotDeg: number | null;
   /** Human-readable story/level stacking offset label */
   stackLevelLabel: string;
 }

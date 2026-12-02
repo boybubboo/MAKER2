@@ -2461,6 +2461,7 @@ export interface DoorAnimationControl {
   pivotRight?: THREE.Group;
   slidingLeaf?: THREE.Group;
   openProgress: number;
+  maxSwingRad?: number;
 }
 
 /**
@@ -2560,13 +2561,14 @@ export function applyDoorOpenAnimation(root: THREE.Object3D, isOpen: boolean, dt
     const speed = Math.min(1, dt * 8.5);
     control.openProgress += (target - control.openProgress) * speed;
     const p = control.openProgress;
+    const swingRad = control.maxSwingRad ?? Math.PI * 0.52;
     if (control.openMode === 'sliding' && control.slidingLeaf) {
       control.slidingLeaf.position.y = p * 2.02;
     } else if (control.openMode === 'doubleSplit') {
-      if (control.pivotLeft) control.pivotLeft.rotation.y = -p * (Math.PI * 0.52);
-      if (control.pivotRight) control.pivotRight.rotation.y = p * (Math.PI * 0.52);
+      if (control.pivotLeft) control.pivotLeft.rotation.y = -p * swingRad;
+      if (control.pivotRight) control.pivotRight.rotation.y = p * swingRad;
     } else if (control.pivotLeft) {
-      control.pivotLeft.rotation.y = -p * (Math.PI * 0.52);
+      control.pivotLeft.rotation.y = -p * swingRad;
     }
     return;
   }

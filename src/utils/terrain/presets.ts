@@ -403,6 +403,266 @@ export function createBuddiesTerrain(): TerrainData {
   };
 }
 
+export function applyRiverhavenVillageToTerrain(base: TerrainData): TerrainData {
+  const heights = base.heights.slice();
+  const layers = base.layers.slice();
+
+  // Safe plaza leveling that never fills in the meandering river channel
+  const levelDryPad = (
+    cx: number,
+    cz: number,
+    flatRadius: number,
+    blendRadius: number,
+    targetH: number,
+    layerIdx?: number,
+    minRiverDist = 6.2
+  ) => {
+    const size = IslandTerrain.gridSize;
+    const width = size + 1;
+    const worldRadius = IslandTerrain.radius;
+    const step = (2 * worldRadius) / size;
+    for (let row = 0; row < width; row++) {
+      for (let col = 0; col < width; col++) {
+        const vx = -worldRadius + col * step;
+        const vz = -worldRadius + row * step;
+        const d = Math.hypot(vx - cx, vz - cz);
+        if (d > blendRadius) continue;
+        const rDist = IslandRiver.distanceTo(vx, vz);
+        if (rDist < minRiverDist) continue;
+        const idx = row * width + col;
+        const riverFade = rDist < minRiverDist + 3.0 ? quinticSmooth((rDist - minRiverDist) / 3.0) : 1.0;
+        if (d <= flatRadius) {
+          heights[idx] = targetH * riverFade + heights[idx] * (1 - riverFade);
+          if (layerIdx !== undefined && riverFade > 0.55) layers[idx] = layerIdx;
+        } else {
+          const s = quinticSmooth((d - flatRadius) / Math.max(0.01, blendRadius - flatRadius));
+          const w = (1 - s) * riverFade;
+          heights[idx] = targetH * w + heights[idx] * (1 - w);
+          if (layerIdx !== undefined && s < 0.32 && riverFade > 0.65) layers[idx] = layerIdx;
+        }
+      }
+    }
+  };
+
+  // 1. Gently grade all South Bank village shop pads & Town Square (~1.38m elevation)
+  // Town Square cobblestone plaza (-10, 54) with packed-dirt apron
+  levelDryPad(-10, 54, 10.5, 17.5, 1.38, 6);
+  levelDryPad(-10, 54, 6.8, 10.2, 1.38, 5);
+
+  // Shop pads ringing the Town Square & lanes
+  levelDryPad(-11, 36, 5.2, 9.5, 1.38, 6); // Blacksmith raised forge yard
+  levelDryPad(-25, 39, 5.0, 9.0, 1.38, 0); // Greengrocer
+  levelDryPad(-33, 52, 5.0, 9.0, 1.38, 0); // Butcher
+  levelDryPad(-21, 70, 6.5, 11.2, 1.42, 0); // Tavern & Hitching Yard
+  levelDryPad(-2, 70, 5.2, 9.5, 1.4, 0);   // Bakery
+  levelDryPad(15, 68, 5.4, 9.8, 1.42, 5);  // Cut-Stone Bank
+  levelDryPad(12, 56, 5.0, 9.2, 1.4, 0);   // Mercantile Store
+  levelDryPad(4, 46, 5.2, 9.2, 1.38, 0);   // Apothecary & Herbalist
+
+  // Riverfront industry & timber yard pads
+  levelDryPad(-1, 29, 4.6, 8.2, 1.32, 6, 5.4);    // Watermill & Grain Silo south bank
+  levelDryPad(-7, 26, 3.8, 7.2, 1.34, 0, 5.8);    // Grain Silo mound
+  levelDryPad(-18, 14.5, 4.8, 8.2, 1.24, 6, 5.4); // Boathouse south riverbank
+  levelDryPad(-36, 26, 6.5, 11.2, 1.42, 6);       // Lumber Mill & Chopping Yard
+
+  // Covered Wooden Bridge abutments (South Bank -> North Bank across IslandRiver at (16, 39))
+  levelDryPad(10.5, 44.8, 3.4, 6.6, 1.32, 6, 5.3);
+  levelDryPad(21.5, 32.8, 3.4, 6.6, 1.32, 6, 5.3);
+
+  // North Bank Orchard & Gardens (30, 22) and Livestock Pasture Yards (34, -2)
+  levelDryPad(30, 22, 9.5, 15.5, 1.38, 0, 6.6);
+  levelDryPad(34, -2, 10.5, 16.5, 1.42, 0, 7.0);
+
+  // 2. Carve organic packed-dirt village streets & country lanes connecting every district
+  const mainApproachRoad = samplePolylineSpline(
+    [
+      [-92, 82],
+      [-64, 68],
+      [-40, 58],
+      [-26, 56],
+      [-10, 54],
+      [6, 51],
+      [10.8, 44.7],
+    ],
+    140
+  );
+  const northBankRoad = samplePolylineSpline(
+    [
+      [21.2, 33.0],
+      [26, 26],
+      [30, 22],
+      [32, 10],
+      [34, -2],
+    ],
+    100
+  );
+  const southShopLoop = samplePolylineSpline(
+    [
+      [-26, 56],
+      [-21, 63],
+      [-10, 64],
+      [3, 64],
+      [14, 62],
+      [10, 52],
+    ],
+    100
+  );
+  const riverAndMillLane = samplePolylineSpline(
+    [
+      [-10, 54],
+      [-11, 41],
+      [-11, 34],
+      [-5, 30],
+    ],
+    70
+  );
+  const lumberAndBoatLane = samplePolylineSpline(
+    [
+      [-26, 56],
+      [-28, 44],
+      [-33, 30],
+      [-24, 21],
+      [-17, 14],
+    ],
+    95
+  );
+
+  carveRoadCorridor(heights, layers, mainApproachRoad, 2.15, 4.1, 6, 0.14);
+  carveRoadCorridor(heights, layers, northBankRoad, 1.9, 3.6, 6, 0.14);
+  carveRoadCorridor(heights, layers, southShopLoop, 1.85, 3.5, 6, 0.12);
+  carveRoadCorridor(heights, layers, riverAndMillLane, 1.75, 3.4, 6, 0.12);
+  carveRoadCorridor(heights, layers, lumberAndBoatLane, 1.8, 3.5, 6, 0.14);
+
+  // Re-stamp cobblestone center over Town Square after road grading
+  levelDryPad(-10, 54, 6.4, 9.2, 1.38, 5);
+
+  // 3. Clear blocking wild scatter from town pads, streets, bridge, dock, orchard & pastures
+  const clearCircles: [number, number, number, number][] = [
+    // [cx, cz, treeClearR, floraClearR]
+    [-10, 54, 13.5, 11.2],  // Town Square
+    [-40, 58, 6.2, 4.2],    // Entrance Arch
+    [-26, 56, 5.0, 3.4],    // Notice Board
+    [-11, 36, 7.8, 6.2],    // Blacksmith
+    [-25, 39, 7.6, 5.8],    // Greengrocer
+    [-33, 52, 7.6, 5.8],    // Butcher
+    [-21, 70, 9.6, 7.6],    // Tavern & Hitching Yard
+    [-2, 70, 7.8, 6.0],     // Bakery
+    [15, 68, 7.8, 6.0],     // Bank
+    [12, 56, 7.4, 5.6],     // Mercantile
+    [4, 46, 7.6, 5.8],      // Apothecary
+    [-1, 29, 7.0, 5.2],     // Watermill
+    [-7, 26, 5.6, 4.2],     // Grain Silo
+    [-18, 14.5, 7.5, 5.8],  // Boathouse
+    [-14, 10.2, 5.8, 4.6],  // River Dock
+    [-36, 26, 9.2, 7.2],    // Lumber Mill
+    [16, 39, 10.5, 8.8],    // Covered Bridge & approaches
+    [30, 22, 12.2, 10.2],   // Orchard & Gardens
+    [34, -2, 13.2, 10.8],   // Livestock Pastures
+  ];
+
+  const allRoads = [mainApproachRoad, northBankRoad, southShopLoop, riverAndMillLane, lumberAndBoatLane];
+  const clearedScatter = base.scatter.filter((item) => {
+    const isTree =
+      item.kind === 'tree' || item.kind === 'pine' || item.kind === 'oak' || item.kind === 'birch';
+    for (const [cx, cz, tr, fr] of clearCircles) {
+      if (Math.hypot(item.x - cx, item.z - cz) < (isTree ? tr : fr)) return false;
+    }
+    for (const road of allRoads) {
+      if (distToSpline(road, item.x, item.z) < (isTree ? 4.4 : 2.3)) return false;
+    }
+    return true;
+  });
+
+  // 4. Plant neat rows of climbable & shakeable fruit-bearing Orchard Oak Trees + scenic village greenery
+  const villageScatter: ScatterItem[] = [];
+  const orchardTreeSpots: [number, number, number][] = [
+    [25.5, 25.5, 0.94],
+    [30.5, 26.8, 1.02],
+    [35.2, 25.0, 0.96],
+    [25.8, 17.5, 1.0],
+    [31.0, 17.0, 0.92],
+    [35.8, 18.2, 1.04],
+  ];
+  for (let i = 0; i < orchardTreeSpots.length; i++) {
+    const [ox, oz, sz] = orchardTreeSpots[i];
+    villageScatter.push({
+      id: uid(),
+      kind: 'oak',
+      x: ox,
+      z: oz,
+      size: sz,
+      rotation: (i * 1.15) % (Math.PI * 2),
+    });
+  }
+
+  // Framing storybook village perimeter trees, wildflowers & riverside reeds
+  const scenicTrees: [number, number, 'oak' | 'birch', number][] = [
+    [-46, 52, 'oak', 1.12],
+    [-43, 66, 'birch', 1.04],
+    [-33, 67, 'oak', 1.08],
+    [-12, 79, 'oak', 1.15],
+    [9, 78, 'birch', 1.02],
+    [24, 72, 'oak', 1.1],
+    [23, 56, 'birch', 0.98],
+    [-44, 36, 'oak', 1.18],
+    [-26, 16, 'birch', 0.96],
+    [45, 22, 'oak', 1.12],
+    [46, -4, 'oak', 1.16],
+    [22, -10, 'birch', 1.0],
+  ];
+  for (let i = 0; i < scenicTrees.length; i++) {
+    const [tx, tz, kind, sz] = scenicTrees[i];
+    villageScatter.push({
+      id: uid(),
+      kind,
+      x: tx,
+      z: tz,
+      size: sz,
+      rotation: (i * 1.61) % (Math.PI * 2),
+    });
+  }
+
+  const floralBorders: [number, number, ScatterItem['kind']][] = [
+    [-38, 54.5, 'flower'],
+    [-38, 61.5, 'flower'],
+    [-28, 53, 'flower'],
+    [-23, 59, 'flower'],
+    [-16, 46, 'flower'],
+    [-3, 47, 'flower'],
+    [1, 61, 'flower'],
+    [9, 63, 'flower'],
+    [-15, 62, 'bush'],
+    [-5, 62, 'bush'],
+    [27, 22.5, 'berryBush'],
+    [33.5, 21.8, 'berryBush'],
+    [-11, 13.5, 'cattail'],
+    [-12.2, 11.8, 'reed'],
+    [-17, 9.2, 'cattail'],
+    [-4, 24.5, 'reed'],
+    [3.5, 28.2, 'cattail'],
+    [13.5, 42.5, 'reed'],
+  ];
+  for (let i = 0; i < floralBorders.length; i++) {
+    const [fx, fz, kind] = floralBorders[i];
+    villageScatter.push({
+      id: uid(),
+      kind,
+      x: fx,
+      z: fz,
+      size: 0.92 + (i % 3) * 0.14,
+      rotation: i * 0.9,
+    });
+  }
+
+  return {
+    ...base,
+    heights,
+    layers,
+    scatter: [...clearedScatter, ...villageScatter],
+    revision: base.revision + 1,
+  };
+}
+
 export function createFloatingIslandTerrain(): TerrainData {
   const base = createInitialTerrain();
   const heights = base.heights.slice();
@@ -421,13 +681,14 @@ export function createFloatingIslandTerrain(): TerrainData {
     return true;
   });
 
-  return {
+  const shapedBase: TerrainData = {
     ...base,
     heights,
     layers,
     scatter: filtered,
     revision: base.revision + 1,
   };
+  return applyRiverhavenVillageToTerrain(shapedBase);
 }
 
 export const DrivingWaypoints: [number, number][] = [

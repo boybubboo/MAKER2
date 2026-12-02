@@ -13,8 +13,11 @@ import {
   Magnet,
   Maximize2,
   Minus,
+  Move,
+  Navigation,
   Orbit,
   Plus,
+  RotateCcw,
   RotateCw,
   Save,
   Shuffle,
@@ -27,6 +30,7 @@ import type {
   BuildingMaterialId,
   BuildingStylePackId,
   BuilderHudSnapshot,
+  CottageInteractAction,
   CottagePieceCategory,
   CottagePieceDef,
   CottagePieceId,
@@ -53,11 +57,16 @@ interface PlayerBuilderDockProps {
   onToggleBirdEye: () => void;
   onToggleDetachedCam: () => void;
   onFocusStructure: () => void;
+  onToggleNavigate: () => void;
   onToggleFreePlace: () => void;
-  onRotate: () => void;
+  onRotate: (dir?: 1 | -1) => void;
   onCycleVariant: () => void;
   onStepElevation: (delta: 1 | -1) => void;
   onToggleResizeMode: () => void;
+  onToggleMoveMode: () => void;
+  onNudgeMovePos: (patch: Partial<{ x: number; y: number; z: number }>) => void;
+  onDoneMove: () => void;
+  onSetPieceAction: (pieceId: string, action: CottageInteractAction) => void;
   onAutoFitRoof: () => void;
   onResizeRoofDims: (patch: Partial<{ width: number; length: number; height: number }>) => void;
   onDoneResizeRoof: () => void;
@@ -313,6 +322,233 @@ function PieceGlyph({ pieceId }: { pieceId: CottagePieceId }) {
           <ellipse cx="14" cy="14" rx="4.5" ry="2.6" />
         </svg>
       );
+    case 'crossbeamTimberWall':
+      return (
+        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="4" y="6" width="20" height="16" rx="1" />
+          <path d="M4 14h20M14 6v16M4 6l10 8M24 6l-10 8M4 22l10-8M24 22l-10-8" />
+        </svg>
+      );
+    case 'jettedUpperWall':
+      return (
+        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M5 10h18v12H5z" />
+          <path d="M3 10h22l-2-4H5l-2 4z" />
+          <path d="M8 10v3M20 10v3" />
+        </svg>
+      );
+    case 'ashlarBankWall':
+      return (
+        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="4" y="6" width="20" height="16" rx="1" />
+          <path d="M4 11.3h20M4 16.6h20M11 6v5.3M17 11.3v5.3M11 16.6V22" />
+        </svg>
+      );
+    case 'pictureBayWindowWall':
+      return (
+        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="4" y="6" width="20" height="16" rx="1" />
+          <path d="M8 10l2-2h8l2 2v8H8z" />
+          <path d="M12 10v8M16 10v8" />
+        </svg>
+      );
+    case 'roundWindowWall':
+      return (
+        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="4" y="6" width="20" height="16" rx="1" />
+          <circle cx="14" cy="14" r="4.5" />
+          <path d="M14 9.5v9M9.5 14h9" />
+        </svg>
+      );
+    case 'shutteredWindowWall':
+      return (
+        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="9" y="9" width="10" height="10" />
+          <rect x="4" y="9" width="4" height="10" />
+          <rect x="20" y="9" width="4" height="10" />
+          <path d="M14 9v10M9 14h10" />
+        </svg>
+      );
+    case 'streetLampPost':
+      return (
+        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M12 24V7h7v3M16 10h6l-1 6h-4l-1-6zM9 24h6" />
+        </svg>
+      );
+    case 'rusticTimberFence':
+      return (
+        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M5 7v16M23 7v16M5 11h18M5 18h18M6 11l16 7M22 11L6 18" />
+        </svg>
+      );
+    case 'rusticTimberGate':
+      return (
+        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M4 6v17M24 6v17M7 11h14v9H7zM7 11l14 9M21 11L7 20" />
+        </svg>
+      );
+    case 'cobbleRoadPatch':
+      return (
+        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="5" y="7" width="8" height="6" rx="2" />
+          <rect x="15" y="7" width="8" height="5" rx="2" />
+          <rect x="6" y="15" width="7" height="6" rx="2" />
+          <rect x="15" y="14" width="8" height="7" rx="2" />
+        </svg>
+      );
+    case 'villageEntranceArch':
+      return (
+        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M5 24V7M23 24V7M3 8h22M8 10h12v4H8z" />
+        </svg>
+      );
+    case 'roofedNoticeBoard':
+      return (
+        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M4 10l10-5 10 5M7 11v12M21 11v12M8 12h12v6H8z" />
+        </svg>
+      );
+    case 'townSquareFountain':
+      return (
+        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M5 19h18l-2 4H7l-2-4zM14 19V9M10 12h8M14 9c-2-3-4-2-4 0M14 9c2-3 4-2 4 0" />
+        </svg>
+      );
+    case 'greatVillageOak':
+      return (
+        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M12 24v-8M16 24v-8M8 16c-3 0-4-4-2-7 1-3 5-5 8-5s7 2 8 5c2 3 1 7-2 7H8z" />
+        </svg>
+      );
+    case 'coveredWoodBridge':
+      return (
+        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M3 12l11-5 11 5M5 12v8M23 12v8M3 20c4-2 18-2 22 0" />
+        </svg>
+      );
+    case 'riverDock':
+      return (
+        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M4 15h20M7 15v7M14 15v7M21 15v7M3 22c3-1 6 1 9 0s6-1 9 0 3-1 4 0" />
+        </svg>
+      );
+    case 'woodenRowboat':
+      return (
+        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M4 16l4 5h12l4-5H4zM10 16l2-7M18 16l-2-7" />
+        </svg>
+      );
+    case 'horseHitchingArea':
+      return (
+        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M5 11h18M7 11v11M21 11v11M10 18h8v4h-8z" />
+        </svg>
+      );
+    case 'watermillWheel':
+      return (
+        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="14" cy="14" r="8" />
+          <circle cx="14" cy="14" r="2" />
+          <path d="M14 4v20M4 14h20M7 7l14 14M21 7L7 21" />
+        </svg>
+      );
+    case 'grainSilo':
+      return (
+        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M8 11l6-6 6 6v12H8V11zM8 15h12M8 19h12" />
+        </svg>
+      );
+    case 'lumberSawmillYard':
+      return (
+        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="8" cy="18" r="2.2" />
+          <circle cx="13" cy="18" r="2.2" />
+          <circle cx="10.5" cy="14" r="2.2" />
+          <path d="M18 21h6l-1-6h-4l-1 6zM21 15l2-6" />
+        </svg>
+      );
+    case 'blacksmithPlatform':
+      return (
+        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M4 10l10-5 10 5M6 10v9M22 10v9M3 19h22v4H3z" />
+        </svg>
+      );
+    case 'coveredMarketCart':
+      return (
+        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M6 10h16l-1-4H7l-1 4zM7 10v7h14v-7" />
+          <circle cx="9.5" cy="20" r="2.5" />
+          <circle cx="18.5" cy="20" r="2.5" />
+        </svg>
+      );
+    case 'signBlacksmith':
+    case 'signBakery':
+    case 'signMercantile':
+    case 'signBank':
+    case 'signButcher':
+    case 'signGreengrocer':
+    case 'signApothecary':
+    case 'signTavern':
+      return (
+        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M5 7v15M5 9h16M9 9v3M17 9v3" />
+          <rect x="7" y="12" width="13" height="8" rx="1" />
+          <circle cx="13.5" cy="16" r="1.6" />
+        </svg>
+      );
+    case 'blacksmithForge':
+      return (
+        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M5 23V11h9v12M16 17h7l-2 5h-4l-1-5z" />
+          <path d="M9.5 19c1-1.5 1-3 0-4-1 1-1 2.5 0 4z" />
+        </svg>
+      );
+    case 'weaponToolRack':
+      return (
+        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M6 22V8h16v14M10 8v12M14 8v12M18 8v12" />
+        </svg>
+      );
+    case 'bakeryBrickOven':
+      return (
+        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M5 22v-7a9 9 0 0 1 18 0v7H5z" />
+          <path d="M10 22v-4a4 4 0 0 1 8 0v4" />
+        </svg>
+      );
+    case 'bakeryDisplayRack':
+    case 'greengrocerProduceStall':
+    case 'apothecaryPotionShelf':
+      return (
+        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="5" y="7" width="18" height="15" rx="1" />
+          <path d="M5 12h18M5 17h18" />
+          <circle cx="9.5" cy="9.5" r="1" />
+          <circle cx="14.5" cy="14.5" r="1" />
+          <circle cx="18.5" cy="19.5" r="1" />
+        </svg>
+      );
+    case 'butcherCounterBlock':
+      return (
+        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="6" y="12" width="16" height="4" />
+          <path d="M8 16v6M20 16v6M11 8l5 4" />
+        </svg>
+      );
+    case 'hangingHerbBundles':
+      return (
+        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M4 8h20M8 8v4l-2 5h4l-2-5M14 8v4l-2 6h4l-2-6M20 8v4l-2 5h4l-2-5" />
+        </svg>
+      );
+    case 'mercantileCounter':
+    case 'bankTellerCounter':
+    case 'tavernBarCounter':
+      return (
+        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M4 13h20v9H4zM8 13V8h12v5M11 10h6" />
+        </svg>
+      );
     default:
       return <Home className="w-5 h-5" />;
   }
@@ -329,11 +565,16 @@ export const PlayerBuilderDock: React.FC<PlayerBuilderDockProps> = ({
   onToggleBirdEye,
   onToggleDetachedCam,
   onFocusStructure,
+  onToggleNavigate,
   onToggleFreePlace,
   onRotate,
   onCycleVariant,
   onStepElevation,
   onToggleResizeMode,
+  onToggleMoveMode,
+  onNudgeMovePos,
+  onDoneMove,
+  onSetPieceAction,
   onAutoFitRoof,
   onResizeRoofDims,
   onDoneResizeRoof,
@@ -372,6 +613,13 @@ export const PlayerBuilderDock: React.FC<PlayerBuilderDockProps> = ({
     if (snapshot.economyMode !== 'gatherResources') return true;
     return piece.costs.every((c) => (qtyByItem[c.itemId] ?? 0) >= c.qty);
   };
+
+  const activeRotDeg =
+    snapshot.moveMode && snapshot.selectedMoveRotDeg !== null
+      ? snapshot.selectedMoveRotDeg
+      : snapshot.selectedRoofId && snapshot.selectedRoofRotDeg !== null
+      ? snapshot.selectedRoofRotDeg
+      : snapshot.rotationDeg;
 
   return (
     <div
@@ -549,6 +797,21 @@ export const PlayerBuilderDock: React.FC<PlayerBuilderDockProps> = ({
           <div className="flex flex-wrap items-center gap-1">
             <button
               type="button"
+              onClick={onToggleNavigate}
+              className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-colors ${
+                snapshot.navigateMode
+                  ? 'bg-[#9EC478] text-[#151D10]'
+                  : 'bg-white/[0.06] text-stone-200 hover:bg-white/[0.12]'
+              }`}
+              title="Deselect piece & tools to freely navigate around structure (N)"
+            >
+              <Navigation className="w-3.5 h-3.5" />
+              <span>Navigate</span>
+              <span className="text-[10px] opacity-70">N</span>
+            </button>
+
+            <button
+              type="button"
               onClick={onToggleDetachedCam}
               className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-colors ${
                 snapshot.detachedCam
@@ -605,15 +868,30 @@ export const PlayerBuilderDock: React.FC<PlayerBuilderDockProps> = ({
               <span>{snapshot.freePlace ? 'Free' : 'Snap'}</span>
             </button>
 
-            <button
-              type="button"
-              onClick={onRotate}
-              className="flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium bg-white/[0.06] text-stone-200 hover:bg-white/[0.12] transition-colors"
-              title="Rotate piece (R)"
+            <div
+              className="flex items-center rounded-md bg-white/[0.06] overflow-hidden"
+              title="Rotate piece left / right (Shift+R / R) — works when placing, moving, or resizing"
             >
-              <RotateCw className="w-3.5 h-3.5" />
-              <span className="tabular-nums">{snapshot.rotationDeg}°</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => onRotate(-1)}
+                className="px-1.5 py-1 text-stone-300 hover:text-white hover:bg-white/[0.12] transition-colors"
+                aria-label="Rotate left"
+                title="Rotate left (Shift+R)"
+              >
+                <RotateCcw className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onRotate(1)}
+                className="flex items-center gap-1 px-1.5 py-1 text-[11px] font-medium text-stone-100 hover:bg-white/[0.12] transition-colors"
+                title="Rotate right (R)"
+              >
+                <RotateCw className="w-3.5 h-3.5 text-[#E09F3E]" />
+                <span>Rotate</span>
+                <span className="tabular-nums text-[#E8CFA0]">{activeRotDeg}°</span>
+              </button>
+            </div>
 
             <button
               type="button"
@@ -654,6 +932,22 @@ export const PlayerBuilderDock: React.FC<PlayerBuilderDockProps> = ({
               </button>
             </div>
 
+            {/* Move Gizmo Mode Toggle */}
+            <button
+              type="button"
+              onClick={onToggleMoveMode}
+              className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-colors ${
+                snapshot.moveMode || snapshot.selectedMoveId
+                  ? 'bg-[#4FD1C5] text-[#102A28]'
+                  : 'bg-white/[0.06] text-stone-200 hover:bg-white/[0.12]'
+              }`}
+              title="Move & rotate any placed piece using 3D X/Y/Z arrows visible through walls (G)"
+            >
+              <Move className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Move</span>
+              <span className="text-[10px] opacity-70">G</span>
+            </button>
+
             {/* Resize Roof Mode Toggle */}
             <button
               type="button"
@@ -663,7 +957,7 @@ export const PlayerBuilderDock: React.FC<PlayerBuilderDockProps> = ({
                   ? 'bg-[#E09F3E] text-[#1C1611]'
                   : 'bg-white/[0.06] text-stone-200 hover:bg-white/[0.12]'
               }`}
-              title="Select & drag-resize any placed roof, cross-gable, turret, or chimney (T)"
+              title="Select & drag-resize any roof, gable end, eyebrow/roof dormer, turret cap, chimney, or porch (T)"
             >
               <Maximize2 className="w-3.5 h-3.5" />
               <span className="hidden md:inline">Resize</span>
@@ -756,7 +1050,7 @@ export const PlayerBuilderDock: React.FC<PlayerBuilderDockProps> = ({
           <div className="px-3 pt-2 pb-2.5 space-y-2">
             {/* Category Tabs & Gather Resource Balance */}
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1">
+              <div className="flex flex-wrap items-center gap-1">
                 {COTTAGE_CATEGORIES.map((cat) => {
                   const active = snapshot.selectedCategory === cat.id;
                   return (
@@ -790,7 +1084,13 @@ export const PlayerBuilderDock: React.FC<PlayerBuilderDockProps> = ({
             {/* Piece Strip */}
             <div className="flex items-stretch gap-1.5 overflow-x-auto pb-1">
               {categoryPieces.map((piece) => {
-                const isSelected = !snapshot.removeMode && snapshot.selectedPieceId === piece.id;
+                const isSelected =
+                  !snapshot.navigateMode &&
+                  !snapshot.removeMode &&
+                  !snapshot.copyMode &&
+                  !snapshot.resizeMode &&
+                  !snapshot.moveMode &&
+                  snapshot.selectedPieceId === piece.id;
                 const affordable = canAffordPiece(piece);
                 return (
                   <button
@@ -823,7 +1123,7 @@ export const PlayerBuilderDock: React.FC<PlayerBuilderDockProps> = ({
             </div>
 
             {/* Material Swatch Strip */}
-            {!snapshot.removeMode && allowedSwatches.length > 1 && (
+            {!snapshot.navigateMode && !snapshot.removeMode && !snapshot.moveMode && allowedSwatches.length > 1 && (
               <div className="flex items-center gap-2 pt-1 border-t border-white/10 overflow-x-auto">
                 <span className="text-[10px] font-medium text-stone-400 shrink-0">Material</span>
                 <div className="flex items-center gap-1">
@@ -864,8 +1164,10 @@ export const PlayerBuilderDock: React.FC<PlayerBuilderDockProps> = ({
               <span className="text-stone-300 hidden md:inline">
                 Drag golden 3D handles or adjust:
               </span>
-              {snapshot.selectedRoofPieceId !== 'cottageTurret' &&
-                snapshot.selectedRoofPieceId !== 'stoneChimney' && (
+              {(snapshot.selectedRoofPieceId === 'mossyThatchRoof' ||
+                snapshot.selectedRoofPieceId === 'scallopedSlateRoof' ||
+                snapshot.selectedRoofPieceId === 'cottageGable' ||
+                snapshot.selectedRoofPieceId === 'conicalTurretRoof') && (
                   <button
                     type="button"
                     onClick={onAutoFitRoof}
@@ -891,66 +1193,87 @@ export const PlayerBuilderDock: React.FC<PlayerBuilderDockProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2 tabular-nums">
-              {snapshot.selectedRoofPieceId !== 'stoneChimney' && (
-                <div className="flex items-center gap-1 bg-black/35 rounded px-1.5 py-0.5">
-                  <span className="text-stone-400 text-[10px]">
-                    {snapshot.selectedRoofPieceId === 'cottageTurret' ||
-                    snapshot.selectedRoofPieceId === 'conicalTurretRoof'
-                      ? 'Diam'
-                      : 'W'}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onResizeRoofDims({
-                        width:
-                          snapshot.selectedRoofDims!.width -
-                          (snapshot.selectedRoofPieceId === 'cottageTurret' ||
-                          snapshot.selectedRoofPieceId === 'conicalTurretRoof'
-                            ? 0.25
-                            : 0.4),
-                      })
-                    }
-                    className="p-0.5 text-stone-300 hover:text-white"
-                    aria-label="Decrease width"
-                  >
-                    <Minus className="w-3 h-3" />
-                  </button>
-                  <span className="min-w-[34px] text-center text-[#F4EDE0]">
-                    {snapshot.selectedRoofDims.width.toFixed(1)}m
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onResizeRoofDims({
-                        width:
-                          snapshot.selectedRoofDims!.width +
-                          (snapshot.selectedRoofPieceId === 'cottageTurret' ||
-                          snapshot.selectedRoofPieceId === 'conicalTurretRoof'
-                            ? 0.25
-                            : 0.4),
-                      })
-                    }
-                    className="p-0.5 text-stone-300 hover:text-white"
-                    aria-label="Increase width"
-                  >
-                    <Plus className="w-3 h-3" />
-                  </button>
-                </div>
-              )}
+              <div className="flex items-center gap-1 bg-black/35 rounded px-1.5 py-0.5">
+                <span className="text-stone-400 text-[10px]">
+                  {snapshot.selectedRoofPieceId === 'cottageTurret' ||
+                  snapshot.selectedRoofPieceId === 'conicalTurretRoof'
+                    ? 'Diam'
+                    : 'W'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = snapshot.selectedRoofPieceId;
+                    const step =
+                      id === 'stoneChimney'
+                        ? 0.2
+                        : id === 'cottageTurret' ||
+                          id === 'conicalTurretRoof' ||
+                          id === 'eyebrowDormer' ||
+                          id === 'roofGableWindow'
+                        ? 0.25
+                        : 0.4;
+                    onResizeRoofDims({
+                      width: snapshot.selectedRoofDims!.width - step,
+                    });
+                  }}
+                  className="p-0.5 text-stone-300 hover:text-white"
+                  aria-label="Decrease width"
+                >
+                  <Minus className="w-3 h-3" />
+                </button>
+                <span className="min-w-[34px] text-center text-[#F4EDE0]">
+                  {snapshot.selectedRoofDims.width.toFixed(1)}m
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = snapshot.selectedRoofPieceId;
+                    const step =
+                      id === 'stoneChimney'
+                        ? 0.2
+                        : id === 'cottageTurret' ||
+                          id === 'conicalTurretRoof' ||
+                          id === 'eyebrowDormer' ||
+                          id === 'roofGableWindow'
+                        ? 0.25
+                        : 0.4;
+                    onResizeRoofDims({
+                      width: snapshot.selectedRoofDims!.width + step,
+                    });
+                  }}
+                  className="p-0.5 text-stone-300 hover:text-white"
+                  aria-label="Increase width"
+                >
+                  <Plus className="w-3 h-3" />
+                </button>
+              </div>
 
               {snapshot.selectedRoofPieceId !== 'cottageTurret' &&
                 snapshot.selectedRoofPieceId !== 'conicalTurretRoof' &&
                 snapshot.selectedRoofPieceId !== 'stoneChimney' && (
                   <div className="flex items-center gap-1 bg-black/35 rounded px-1.5 py-0.5">
                     <span className="text-stone-400 text-[10px]">
-                      {snapshot.selectedRoofPieceId === 'cottageGable' ? 'Reach' : 'L'}
+                      {snapshot.selectedRoofPieceId === 'cottageGable'
+                        ? 'Reach'
+                        : snapshot.selectedRoofPieceId === 'eyebrowDormer' ||
+                          snapshot.selectedRoofPieceId === 'roofGableWindow' ||
+                          snapshot.selectedRoofPieceId === 'timberPorchShelter'
+                        ? 'Depth'
+                        : 'L'}
                     </span>
                     <button
                       type="button"
-                      onClick={() =>
-                        onResizeRoofDims({ length: snapshot.selectedRoofDims!.length - 0.4 })
-                      }
+                      onClick={() => {
+                        const id = snapshot.selectedRoofPieceId;
+                        const step =
+                          id === 'eyebrowDormer' ||
+                          id === 'roofGableWindow' ||
+                          id === 'timberPorchShelter'
+                            ? 0.25
+                            : 0.4;
+                        onResizeRoofDims({ length: snapshot.selectedRoofDims!.length - step });
+                      }}
                       className="p-0.5 text-stone-300 hover:text-white"
                       aria-label="Decrease length"
                     >
@@ -961,9 +1284,16 @@ export const PlayerBuilderDock: React.FC<PlayerBuilderDockProps> = ({
                     </span>
                     <button
                       type="button"
-                      onClick={() =>
-                        onResizeRoofDims({ length: snapshot.selectedRoofDims!.length + 0.4 })
-                      }
+                      onClick={() => {
+                        const id = snapshot.selectedRoofPieceId;
+                        const step =
+                          id === 'eyebrowDormer' ||
+                          id === 'roofGableWindow' ||
+                          id === 'timberPorchShelter'
+                            ? 0.25
+                            : 0.4;
+                        onResizeRoofDims({ length: snapshot.selectedRoofDims!.length + step });
+                      }}
                       className="p-0.5 text-stone-300 hover:text-white"
                       aria-label="Increase length"
                     >
@@ -1013,9 +1343,194 @@ export const PlayerBuilderDock: React.FC<PlayerBuilderDockProps> = ({
                 </button>
               </div>
 
+              <div
+                className="flex items-center gap-1 bg-black/35 rounded px-1 py-0.5"
+                title="Rotate selected piece left / right (Shift+R / R)"
+              >
+                <button
+                  type="button"
+                  onClick={() => onRotate(-1)}
+                  className="p-0.5 text-stone-300 hover:text-white"
+                  aria-label="Rotate left"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onRotate(1)}
+                  className="flex items-center gap-1 px-1 text-stone-100 hover:text-white"
+                >
+                  <RotateCw className="w-3 h-3 text-[#E09F3E]" />
+                  <span>{snapshot.selectedRoofRotDeg ?? 0}°</span>
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={onToggleMoveMode}
+                className="flex items-center gap-1 px-2 py-0.5 rounded bg-[#4FD1C5]/20 text-[#9AF5EC] hover:bg-[#4FD1C5]/30 transition-colors"
+                title="Switch to 3D Move & Rotate Gizmo for this piece (G)"
+              >
+                <Move className="w-3 h-3" />
+                <span>Move</span>
+              </button>
+
               <button
                 type="button"
                 onClick={onDoneResizeRoof}
+                className="px-2 py-0.5 rounded bg-white/10 text-stone-200 hover:bg-white/20 transition-colors"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Selected Move Gizmo Strip */}
+        {snapshot.moveMode && snapshot.selectedMoveId && snapshot.selectedMovePos && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-t border-[#4FD1C5]/35 bg-[#4FD1C5]/10 text-[11px]">
+            <div className="flex items-center gap-2">
+              <span className="font-semibold text-[#8FF2E8]">
+                {snapshot.selectedMoveLabel ?? 'Piece'}
+              </span>
+              <span className="text-stone-300 hidden md:inline">
+                Drag 3D arrows or center diamond:
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 tabular-nums">
+              <div className="flex items-center gap-1 bg-black/35 rounded px-1.5 py-0.5">
+                <span className="text-[#FF8A88] font-semibold text-[10px]">X</span>
+                <button
+                  type="button"
+                  onClick={() => onNudgeMovePos({ x: snapshot.selectedMovePos![0] - 0.25 })}
+                  className="p-0.5 text-stone-300 hover:text-white"
+                  aria-label="Move -X"
+                >
+                  <Minus className="w-3 h-3" />
+                </button>
+                <span className="min-w-[40px] text-center text-[#F4EDE0]">
+                  {snapshot.selectedMovePos[0].toFixed(2)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onNudgeMovePos({ x: snapshot.selectedMovePos![0] + 0.25 })}
+                  className="p-0.5 text-stone-300 hover:text-white"
+                  aria-label="Move +X"
+                >
+                  <Plus className="w-3 h-3" />
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1 bg-black/35 rounded px-1.5 py-0.5">
+                <span className="text-[#88EE88] font-semibold text-[10px]">Y</span>
+                <button
+                  type="button"
+                  onClick={() => onNudgeMovePos({ y: snapshot.selectedMovePos![1] - 0.2 })}
+                  className="p-0.5 text-stone-300 hover:text-white"
+                  aria-label="Move -Y"
+                >
+                  <Minus className="w-3 h-3" />
+                </button>
+                <span className="min-w-[40px] text-center text-[#F4EDE0]">
+                  {snapshot.selectedMovePos[1].toFixed(2)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onNudgeMovePos({ y: snapshot.selectedMovePos![1] + 0.2 })}
+                  className="p-0.5 text-stone-300 hover:text-white"
+                  aria-label="Move +Y"
+                >
+                  <Plus className="w-3 h-3" />
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1 bg-black/35 rounded px-1.5 py-0.5">
+                <span className="text-[#80BEFF] font-semibold text-[10px]">Z</span>
+                <button
+                  type="button"
+                  onClick={() => onNudgeMovePos({ z: snapshot.selectedMovePos![2] - 0.25 })}
+                  className="p-0.5 text-stone-300 hover:text-white"
+                  aria-label="Move -Z"
+                >
+                  <Minus className="w-3 h-3" />
+                </button>
+                <span className="min-w-[40px] text-center text-[#F4EDE0]">
+                  {snapshot.selectedMovePos[2].toFixed(2)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onNudgeMovePos({ z: snapshot.selectedMovePos![2] + 0.25 })}
+                  className="p-0.5 text-stone-300 hover:text-white"
+                  aria-label="Move +Z"
+                >
+                  <Plus className="w-3 h-3" />
+                </button>
+              </div>
+
+              <div
+                className="flex items-center gap-1 bg-black/35 rounded px-1 py-0.5"
+                title="Rotate selected piece left / right (Shift+R / R, or drag purple 3D arc)"
+              >
+                <button
+                  type="button"
+                  onClick={() => onRotate(-1)}
+                  className="p-0.5 text-stone-300 hover:text-white"
+                  aria-label="Rotate left"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onRotate(1)}
+                  className="flex items-center gap-1 px-1 text-stone-100 hover:text-white"
+                >
+                  <RotateCw className="w-3 h-3 text-[#C78BFF]" />
+                  <span>{snapshot.selectedMoveRotDeg ?? 0}°</span>
+                </button>
+              </div>
+
+              {snapshot.selectedActionTargetId && (
+                <label
+                  className="flex items-center gap-1 bg-black/35 rounded px-1.5 py-0.5 text-[10px]"
+                  title="Assign what happens when pressing Use (E) near this object"
+                >
+                  <span className="text-stone-400">Action</span>
+                  <select
+                    value={snapshot.selectedPieceAction ?? 'none'}
+                    onChange={(e) =>
+                      onSetPieceAction(
+                        snapshot.selectedActionTargetId!,
+                        e.target.value as CottageInteractAction
+                      )
+                    }
+                    className="bg-transparent text-[#F4EDE0] font-semibold focus:outline-none cursor-pointer"
+                  >
+                    <option value="none" className="bg-[#1C1611] text-stone-200">
+                      None
+                    </option>
+                    <option value="sit" className="bg-[#1C1611] text-stone-200">
+                      Sit (Use)
+                    </option>
+                    <option value="warmHearth" className="bg-[#1C1611] text-stone-200">
+                      Warm Hands (Hearth)
+                    </option>
+                    <option value="sleep" className="bg-[#1C1611] text-stone-200">
+                      Sleep in Bed
+                    </option>
+                    <option value="toggleDoor" className="bg-[#1C1611] text-stone-200">
+                      Open / Close Door or Gate
+                    </option>
+                    <option value="toggleShutter" className="bg-[#1C1611] text-stone-200">
+                      Open / Close Shutters
+                    </option>
+                  </select>
+                </label>
+              )}
+
+              <button
+                type="button"
+                onClick={onDoneMove}
                 className="px-2 py-0.5 rounded bg-white/10 text-stone-200 hover:bg-white/20 transition-colors"
               >
                 Done
@@ -1029,8 +1544,12 @@ export const PlayerBuilderDock: React.FC<PlayerBuilderDockProps> = ({
           <span
             className="truncate"
             style={{
-              color: snapshot.removeMode
+              color: snapshot.navigateMode
+                ? '#9EC478'
+                : snapshot.removeMode
                 ? '#F28B82'
+                : snapshot.moveMode
+                ? '#8FF2E8'
                 : snapshot.copyMode
                 ? '#4FD1C5'
                 : snapshot.resizeMode
@@ -1040,16 +1559,22 @@ export const PlayerBuilderDock: React.FC<PlayerBuilderDockProps> = ({
                 : '#F28B82',
             }}
           >
-            {snapshot.removeMode
+            {snapshot.navigateMode
+              ? 'Navigate Mode — drag to orbit 360°, right-drag/WASD to pan, wheel/pinch to zoom, or pick a piece to build'
+              : snapshot.removeMode
               ? snapshot.hoveredRemoveLabel
                 ? `Click to remove ${snapshot.hoveredRemoveLabel}`
                 : 'Remove Mode — point at any placed piece to dismantle'
+              : snapshot.moveMode
+              ? snapshot.selectedMoveId
+                ? `Move & Rotate ${snapshot.selectedMoveLabel ?? 'piece'} — drag X/Y/Z arrows, gold diamond, or purple rotate arc`
+                : 'Move Mode — click any placed piece to move or rotate it'
               : snapshot.copyMode
               ? 'Copy Mode — click any placed piece to copy its material, rotation & size'
               : snapshot.resizeMode
               ? snapshot.selectedRoofId
                 ? `Drag golden 3D handles to resize ${snapshot.selectedRoofLabel ?? 'piece'}, or click another`
-                : 'Fit & Resize Mode — click any roof, cross-gable, turret, or chimney to resize'
+                : 'Fit & Resize Mode — click any roof, gable end, dormer, turret cap, chimney, or porch to resize'
               : snapshot.placementStatus !== 'valid' && snapshot.placementReason
               ? snapshot.placementReason
               : `${selectedDef?.label ?? 'Piece'}${
@@ -1057,7 +1582,11 @@ export const PlayerBuilderDock: React.FC<PlayerBuilderDockProps> = ({
                 }`}
           </span>
           <span className="text-stone-400 shrink-0 hidden sm:inline">
-            {snapshot.detachedCam || snapshot.birdEye
+            {snapshot.navigateMode
+              ? 'Drag Orbit · Right-Drag/2-Finger/WASD Pan · Wheel/Pinch Zoom · N Exit Nav'
+              : snapshot.moveMode
+              ? 'Drag Arrows/Arc · Arrows/WASD Nudge · R/Shift+R Rotate · Ctrl+Z Undo · Drag Empty Orbit'
+              : snapshot.detachedCam || snapshot.birdEye
               ? 'Drag Orbit · Right-Drag/2-Finger Pan · Wheel/Pinch Zoom · Arrows/WASD Move Piece · Ctrl+C/V'
               : '↑↓ Height · ←→/WASD Move Piece · Drag Orbit · R Rotate · Ctrl+C/V · Space/Click Place'}
           </span>

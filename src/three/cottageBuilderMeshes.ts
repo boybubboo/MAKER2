@@ -10,6 +10,7 @@ import {
   type DoorAnimationControl,
 } from './buildingBlocks';
 import { COTTAGE_PIECE_BY_ID } from '../data/cottageBuildingCatalog';
+import { buildVillagePieceMesh } from './villagePieceMeshes';
 
 function mulberry32(seed: number): () => number {
   let a = (seed | 0) >>> 0;
@@ -92,10 +93,10 @@ function createMossMaterial(seed: number): THREE.MeshStandardMaterial {
 
 function createWarmWindowGlassMaterial(): THREE.MeshStandardMaterial {
   return new THREE.MeshStandardMaterial({
-    color: '#FFE5A8',
+    color: '#F5E7C6',
     emissive: '#FF9E2C',
-    emissiveIntensity: 0.72,
-    roughness: 0.22,
+    emissiveIntensity: 0.0,
+    roughness: 0.24,
     metalness: 0.08,
   });
 }
@@ -844,7 +845,8 @@ export function buildCottagePieceMesh(piece: PlayerBuiltPiece): THREE.Group {
         const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.05, 0.16, 6), glassMat);
         lamp.position.set(lx, 1.8, 0.3);
         lamp.userData.noUvNormalize = true;
-        registerGlowMesh(lamp, 1.25);
+        lamp.userData.isLanternSource = true;
+        registerGlowMesh(lamp, 1.45);
         const cap = new THREE.Mesh(new THREE.ConeGeometry(0.095, 0.08, 6), ironMat);
         cap.position.set(lx, 1.91, 0.3);
         const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.04, 0.14), ironMat);
@@ -1121,10 +1123,10 @@ export function buildCottagePieceMesh(piece: PlayerBuiltPiece): THREE.Group {
     }
 
     case 'cottageGable': {
-      const gableW = THREE.MathUtils.clamp(piece.customDimensions?.width ?? 2.04, 1.4, 14.0);
-      const peakH = THREE.MathUtils.clamp(piece.customDimensions?.height ?? 1.48, 0.7, 4.8);
+      const gableW = THREE.MathUtils.clamp(piece.customDimensions?.width ?? 2.04, 1.2, 14.0);
+      const peakH = THREE.MathUtils.clamp(piece.customDimensions?.height ?? 1.48, 0.65, 4.8);
       const wingLen = THREE.MathUtils.clamp(piece.customDimensions?.length ?? 0.52, 0.42, 16.0);
-      const hasRoofWing = wingLen > 0.68;
+      const hasRoofWing = wingLen > 0.65;
       const halfW = gableW * 0.5;
 
       // Front triangular half-timber facade stays anchored right at z = 0 above its front wall
@@ -1251,12 +1253,20 @@ export function buildCottagePieceMesh(piece: PlayerBuiltPiece): THREE.Group {
     }
 
     case 'eyebrowDormer': {
-      // Curved arched eyebrow dormer roof with dynamic downward cheek apron so it seals into any slope!
-      const dropDepth = THREE.MathUtils.clamp(piece.roofDropDepth ?? 0.65, 0.45, 2.2);
+      // Curved arched eyebrow dormer roof with dynamic downward cheek apron & resizable W/L/H!
+      const dormW = THREE.MathUtils.clamp(piece.customDimensions?.width ?? 1.35, 0.75, 4.2);
+      const dormL = THREE.MathUtils.clamp(piece.customDimensions?.length ?? 1.65, 0.9, 5.0);
+      const dormH = THREE.MathUtils.clamp(piece.customDimensions?.height ?? 1.25, 0.75, 3.6);
+      const sx = dormW / 1.35;
+      const sz = dormL / 1.65;
+      const sy = dormH / 1.25;
+      const winScale = Math.min(sx, sy);
+
+      const dropDepth = THREE.MathUtils.clamp(piece.roofDropDepth ?? 0.65, 0.45, 2.4);
       const cheekMat = createSubtleTintedMaterial('wattlePlaster', seed + 9, 0.05);
-      const boxH = 0.72 + dropDepth;
-      const box = new THREE.Mesh(new THREE.BoxGeometry(1.0, boxH, 1.54), cheekMat);
-      box.position.set(0, 0.74 - boxH * 0.5, -0.31);
+      const boxH = 0.72 * sy + dropDepth;
+      const box = new THREE.Mesh(new THREE.BoxGeometry(1.0 * sx, boxH, 1.54 * sz), cheekMat);
+      box.position.set(0, 0.74 * sy - boxH * 0.5, -0.31 * sz);
       group.add(box);
 
       // Sweeping curved eyebrow roof shell extending deep backward into the main roof slope
@@ -1264,109 +1274,144 @@ export function buildCottagePieceMesh(piece: PlayerBuiltPiece): THREE.Group {
       hoodGeo.rotateZ(Math.PI / 2);
       hoodGeo.rotateY(Math.PI / 2);
       const hood = new THREE.Mesh(hoodGeo, mat);
-      hood.position.set(0, 0.54, -0.24);
+      hood.scale.set(sx, sy, sz);
+      hood.position.set(0, 0.54 * sy, -0.24 * sz);
       group.add(hood);
 
       // Soft moss sprig tucked along the curved dormer brow
       addMossPillows(group, rand, mossMat, 2, (i) => [
-        (i === 0 ? -0.35 : 0.32),
-        1.14,
-        0.18 + rand() * 0.22,
-        0.55,
-        0.24,
-        0.65,
+        (i === 0 ? -0.35 : 0.32) * sx,
+        1.14 * sy,
+        (0.18 + rand() * 0.22) * sz,
+        0.55 * sx,
+        0.24 * sy,
+        0.65 * sz,
       ]);
 
-      const dBack = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.04, 14), alcoveBackMat);
+      const winY = 0.5 * sy;
+      const dBack = new THREE.Mesh(new THREE.CylinderGeometry(0.34 * winScale, 0.34 * winScale, 0.04, 14), alcoveBackMat);
       dBack.rotation.x = Math.PI / 2;
-      dBack.position.set(0, 0.5, 0.48);
-      const pane = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.04, 14), winGlassMat);
+      dBack.position.set(0, winY, 0.48 * sz);
+      const pane = new THREE.Mesh(new THREE.CylinderGeometry(0.34 * winScale, 0.34 * winScale, 0.04, 14), winGlassMat);
       pane.rotation.x = Math.PI / 2;
-      pane.position.set(0, 0.5, 0.56);
+      pane.position.set(0, winY, 0.56 * sz);
       configureTransparentGlassMesh(pane, 0.25);
-      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.34, 0.045, 6, 14), trimWoodMat);
-      rim.position.set(0, 0.5, 0.59);
-      const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.64, 0.09), trimWoodMat);
-      crossV.position.set(0, 0.5, 0.57);
-      const crossH = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.038, 0.09), trimWoodMat);
-      crossH.position.set(0, 0.5, 0.57);
-      const sill = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.09, 0.22), trimWoodMat);
-      sill.position.set(0, 0.14, 0.58);
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.34 * winScale, 0.045, 6, 14), trimWoodMat);
+      rim.position.set(0, winY, 0.59 * sz);
+      const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.64 * winScale, 0.09), trimWoodMat);
+      crossV.position.set(0, winY, 0.57 * sz);
+      const crossH = new THREE.Mesh(new THREE.BoxGeometry(0.64 * winScale, 0.038, 0.09), trimWoodMat);
+      crossH.position.set(0, winY, 0.57 * sz);
+      const sill = new THREE.Mesh(new THREE.BoxGeometry(0.86 * sx, 0.09, 0.22), trimWoodMat);
+      sill.position.set(0, 0.14 * sy, 0.58 * sz);
       group.add(dBack, pane, rim, crossV, crossH, sill);
+
+      group.userData.roofMetrics = {
+        kind: 'pitched',
+        width: dormW,
+        length: dormL,
+        height: dormH,
+        halfSpan: dormW * 0.5 + 0.08,
+        eaveY: 0.06,
+        peakY: dormH,
+      };
       break;
     }
 
     case 'roofGableWindow': {
-      // Peaked storybook pitched roof dormer with deep downward cheek apron & rear saddle!
-      const dropDepth = THREE.MathUtils.clamp(piece.roofDropDepth ?? 0.68, 0.45, 2.2);
+      // Peaked storybook pitched roof dormer with deep downward cheek apron & resizable W/L/H!
+      const dormW = THREE.MathUtils.clamp(piece.customDimensions?.width ?? 1.38, 0.78, 4.5);
+      const dormL = THREE.MathUtils.clamp(piece.customDimensions?.length ?? 1.75, 0.95, 5.2);
+      const dormH = THREE.MathUtils.clamp(piece.customDimensions?.height ?? 1.38, 0.8, 3.8);
+      const sx = dormW / 1.38;
+      const sz = dormL / 1.75;
+      const sy = dormH / 1.38;
+
+      const dropDepth = THREE.MathUtils.clamp(piece.roofDropDepth ?? 0.68, 0.45, 2.4);
       const cheekMat = createSubtleTintedMaterial('wattlePlaster', seed + 17, 0.05);
-      const bodyH = 0.8 + dropDepth;
-      const body = new THREE.Mesh(new THREE.BoxGeometry(1.04, bodyH, 1.72), cheekMat);
-      body.position.set(0, 0.82 - bodyH * 0.5, -0.28);
+      const bodyH = 0.8 * sy + dropDepth;
+      const body = new THREE.Mesh(new THREE.BoxGeometry(1.04 * sx, bodyH, 1.72 * sz), cheekMat);
+      body.position.set(0, 0.82 * sy - bodyH * 0.5, -0.28 * sz);
       group.add(body);
 
       // Front triangular dormer gable infill
       const triShape = new THREE.Shape();
-      triShape.moveTo(-0.54, 0);
-      triShape.lineTo(0.54, 0);
-      triShape.lineTo(0, 0.56);
+      triShape.moveTo(-0.54 * sx, 0);
+      triShape.lineTo(0.54 * sx, 0);
+      triShape.lineTo(0, 0.56 * sy);
       triShape.closePath();
-      const triGeo = new THREE.ExtrudeGeometry(triShape, { depth: 1.72, bevelEnabled: false });
-      triGeo.translate(0, 0.82, -1.14);
+      const triGeo = new THREE.ExtrudeGeometry(triShape, { depth: 1.72 * sz, bevelEnabled: false });
+      triGeo.translate(0, 0.82 * sy, -1.14 * sz);
       const triMesh = new THREE.Mesh(triGeo, cheekMat);
       group.add(triMesh);
 
       // Miniature pitched dormer roof slopes extending backward to splice cleanly into the main roof
-      const dSlopeLen = 0.94;
-      const dPitch = 0.72;
-      const dSlopeGeo = sculptHandCraftedBox(dSlopeLen, 0.14, 1.92, 4, 2, 5, seed + 25, 0.018, 0.02);
+      const dHalfW = 0.56 * sx;
+      const dRise = 0.56 * sy;
+      const dSlopeLen = Math.hypot(dHalfW + 0.14, dRise) + 0.12;
+      const dPitch = Math.atan2(dRise, dHalfW + 0.14);
+      const dSlopeGeo = sculptHandCraftedBox(dSlopeLen, 0.14, 1.92 * sz, 4, 2, 5, seed + 25, 0.018, 0.02);
       const dL = new THREE.Mesh(dSlopeGeo, mat);
-      dL.position.set(-0.36, 1.12, -0.24);
+      dL.position.set(-dHalfW * 0.62, 0.82 * sy + dRise * 0.54, -0.24 * sz);
       dL.rotation.z = dPitch;
       const dR = new THREE.Mesh(dSlopeGeo, mat);
-      dR.position.set(0.36, 1.12, -0.24);
+      dR.position.set(dHalfW * 0.62, 0.82 * sy + dRise * 0.54, -0.24 * sz);
       dR.rotation.z = -dPitch;
       const dRidge = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.09, 0.09, 1.96, 8).rotateX(Math.PI / 2),
+        new THREE.CylinderGeometry(0.09, 0.09, 1.96 * sz, 8).rotateX(Math.PI / 2),
         mat
       );
-      dRidge.position.set(0, 1.44, -0.24);
+      dRidge.position.set(0, 1.44 * sy, -0.24 * sz);
       group.add(dL, dR, dRidge);
 
       // Transparent leaded casement window + recessed alcove + miniature flower box sill on the front face
-      const winFrame = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.72, 0.08), trimWoodMat);
-      winFrame.position.set(0, 0.54, 0.56);
-      const winBack = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.58, 0.04), alcoveBackMat);
-      winBack.position.set(0, 0.54, 0.5);
-      const winGlass = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.58, 0.035), winGlassMat);
-      winGlass.position.set(0, 0.54, 0.58);
+      const wW = Math.max(0.38, 0.62 * sx);
+      const wH = Math.max(0.36, 0.58 * sy);
+      const winY = 0.54 * sy;
+      const winZ = 0.58 * sz;
+      const winFrame = new THREE.Mesh(new THREE.BoxGeometry(wW + 0.14, wH + 0.14, 0.08), trimWoodMat);
+      winFrame.position.set(0, winY, winZ - 0.02);
+      const winBack = new THREE.Mesh(new THREE.BoxGeometry(wW, wH, 0.04), alcoveBackMat);
+      winBack.position.set(0, winY, winZ - 0.08);
+      const winGlass = new THREE.Mesh(new THREE.BoxGeometry(wW, wH, 0.035), winGlassMat);
+      winGlass.position.set(0, winY, winZ);
       configureTransparentGlassMesh(winGlass, 0.25);
-      const mulV = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.6, 0.09), trimWoodMat);
-      mulV.position.set(0, 0.54, 0.58);
-      const mulH = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.04, 0.09), trimWoodMat);
-      mulH.position.set(0, 0.54, 0.58);
+      const mulV = new THREE.Mesh(new THREE.BoxGeometry(0.04, wH + 0.02, 0.09), trimWoodMat);
+      mulV.position.set(0, winY, winZ);
+      const mulH = new THREE.Mesh(new THREE.BoxGeometry(wW + 0.02, 0.04, 0.09), trimWoodMat);
+      mulH.position.set(0, winY, winZ);
       group.add(winFrame, winBack, winGlass, mulV, mulH);
 
-      const miniBox = buildFlowerBoxAssembly(0.84, seed + 41, trimWoodMat);
-      miniBox.position.set(0, 0.08, 0.66);
+      const miniBox = buildFlowerBoxAssembly(Math.max(0.55, 0.84 * sx), seed + 41, trimWoodMat);
+      miniBox.position.set(0, 0.08 * sy, winZ + 0.08);
       group.add(miniBox);
 
       addMossPillows(group, rand, mossMat, 2, (i) => [
-        i === 0 ? -0.28 : 0.28,
-        1.28,
-        0.15 + rand() * 0.25,
-        0.52,
-        0.24,
-        0.65,
+        (i === 0 ? -0.28 : 0.28) * sx,
+        1.28 * sy,
+        (0.15 + rand() * 0.25) * sz,
+        0.52 * sx,
+        0.24 * sy,
+        0.65 * sz,
       ]);
+
+      group.userData.roofMetrics = {
+        kind: 'pitched',
+        width: dormW,
+        length: dormL,
+        height: dormH,
+        halfSpan: dormW * 0.5 + 0.1,
+        eaveY: 0.08,
+        peakY: dormH,
+      };
       break;
     }
 
     case 'conicalTurretRoof': {
       // Multi-tiered fairytale conical turret spire resizable in width & height,
       // with automatic cylindrical cupola drum downward when seated directly onto a sloped roof!
-      const radScale = THREE.MathUtils.clamp((piece.customDimensions?.width ?? 2.7) / 2.7, 0.5, 3.2);
-      const hScale = THREE.MathUtils.clamp((piece.customDimensions?.height ?? 2.35) / 2.35, 0.5, 2.8);
+      const radScale = THREE.MathUtils.clamp((piece.customDimensions?.width ?? 2.7) / 2.7, 0.4, 3.5);
+      const hScale = THREE.MathUtils.clamp((piece.customDimensions?.height ?? 2.35) / 2.35, 0.36, 2.8);
       const conePoints: THREE.Vector2[] = [
         new THREE.Vector2(1.42 * radScale, 0.0),
         new THREE.Vector2(1.18 * radScale, 0.52 * hScale),
@@ -1417,7 +1462,7 @@ export function buildCottagePieceMesh(piece: PlayerBuiltPiece): THREE.Group {
         const ang = (i / 6) * Math.PI * 2 + rand() * 0.5;
         const h = (0.25 + rand() * 0.9) * hScale;
         const r = THREE.MathUtils.lerp(1.28, 0.72, h / (1.4 * hScale)) * radScale;
-        return [Math.cos(ang) * r, h, Math.sin(ang) * r, 0.9, 0.35, 0.9];
+        return [Math.cos(ang) * r, h, Math.sin(ang) * r, 0.9 * radScale, 0.35, 0.9 * radScale];
       });
 
       group.userData.roofMetrics = {
@@ -1433,55 +1478,63 @@ export function buildCottagePieceMesh(piece: PlayerBuiltPiece): THREE.Group {
     }
 
     case 'stoneChimney': {
-      // Tapered fieldstone stack with automatic downward roof-drop shaft & resizable height
+      // Tapered fieldstone stack with automatic downward roof-drop shaft & resizable width/height
       const dropDepth = THREE.MathUtils.clamp(piece.roofDropDepth ?? 0.5, 0.2, 2.8);
-      const totalH = THREE.MathUtils.clamp(piece.customDimensions?.height ?? 2.65, 1.5, 6.2);
+      const chimW = THREE.MathUtils.clamp(piece.customDimensions?.width ?? 0.96, 0.65, 2.4);
+      const totalH = THREE.MathUtils.clamp(piece.customDimensions?.height ?? 2.65, 1.3, 6.5);
+      const sx = chimW / 0.96;
       const baseH = totalH * 0.52 + dropDepth;
       const upperH = totalH * 0.44;
       const baseStack = new THREE.Mesh(
-        createOrganicStoneBoxGeometry(0.96, baseH, 0.96, 1, 1, 1, 0.34, seed + 1, 0.045),
+        createOrganicStoneBoxGeometry(0.96 * sx, baseH, 0.96 * sx, 1, 1, 1, 0.34, seed + 1, 0.045),
         mat
       );
       baseStack.position.y = (totalH * 0.52 - dropDepth) * 0.5;
       baseStack.userData.noUvNormalize = true;
       const upperStack = new THREE.Mesh(
-        createOrganicStoneBoxGeometry(0.72, upperH, 0.72, 1, 1, 1, 0.32, seed + 2, 0.04),
+        createOrganicStoneBoxGeometry(0.72 * sx, upperH, 0.72 * sx, 1, 1, 1, 0.32, seed + 2, 0.04),
         mat
       );
       upperStack.position.y = totalH * 0.52 + upperH * 0.5 - 0.06;
       upperStack.userData.noUvNormalize = true;
       const crown = new THREE.Mesh(
-        createOrganicStoneBoxGeometry(0.86, 0.16, 0.86, 1, 1, 1, 0.24, seed + 3, 0.03),
+        createOrganicStoneBoxGeometry(0.86 * sx, 0.16, 0.86 * sx, 1, 1, 1, 0.24, seed + 3, 0.03),
         stoneAccentMat
       );
       crown.position.y = totalH * 0.96 + 0.04;
       crown.userData.noUvNormalize = true;
       const potMat = new THREE.MeshStandardMaterial({ color: '#8F4933', roughness: 0.85 });
-      const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.21, 0.32, 10), potMat);
+      const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.16 * sx, 0.21 * sx, 0.32, 10), potMat);
       pot.position.y = totalH * 0.96 + 0.24;
       group.add(baseStack, upperStack, crown, pot);
       group.userData.chimneyTopLocalY = totalH * 0.96 + 0.42;
       group.userData.roofMetrics = {
         kind: 'pitched',
-        width: 0.96,
-        length: 0.96,
+        width: chimW,
+        length: chimW,
         height: totalH,
-        halfSpan: 0.52,
+        halfSpan: chimW * 0.54,
         eaveY: 0,
-        peakY: totalH,
+        peakY: totalH + 0.35,
       };
       break;
     }
 
     // ===================== PORCH & TRIM =====================
     case 'timberPorchShelter': {
-      // Tall rough-hewn gabled entry porch with hanging lantern clearing taller cottage doors cleanly
-      const postH = 2.38;
+      // Tall rough-hewn gabled entry porch with hanging lantern & resizable W/L/H
+      const porchW = THREE.MathUtils.clamp(piece.customDimensions?.width ?? 2.25, 1.5, 6.0);
+      const porchL = THREE.MathUtils.clamp(piece.customDimensions?.length ?? 1.65, 1.1, 4.5);
+      const porchH = THREE.MathUtils.clamp(piece.customDimensions?.height ?? 2.85, 2.1, 4.6);
+      const postH = porchH - 0.47;
+      const postX = porchW * 0.425;
+      const postZ = porchL * 0.375;
+
       const postPositions: [number, number][] = [
-        [-0.96, 0.62],
-        [0.96, 0.62],
-        [-0.96, -0.62],
-        [0.96, -0.62],
+        [-postX, postZ],
+        [postX, postZ],
+        [-postX, -postZ],
+        [postX, -postZ],
       ];
       for (let i = 0; i < postPositions.length; i++) {
         const [px, pz] = postPositions[i];
@@ -1501,45 +1554,60 @@ export function buildCottagePieceMesh(piece: PlayerBuiltPiece): THREE.Group {
       }
 
       // Tie beam & knee braces
-      const frontBeam = new THREE.Mesh(sculptHandCraftedBox(2.14, 0.16, 0.16, 5, 1, 1, seed + 40, 0.014, 0.015), trimWoodMat);
-      frontBeam.position.set(0, 2.34, 0.62);
+      const frontBeam = new THREE.Mesh(sculptHandCraftedBox(porchW - 0.11, 0.16, 0.16, 5, 1, 1, seed + 40, 0.014, 0.015), trimWoodMat);
+      frontBeam.position.set(0, postH - 0.04, postZ);
       group.add(frontBeam);
       for (const side of [-1, 1]) {
         const knee = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.11, 0.11), trimWoodMat);
-        knee.position.set(side * 0.72, 2.12, 0.62);
+        knee.position.set(side * Math.max(0.38, postX - 0.24), postH - 0.26, postZ);
         knee.rotation.z = side * (Math.PI / 4);
         group.add(knee);
       }
 
       // Pitched mossy porch roof overhang
-      const pSlopeGeo = sculptHandCraftedBox(1.42, 0.18, 1.66, 5, 2, 5, seed + 55, 0.025, 0.03);
+      const roofHalfW = porchW * 0.5 + 0.12;
+      const roofRise = Math.max(0.45, Math.min(0.95, porchW * 0.26));
+      const pSlopeLen = Math.hypot(roofHalfW, roofRise) + 0.12;
+      const pAngle = Math.atan2(roofRise, roofHalfW);
+      const pSlopeGeo = sculptHandCraftedBox(pSlopeLen, 0.18, porchL + 0.08, 5, 2, 5, seed + 55, 0.025, 0.03);
       const pL = new THREE.Mesh(pSlopeGeo, mat);
-      pL.position.set(-0.56, 2.68, 0);
-      pL.rotation.z = 0.56;
+      pL.position.set(-roofHalfW * 0.5, postH + roofRise * 0.5, 0);
+      pL.rotation.z = pAngle;
       const pR = new THREE.Mesh(pSlopeGeo, mat);
-      pR.position.set(0.56, 2.68, 0);
-      pR.rotation.z = -0.56;
+      pR.position.set(roofHalfW * 0.5, postH + roofRise * 0.5, 0);
+      pR.rotation.z = -pAngle;
       group.add(pL, pR);
 
       // Warm hanging porch lantern under the gable peak
       const chain = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.34, 6), ironMat);
-      chain.position.set(0, 2.58, 0.52);
+      chain.position.set(0, postH + roofRise * 0.55 - 0.1, postZ - 0.1);
       const lanternBody = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.07, 0.2, 6), glassMat);
-      lanternBody.position.set(0, 2.34, 0.52);
+      lanternBody.position.set(0, postH + roofRise * 0.55 - 0.34, postZ - 0.1);
       lanternBody.userData.noUvNormalize = true;
-      registerGlowMesh(lanternBody, 1.45);
+      lanternBody.userData.isLanternSource = true;
+      registerGlowMesh(lanternBody, 1.75);
       const lanternCap = new THREE.Mesh(new THREE.ConeGeometry(0.13, 0.09, 6), ironMat);
-      lanternCap.position.set(0, 2.47, 0.52);
+      lanternCap.position.set(0, postH + roofRise * 0.55 - 0.21, postZ - 0.1);
       group.add(chain, lanternBody, lanternCap);
 
       addMossPillows(group, rand, mossMat, 4, (i) => [
-        (i % 2 === 0 ? -1 : 1) * (0.4 + rand() * 0.55),
-        2.72 + rand() * 0.2,
-        (rand() - 0.5) * 1.2,
+        (i % 2 === 0 ? -1 : 1) * (0.3 + rand() * 0.45) * (porchW / 2.25),
+        postH + roofRise * 0.55 + rand() * 0.15,
+        (rand() - 0.5) * porchL * 0.72,
         0.85,
         0.32,
         0.95,
       ]);
+
+      group.userData.roofMetrics = {
+        kind: 'pitched',
+        width: porchW,
+        length: porchL,
+        height: porchH,
+        halfSpan: roofHalfW,
+        eaveY: postH - 0.08,
+        peakY: postH + roofRise + 0.08,
+      };
       break;
     }
 
@@ -1649,7 +1717,8 @@ export function buildCottagePieceMesh(piece: PlayerBuiltPiece): THREE.Group {
       const glass = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.08, 0.24, 6), glassMat);
       glass.position.set(0, 0.22, 0.26);
       glass.userData.noUvNormalize = true;
-      registerGlowMesh(glass, 1.55);
+      glass.userData.isLanternSource = true;
+      registerGlowMesh(glass, 1.85);
       const roof = new THREE.Mesh(new THREE.ConeGeometry(0.15, 0.11, 6), ironMat);
       roof.position.set(0, 0.38, 0.26);
       const base = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.06, 0.06, 6), ironMat);
@@ -1867,6 +1936,20 @@ export function buildCottagePieceMesh(piece: PlayerBuiltPiece): THREE.Group {
         new THREE.MeshBasicMaterial({ color: '#1A100B' })
       );
       firebox.position.set(0, 0.42, 0.29);
+
+      // Firewood logs & glowing coal bed inside firebox
+      const logMat = new THREE.MeshStandardMaterial({ color: '#2F1F16', roughness: 0.95 });
+      for (const [lx, ry, rz] of [
+        [-0.08, 0.32, 0.12],
+        [0.08, -0.28, -0.1],
+      ] as [number, number, number][]) {
+        const log = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.065, 0.56, 7), logMat);
+        log.position.set(lx, 0.22, 0.34);
+        log.rotation.set(rz, ry, Math.PI * 0.48);
+        log.userData.noUvNormalize = true;
+        group.add(log);
+      }
+
       const embersMat = new THREE.MeshStandardMaterial({
         color: '#FF8524',
         emissive: '#FF4E00',
@@ -1874,14 +1957,43 @@ export function buildCottagePieceMesh(piece: PlayerBuiltPiece): THREE.Group {
         roughness: 0.35,
       });
       const embers = new THREE.Mesh(new THREE.DodecahedronGeometry(0.28, 1), embersMat);
-      embers.scale.set(1.2, 0.65, 0.9);
-      embers.position.set(0, 0.24, 0.34);
+      embers.scale.set(1.2, 0.52, 0.88);
+      embers.position.set(0, 0.18, 0.34);
       embers.userData.noUvNormalize = true;
-      registerGlowMesh(embers, 1.85);
+      embers.userData.isHearthGlow = true;
+      registerGlowMesh(embers, 2.0);
+
+      // Animated sculpted flame tongues inside firebox (active during Fall & Winter)
+      const fireGroup = new THREE.Group();
+      fireGroup.position.set(0, 0.22, 0.34);
+      const flameSpecs: [number, number, number, number, string, number][] = [
+        [0, 0.18, 0, 0.16, '#FF6A1A', 0.42],
+        [-0.14, 0.15, 0.03, 0.11, '#FF8C24', 0.34],
+        [0.14, 0.14, -0.02, 0.11, '#FF7B1C', 0.32],
+        [0, 0.14, 0.04, 0.095, '#FFD24D', 0.28],
+      ];
+      for (let fi = 0; fi < flameSpecs.length; fi++) {
+        const [fx, fy, fz, rad, hex, fh] = flameSpecs[fi];
+        const fMat = new THREE.MeshBasicMaterial({
+          color: hex,
+          transparent: true,
+          opacity: fi === 3 ? 0.94 : 0.82,
+          depthWrite: false,
+        });
+        const tongue = new THREE.Mesh(new THREE.ConeGeometry(rad, fh, 7), fMat);
+        tongue.position.set(fx, fy, fz);
+        tongue.userData.flameBaseY = fy;
+        tongue.userData.flamePhase = fi * 1.45 + seed * 0.1;
+        tongue.userData.noUvNormalize = true;
+        fireGroup.add(tongue);
+      }
+
       const mantel = new THREE.Mesh(sculptHandCraftedBox(1.82, 0.16, 0.96, 5, 1, 2, seed + 8, 0.015), trimWoodMat);
       mantel.position.set(0, 1.18, 0.06);
-      group.add(body, firebox, embers, mantel);
+      group.add(body, firebox, embers, fireGroup, mantel);
       group.userData.chimneyTopLocalY = 2.6;
+      group.userData.hearthFireGroup = fireGroup;
+      group.userData.hearthEmberMat = embersMat;
       break;
     }
 
@@ -1907,7 +2019,8 @@ export function buildCottagePieceMesh(piece: PlayerBuiltPiece): THREE.Group {
       const candle = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.04, 0.16, 8), glassMat);
       candle.position.set(0, 0.86, 0);
       candle.userData.noUvNormalize = true;
-      registerGlowMesh(candle, 1.5);
+      candle.userData.isLanternSource = true;
+      registerGlowMesh(candle, 1.6);
       const mug = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.06, 0.13, 8), new THREE.MeshStandardMaterial({ color: '#B86A48', roughness: 0.65 }));
       mug.position.set(-0.35, 0.84, 0.15);
       group.add(candle, mug);
@@ -1980,6 +2093,35 @@ export function buildCottagePieceMesh(piece: PlayerBuiltPiece): THREE.Group {
       }
       break;
     }
+
+    default: {
+      buildVillagePieceMesh(
+        piece,
+        group,
+        seed,
+        rand,
+        mat,
+        trimWoodMat,
+        ironMat,
+        mossMat,
+        stoneAccentMat,
+        glassMat,
+        winGlassMat,
+        alcoveBackMat,
+        {
+          mulberry32,
+          sculptHandCraftedBox,
+          createSubtleTintedMaterial,
+          createMossMaterial,
+          addTerrainFoundationSkirt,
+          addMossPillows,
+          registerGlowMesh,
+          configureTransparentGlassMesh,
+          buildFlowerBoxAssembly,
+        }
+      );
+      break;
+    }
   }
 
   normalizeWorldSpaceUVs(group, piece.scale, piece.scale, piece.scale);
@@ -2012,9 +2154,36 @@ export function samplePlayerPieceSurfaceY(
   const lx = dx * cos - dz * sin;
   const lz = dx * sin + dz * cos;
 
-  const halfW = def.footprint[0] * 0.52 * s;
-  const halfD = def.footprint[2] * 0.52 * s;
+  const effW = piece.customDimensions?.width ?? def.footprint[0];
+  const effD = piece.customDimensions?.length ?? def.footprint[2];
+  const halfW = effW * 0.52 * s;
+  const halfD = effD * 0.52 * s;
+
+  if (piece.pieceId === 'blacksmithPlatform') {
+    const deckHalfW = 2.75 * s;
+    const deckHalfD = 2.35 * s;
+    const stairOutD = 1.2 * s;
+    if (Math.abs(lx) > deckHalfW || lz < -deckHalfD || lz > deckHalfD + stairOutD) return null;
+    if (lz > deckHalfD && Math.abs(lx) <= 1.32 * s) {
+      const t = THREE.MathUtils.clamp((deckHalfD + stairOutD - lz) / stairOutD, 0, 1);
+      const stairY = wy + (0.08 + t * (def.walkableHeight - 0.08)) * s;
+      return stairY <= actorY + 0.85 ? stairY : null;
+    }
+    if (Math.abs(lz) <= deckHalfD) {
+      const topY = wy + def.walkableHeight * s;
+      return topY <= actorY + 0.85 ? topY : null;
+    }
+    return null;
+  }
+
   if (Math.abs(lx) > halfW || Math.abs(lz) > halfD) return null;
+
+  if (piece.pieceId === 'coveredWoodBridge') {
+    const tNorm = THREE.MathUtils.clamp(lz / Math.max(0.1, effD * 0.5 * s), -1, 1);
+    const camberY = Math.cos(tNorm * Math.PI * 0.5) * 0.44;
+    const bridgeTopY = wy + (def.walkableHeight + camberY) * s;
+    return bridgeTopY <= actorY + 1.15 ? bridgeTopY : null;
+  }
 
   if (piece.pieceId === 'stonePorchSteps') {
     const t = THREE.MathUtils.clamp((halfD - lz) / Math.max(0.05, halfD * 2), 0, 1);
@@ -2063,9 +2232,22 @@ export function resolvePlayerPiecesCollision(
     const lx = dx * cos - dz * sin;
     const lz = dx * sin + dz * cos;
 
-    if (p.pieceId === 'cottageTurret' || p.pieceId === 'stoneWell') {
-      const solidDiam = p.pieceId === 'cottageTurret' ? (p.customDimensions?.width ?? def.footprint[0]) : def.footprint[0];
-      const rSolid = (solidDiam * 0.5) * s + radius;
+    if (
+      p.pieceId === 'cottageTurret' ||
+      p.pieceId === 'stoneWell' ||
+      p.pieceId === 'townSquareFountain' ||
+      p.pieceId === 'greatVillageOak' ||
+      p.pieceId === 'grainSilo'
+    ) {
+      const baseDiam =
+        p.pieceId === 'greatVillageOak'
+          ? 1.75
+          : p.pieceId === 'townSquareFountain'
+            ? 3.75
+            : p.pieceId === 'grainSilo'
+              ? 3.25
+              : (p.customDimensions?.width ?? def.footprint[0]);
+      const rSolid = (baseDiam * 0.5) * s + radius;
       const distSq = lx * lx + lz * lz;
       if (distSq < rSolid * rSolid && distSq > 1e-6) {
         const dist = Math.sqrt(distSq);
@@ -2078,12 +2260,78 @@ export function resolvePlayerPiecesCollision(
       continue;
     }
 
-    const halfW = def.footprint[0] * 0.5 * s;
-    const halfD = Math.max(0.18, def.footprint[2] * 0.5) * s;
+    // Pass-through architectural openings: bridge deck, entrance archway, raised blacksmith deck
+    if (p.pieceId === 'villageEntranceArch') {
+      for (const px of [-2.45 * s, 2.45 * s]) {
+        const rPost = 0.36 * s + radius;
+        const pdx = lx - px;
+        const distSq = pdx * pdx + lz * lz;
+        if (distSq < rPost * rPost && distSq > 1e-6) {
+          const dist = Math.sqrt(distSq);
+          const push = rPost - dist;
+          const nlx = lx + (pdx / dist) * push;
+          const nlz = lz + (lz / dist) * push;
+          outX = wx + nlx * cos + nlz * sin;
+          outZ = wz - nlx * sin + nlz * cos;
+        }
+      }
+      continue;
+    }
+
+    if (p.pieceId === 'coveredWoodBridge') {
+      const bridgeW = (p.customDimensions?.width ?? def.footprint[0]) * s;
+      const bridgeL = (p.customDimensions?.length ?? def.footprint[2]) * s;
+      const postX = bridgeW * 0.5 - 0.22 * s;
+      const halfL = bridgeL * 0.5 + 0.15 * s;
+      if (Math.abs(lz) <= halfL) {
+        const railR = 0.22 * s + radius;
+        for (const rx of [-postX, postX]) {
+          const pdx = lx - rx;
+          if (Math.abs(pdx) < railR) {
+            const nlx = rx + (pdx >= 0 ? 1 : -1) * railR;
+            outX = wx + nlx * cos + lz * sin;
+            outZ = wz - nlx * sin + lz * cos;
+          }
+        }
+      }
+      continue;
+    }
+
+    if (p.pieceId === 'blacksmithPlatform') {
+      // Allow climbing front stairs and walking freely across platform; only collide with oak shelter posts
+      const postCoords: [number, number][] = [
+        [-2.42 * s, 2.02 * s],
+        [2.42 * s, 2.02 * s],
+        [-2.42 * s, 0],
+        [2.42 * s, 0],
+        [-2.42 * s, -2.02 * s],
+        [2.42 * s, -2.02 * s],
+      ];
+      const rPost = 0.22 * s + radius;
+      let nlx = lx;
+      let nlz = lz;
+      for (const [px, pz] of postCoords) {
+        const pdx = nlx - px;
+        const pdz = nlz - pz;
+        const distSq = pdx * pdx + pdz * pdz;
+        if (distSq < rPost * rPost && distSq > 1e-6) {
+          const dist = Math.sqrt(distSq);
+          const push = rPost - dist;
+          nlx += (pdx / dist) * push;
+          nlz += (pdz / dist) * push;
+        }
+      }
+      outX = wx + nlx * cos + nlz * sin;
+      outZ = wz - nlx * sin + nlz * cos;
+      continue;
+    }
+
+    const halfW = (p.customDimensions?.width ?? def.footprint[0]) * 0.5 * s;
+    const halfD = Math.max(0.18, (p.customDimensions?.length ?? def.footprint[2]) * 0.5) * s;
 
     if (isOpenDoor) {
-      // Clear center passage width (~1.16m) when door/gate is open
-      const clearHalf = (p.pieceId === 'picketGardenGate' ? 0.58 : 0.6) * s;
+      // Clear center passage width when door or gate is open
+      const clearHalf = (p.pieceId === 'rusticTimberGate' ? 0.92 : p.pieceId === 'picketGardenGate' ? 0.58 : 0.6) * s;
       if (Math.abs(lx) < clearHalf - radius * 0.35) {
         continue;
       }
