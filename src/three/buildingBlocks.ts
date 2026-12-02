@@ -179,80 +179,523 @@ function toDataTex(canvas: HTMLCanvasElement, repeatX = 1, repeatY = 1): THREE.C
   return tex;
 }
 
+/**
+ * Helper to draw an organic hand-carved plank polygon with rounded/chipped corners
+ * and wavy top/bottom edges so wood planks and shingles never look like rigid rectangles.
+ */
+function traceOrganicPlankPath(
+  target: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  seedPhase: number,
+  cornerRadius = 7,
+  edgeWaviness = 2.6
+): void {
+  const r = Math.min(cornerRadius, w * 0.22, h * 0.28);
+  const topSteps = Math.max(4, Math.round(w / 24));
+  const sideSteps = Math.max(2, Math.round(h / 22));
+
+  target.beginPath();
+  target.moveTo(x + r, y + Math.sin(seedPhase) * edgeWaviness * 0.5);
+
+  // Top wavy edge with subtle hand-hewn dips
+  for (let i = 1; i <= topSteps; i++) {
+    const t = i / topSteps;
+    const px = THREE.MathUtils.lerp(x + r, x + w - r, t);
+    const wave =
+      Math.sin(t * Math.PI * 2 + seedPhase) * edgeWaviness +
+      Math.cos(t * Math.PI * 4 - seedPhase * 1.3) * (edgeWaviness * 0.45);
+    target.lineTo(px, y + wave);
+  }
+
+  // Top-right rounded/chipped corner
+  const trY = y + Math.sin(Math.PI * 2 + seedPhase) * edgeWaviness;
+  target.quadraticCurveTo(x + w - r * 0.15, trY + r * 0.15, x + w, trY + r);
+
+  // Right wavy end
+  for (let i = 1; i <= sideSteps; i++) {
+    const t = i / sideSteps;
+    const py = THREE.MathUtils.lerp(y + r, y + h - r, t);
+    const wave = Math.sin(t * Math.PI * 2 + seedPhase * 1.7) * (edgeWaviness * 0.65);
+    target.lineTo(x + w + wave, py);
+  }
+
+  // Bottom-right rounded/chipped corner
+  target.quadraticCurveTo(x + w - r * 0.15, y + h - r * 0.15, x + w - r, y + h);
+
+  // Bottom wavy edge
+  for (let i = 1; i <= topSteps; i++) {
+    const t = i / topSteps;
+    const px = THREE.MathUtils.lerp(x + w - r, x + r, t);
+    const wave =
+      Math.sin(t * Math.PI * 2 + seedPhase + 2.1) * edgeWaviness +
+      Math.cos(t * Math.PI * 3 + seedPhase * 0.9) * (edgeWaviness * 0.45);
+    target.lineTo(px, y + h + wave);
+  }
+
+  // Bottom-left rounded/chipped corner
+  target.quadraticCurveTo(x + r * 0.15, y + h - r * 0.15, x, y + h - r);
+
+  // Left wavy end
+  for (let i = 1; i <= sideSteps; i++) {
+    const t = i / sideSteps;
+    const py = THREE.MathUtils.lerp(y + h - r, y + r, t);
+    const wave = Math.sin(t * Math.PI * 2 + seedPhase * 2.3) * (edgeWaviness * 0.65);
+    target.lineTo(x + wave, py);
+  }
+
+  // Top-left rounded/chipped corner
+  target.quadraticCurveTo(
+    x + r * 0.15,
+    y + r * 0.15,
+    x + r,
+    y + Math.sin(seedPhase) * edgeWaviness * 0.5
+  );
+  target.closePath();
+}
+
 function getTimberPlankTextures(): CachedMaterialTexturePair {
   const cached = extraMaterialTextures.get('timberPlank');
   if (cached) return cached;
-  const size = 256;
+  const size = 512;
   const [c, ctx] = makeCanvas(size);
   const [b, bCtx] = makeCanvas(size);
   const rand = mulberry32(4101);
+  const TAU = Math.PI * 2;
 
-  ctx.fillStyle = '#4B2E19';
+  // Deep recessed chink shadow base
+  ctx.fillStyle = '#2B180C';
   ctx.fillRect(0, 0, size, size);
-  bCtx.fillStyle = '#303030';
+  bCtx.fillStyle = '#1E1E1E';
   bCtx.fillRect(0, 0, size, size);
 
   const planks = 5;
   const ph = size / planks;
-  for (let p = 0; p < planks; p++) {
-    const y = p * ph + 2;
-    const h = ph - 4;
-    const baseR = 132 + Math.round((rand() - 0.5) * 26);
-    const baseG = 86 + Math.round((rand() - 0.5) * 18);
-    const baseB = 48 + Math.round((rand() - 0.5) * 12);
-    ctx.fillStyle = `rgb(${baseR}, ${baseG}, ${baseB})`;
-    ctx.fillRect(0, y, size, h);
-    bCtx.fillStyle = '#C8C8C8';
-    bCtx.fillRect(0, y, size, h);
 
-    // Longitudinal grain streaks
-    for (let g = 0; g < 22; g++) {
-      const gy = y + 3 + rand() * (h - 6);
-      const bright = rand() > 0.5;
-      ctx.strokeStyle = bright ? 'rgba(204, 152, 102, 0.28)' : 'rgba(56, 32, 16, 0.34)';
-      ctx.lineWidth = 1.2 + rand() * 1.4;
-      bCtx.strokeStyle = bright ? 'rgba(220,220,220,0.35)' : 'rgba(90,90,90,0.35)';
-      bCtx.lineWidth = ctx.lineWidth;
+  // Precompute wavy periodic seam profiles between planks (100% seamless in X and Y)
+  const seamProfiles: { p1: number; p2: number; p3: number; amp1: number; amp2: number }[] = [];
+  for (let p = 0; p < planks; p++) {
+    seamProfiles.push({
+      p1: rand() * TAU,
+      p2: rand() * TAU,
+      p3: rand() * TAU,
+      amp1: 2.8 + rand() * 2.6,
+      amp2: 1.4 + rand() * 1.8,
+    });
+  }
+  const evalSeamY = (pIdx: number, baseY: number, x: number): number => {
+    const prof = seamProfiles[((pIdx % planks) + planks) % planks];
+    const u = (x / size) * TAU;
+    return (
+      baseY +
+      Math.sin(u * 1 + prof.p1) * prof.amp1 +
+      Math.sin(u * 2 + prof.p2) * prof.amp2 +
+      Math.cos(u * 4 + prof.p3) * 1.1
+    );
+  };
+
+  for (let p = 0; p < planks; p++) {
+    const yTopBase = p * ph;
+    const yBotBase = (p + 1) * ph;
+    const baseR = 148 + Math.round((rand() - 0.5) * 22);
+    const baseG = 94 + Math.round((rand() - 0.5) * 16);
+    const baseB = 54 + Math.round((rand() - 0.5) * 12);
+
+    const steps = 64;
+    for (const oy of [-size, 0, size]) {
+      if (oy < 0 && yBotBase <= size) continue;
+      if (oy > 0 && yTopBase >= 0) continue;
+
+      // Vertical tonal gradient across plank face for sculpted rounded volume (Image 7)
+      const grad = ctx.createLinearGradient(0, yTopBase + oy, 0, yBotBase + oy);
+      grad.addColorStop(0.0, `rgb(${Math.min(255, baseR + 22)}, ${Math.min(255, baseG + 16)}, ${Math.min(255, baseB + 10)})`);
+      grad.addColorStop(0.22, `rgb(${baseR + 6}, ${baseG + 4}, ${baseB + 2})`);
+      grad.addColorStop(0.76, `rgb(${baseR - 8}, ${baseG - 6}, ${baseB - 4})`);
+      grad.addColorStop(1.0, `rgb(${Math.max(0, baseR - 28)}, ${Math.max(0, baseG - 20)}, ${Math.max(0, baseB - 14)})`);
+
+      const bGrad = bCtx.createLinearGradient(0, yTopBase + oy, 0, yBotBase + oy);
+      bGrad.addColorStop(0.0, '#D4D4D4');
+      bGrad.addColorStop(0.18, '#EFEFEF');
+      bGrad.addColorStop(0.82, '#C2C2C2');
+      bGrad.addColorStop(1.0, '#6E6E6E');
+
+      const traceBoard = (target: CanvasRenderingContext2D, insetTop: number, insetBot: number) => {
+        target.beginPath();
+        for (let s = 0; s <= steps; s++) {
+          const x = (s / steps) * size;
+          const sy = evalSeamY(p, yTopBase, x) + insetTop + oy;
+          if (s === 0) target.moveTo(x, sy);
+          else target.lineTo(x, sy);
+        }
+        for (let s = steps; s >= 0; s--) {
+          const x = (s / steps) * size;
+          const sy = evalSeamY(p + 1, yBotBase, x) - insetBot + oy;
+          target.lineTo(x, sy);
+        }
+        target.closePath();
+      };
+
+      traceBoard(ctx, 2.4, 2.6);
+      ctx.fillStyle = grad;
+      ctx.fill();
+
+      traceBoard(bCtx, 2.4, 2.6);
+      bCtx.fillStyle = bGrad;
+      bCtx.fill();
+
+      // Sunlit upper bevel highlight & lower shadow lip along wavy hand-hewn seam
+      ctx.strokeStyle = `rgba(${Math.min(255, baseR + 54)}, ${Math.min(255, baseG + 40)}, ${Math.min(255, baseB + 26)}, 0.62)`;
+      ctx.lineWidth = 2.2;
       ctx.beginPath();
-      ctx.moveTo(0, gy);
-      ctx.bezierCurveTo(size * 0.33, gy + (rand() - 0.5) * 5, size * 0.66, gy + (rand() - 0.5) * 5, size, gy);
+      for (let s = 0; s <= steps; s++) {
+        const x = (s / steps) * size;
+        const sy = evalSeamY(p, yTopBase, x) + 3.8 + oy;
+        if (s === 0) ctx.moveTo(x, sy);
+        else ctx.lineTo(x, sy);
+      }
       ctx.stroke();
-      bCtx.beginPath();
-      bCtx.moveTo(0, gy);
-      bCtx.lineTo(size, gy);
+    }
+
+    // Teardrop / eye-shaped knot inside plank (Image 1 & Image 7)
+    const hasKnot = p % 2 === 0 || rand() > 0.35;
+    const knotX = (0.18 + ((p * 0.37 + rand() * 0.14) % 0.64)) * size;
+    const knotY = yTopBase + ph * (0.42 + (rand() - 0.5) * 0.22);
+    const knotRx = 22 + rand() * 16;
+    const knotRy = 7.5 + rand() * 4.5;
+
+    // Flowing ribbon wood grain lines that part organically around the knot (periodic in X)
+    const ribbons = 6;
+    for (let r = 0; r < ribbons; r++) {
+      const frac = (r + 0.6) / (ribbons + 0.2);
+      const baseGy = yTopBase + 8 + frac * (ph - 16);
+      const ph1 = rand() * TAU;
+      const ph2 = rand() * TAU;
+      const amp1 = 2.0 + rand() * 2.5;
+      const amp2 = 1.0 + rand() * 1.6;
+      const ribbonW = 2.0 + rand() * 2.2;
+
+      const traceRibbon = (target: CanvasRenderingContext2D, yOffset: number) => {
+        target.beginPath();
+        for (let s = 0; s <= 64; s++) {
+          const x = (s / 64) * size;
+          const u = (x / size) * TAU;
+          let gy =
+            baseGy +
+            Math.sin(u * 1 + ph1) * amp1 +
+            Math.sin(u * 2 + ph2) * amp2 +
+            Math.cos(u * 3 - ph1) * 0.9;
+
+          if (hasKnot) {
+            // Periodic wrap distance to knot center
+            let dx = x - knotX;
+            if (dx > size * 0.5) dx -= size;
+            if (dx < -size * 0.5) dx += size;
+            const normX = dx / (knotRx * 1.65);
+            if (Math.abs(normX) < 1.0) {
+              const push = Math.pow(Math.cos(normX * Math.PI * 0.5), 1.6) * (knotRy + 4.5);
+              gy += baseGy < knotY ? -push : push;
+            }
+          }
+          gy += yOffset;
+          if (s === 0) target.moveTo(x, gy);
+          else target.lineTo(x, gy);
+        }
+      };
+
+      // Warm lighter rim highlight flanking the dark ribbon (Image 1 cartoon wood style)
+      traceRibbon(ctx, 1.8);
+      ctx.strokeStyle = `rgba(${Math.min(255, baseR + 52)}, ${Math.min(255, baseG + 38)}, ${Math.min(255, baseB + 24)}, 0.48)`;
+      ctx.lineWidth = ribbonW * 0.85;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+
+      traceRibbon(bCtx, 1.8);
+      bCtx.strokeStyle = 'rgba(235, 235, 235, 0.45)';
+      bCtx.lineWidth = ribbonW * 0.85;
+      bCtx.stroke();
+
+      // Deep rich wood grain ribbon
+      traceRibbon(ctx, 0);
+      ctx.strokeStyle = `rgba(${Math.max(0, baseR - 54)}, ${Math.max(0, baseG - 38)}, ${Math.max(0, baseB - 24)}, 0.62)`;
+      ctx.lineWidth = ribbonW;
+      ctx.stroke();
+
+      traceRibbon(bCtx, 0);
+      bCtx.strokeStyle = 'rgba(72, 72, 72, 0.55)';
+      bCtx.lineWidth = ribbonW;
       bCtx.stroke();
     }
 
-    // Iron nails at plank joint
-    const jointX = ((p * 97 + 42) % (size - 24)) + 12;
-    ctx.fillStyle = 'rgba(28, 20, 14, 0.85)';
-    ctx.fillRect(jointX, y, 2, h);
-    bCtx.fillStyle = '#242424';
-    bCtx.fillRect(jointX, y, 2, h);
-    for (const ny of [y + h * 0.28, y + h * 0.72]) {
-      ctx.fillStyle = '#2B2F36';
-      ctx.beginPath();
-      ctx.arc(jointX - 7, ny, 2.2, 0, Math.PI * 2);
-      ctx.arc(jointX + 8, ny, 2.2, 0, Math.PI * 2);
-      ctx.fill();
+    if (hasKnot) {
+      for (const ox of [-size, 0, size]) {
+        if (ox < 0 && knotX + knotRx * 1.5 <= size) continue;
+        if (ox > 0 && knotX - knotRx * 1.5 >= 0) continue;
+        const kx = knotX + ox;
+
+        // Teardrop / eye-shaped stylized knot (Image 1)
+        const drawEyeKnot = (target: CanvasRenderingContext2D, scale: number) => {
+          const rx = knotRx * scale;
+          const ry = knotRy * scale;
+          target.beginPath();
+          target.moveTo(kx - rx, knotY);
+          target.quadraticCurveTo(kx, knotY - ry * 1.35, kx + rx, knotY);
+          target.quadraticCurveTo(kx, knotY + ry * 1.35, kx - rx, knotY);
+          target.closePath();
+        };
+
+        // Light rim around knot
+        drawEyeKnot(ctx, 1.15);
+        ctx.strokeStyle = `rgba(${Math.min(255, baseR + 54)}, ${Math.min(255, baseG + 40)}, ${Math.min(255, baseB + 26)}, 0.55)`;
+        ctx.lineWidth = 2.0;
+        ctx.stroke();
+
+        // Dark outer knot ring
+        drawEyeKnot(ctx, 1.0);
+        ctx.fillStyle = `rgba(${Math.max(0, baseR - 48)}, ${Math.max(0, baseG - 34)}, ${Math.max(0, baseB - 20)}, 0.72)`;
+        ctx.fill();
+
+        // Warm inner eye core
+        drawEyeKnot(ctx, 0.58);
+        ctx.fillStyle = `rgb(${baseR + 10}, ${baseG + 6}, ${baseB + 4})`;
+        ctx.fill();
+        ctx.strokeStyle = `rgba(${Math.min(255, baseR + 48)}, ${Math.min(255, baseG + 34)}, ${Math.min(255, baseB + 22)}, 0.5)`;
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+
+        drawEyeKnot(bCtx, 1.0);
+        bCtx.fillStyle = 'rgba(78, 78, 78, 0.65)';
+        bCtx.fill();
+        drawEyeKnot(bCtx, 0.58);
+        bCtx.fillStyle = 'rgba(210, 210, 210, 0.65)';
+        bCtx.fill();
+      }
     }
+
+    // Subtle hand-carved vertical board end joint with rounded corners
+    const jointX = ((p * 173 + 84) % (size - 64)) + 32;
+    const topY = evalSeamY(p, yTopBase, jointX) + 2;
+    const botY = evalSeamY(p + 1, yBotBase, jointX) - 2;
+    ctx.strokeStyle = 'rgba(32, 18, 9, 0.82)';
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.moveTo(jointX, topY);
+    ctx.quadraticCurveTo(jointX + (rand() - 0.5) * 4, (topY + botY) * 0.5, jointX, botY);
+    ctx.stroke();
+
+    ctx.strokeStyle = `rgba(${Math.min(255, baseR + 48)}, ${Math.min(255, baseG + 34)}, ${Math.min(255, baseB + 22)}, 0.5)`;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(jointX + 2.4, topY + 2);
+    ctx.quadraticCurveTo(jointX + 2.4 + (rand() - 0.5) * 4, (topY + botY) * 0.5, jointX + 2.4, botY - 2);
+    ctx.stroke();
+
+    bCtx.strokeStyle = '#202020';
+    bCtx.lineWidth = 3.5;
+    bCtx.beginPath();
+    bCtx.moveTo(jointX, topY);
+    bCtx.lineTo(jointX, botY);
+    bCtx.stroke();
   }
+
   const pair = { map: toColorTex(c), bump: toDataTex(b) };
   extraMaterialTextures.set('timberPlank', pair);
+  return pair;
+}
+
+/**
+ * Continuous seamless stylized wood grain texture (modeled on Reference Images 1, 3 & 6)
+ * used for poles, columns, posts, market stall frames, shop carts, and table legs
+ * via createDarkWoodMaterial().
+ */
+function getStylizedBeamWoodTextures(): CachedMaterialTexturePair {
+  const cached = extraMaterialTextures.get('stylizedBeamWood');
+  if (cached) return cached;
+  const size = 512;
+  const [c, ctx] = makeCanvas(size);
+  const [b, bCtx] = makeCanvas(size);
+  const rand = mulberry32(4199);
+  const TAU = Math.PI * 2;
+
+  // Warm medium-brown wood base (tinted by material.color)
+  ctx.fillStyle = '#B87844';
+  ctx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#888888';
+  bCtx.fillRect(0, 0, size, size);
+
+  // Subtle organic periodic wood tone mottling
+  const img = ctx.getImageData(0, 0, size, size);
+  const bImg = bCtx.getImageData(0, 0, size, size);
+  const d = img.data;
+  const bd = bImg.data;
+  for (let y = 0; y < size; y++) {
+    const v = (y / size) * TAU;
+    for (let x = 0; x < size; x++) {
+      const u = (x / size) * TAU;
+      const wave =
+        Math.sin(v * 3 + Math.sin(u * 1) * 0.8) * 10 +
+        Math.cos(v * 6 - Math.cos(u * 2) * 0.6) * 6;
+      const idx = (y * size + x) * 4;
+      d[idx] = THREE.MathUtils.clamp(Math.round(186 + wave), 0, 255);
+      d[idx + 1] = THREE.MathUtils.clamp(Math.round(124 + wave * 0.72), 0, 255);
+      d[idx + 2] = THREE.MathUtils.clamp(Math.round(74 + wave * 0.48), 0, 255);
+      d[idx + 3] = 255;
+
+      const bv = THREE.MathUtils.clamp(Math.round(142 + wave * 2.2), 0, 255);
+      bd[idx] = bv;
+      bd[idx + 1] = bv;
+      bd[idx + 2] = bv;
+      bd[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  bCtx.putImageData(bImg, 0, 0);
+
+  // Teardrop / eye-shaped knots scattered organically (wrapped across tile borders)
+  const knots: { x: number; y: number; rx: number; ry: number }[] = [
+    { x: size * 0.24, y: size * 0.22, rx: 38, ry: 13 },
+    { x: size * 0.72, y: size * 0.48, rx: 44, ry: 15 },
+    { x: size * 0.42, y: size * 0.78, rx: 36, ry: 12 },
+    { x: size * 0.86, y: size * 0.16, rx: 30, ry: 11 },
+  ];
+
+  // Flowing ribbon grain bands with warm light rim highlights (Image 1 & Image 3)
+  const ribbonCount = 22;
+  for (let i = 0; i < ribbonCount; i++) {
+    const baseY = ((i + 0.5) / ribbonCount) * size;
+    const p1 = rand() * TAU;
+    const p2 = rand() * TAU;
+    const amp1 = 4.5 + rand() * 4.5;
+    const amp2 = 2.0 + rand() * 2.8;
+    const lw = 3.2 + rand() * 3.4;
+
+    const traceRibbon = (target: CanvasRenderingContext2D, oy: number, dyOffset: number) => {
+      target.beginPath();
+      for (let s = 0; s <= 72; s++) {
+        const x = (s / 72) * size;
+        const u = (x / size) * TAU;
+        let y =
+          baseY +
+          Math.sin(u * 1 + p1) * amp1 +
+          Math.sin(u * 2 + p2) * amp2 +
+          Math.cos(u * 3 - p1) * 1.4;
+
+        for (const k of knots) {
+          let dx = x - k.x;
+          if (dx > size * 0.5) dx -= size;
+          if (dx < -size * 0.5) dx += size;
+          let dy = baseY - k.y;
+          if (dy > size * 0.5) dy -= size;
+          if (dy < -size * 0.5) dy += size;
+
+          const nx = dx / (k.rx * 1.75);
+          const ny = dy / (k.ry * 3.2);
+          if (Math.abs(nx) < 1.0 && Math.abs(ny) < 1.0) {
+            const push =
+              Math.pow(Math.cos(nx * Math.PI * 0.5), 1.6) *
+              (1 - Math.abs(ny) * 0.65) *
+              (k.ry + 6.5);
+            y += dy < 0 ? -push : push;
+          }
+        }
+        const py = y + oy + dyOffset;
+        if (s === 0) target.moveTo(x, py);
+        else target.lineTo(x, py);
+      }
+    };
+
+    for (const oy of [-size, 0, size]) {
+      if (oy < 0 && baseY + 32 <= size) continue;
+      if (oy > 0 && baseY - 32 >= 0) continue;
+
+      // Crisp warm cartoon highlight flanking the ribbon (Image 1)
+      traceRibbon(ctx, oy, lw * 0.62);
+      ctx.strokeStyle = 'rgba(236, 178, 122, 0.62)';
+      ctx.lineWidth = lw * 0.65;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+
+      traceRibbon(bCtx, oy, lw * 0.62);
+      bCtx.strokeStyle = 'rgba(235, 235, 235, 0.55)';
+      bCtx.lineWidth = lw * 0.65;
+      bCtx.stroke();
+
+      // Deep warm umber grain ribbon
+      traceRibbon(ctx, oy, 0);
+      ctx.strokeStyle = 'rgba(116, 62, 28, 0.76)';
+      ctx.lineWidth = lw;
+      ctx.stroke();
+
+      traceRibbon(bCtx, oy, 0);
+      bCtx.strokeStyle = 'rgba(58, 58, 58, 0.72)';
+      bCtx.lineWidth = lw;
+      bCtx.stroke();
+    }
+  }
+
+  // Draw the stylized eye-shaped heartwood knots with bright rim & dark ring (Image 1 & Image 3)
+  for (const k of knots) {
+    for (const ox of [-size, 0, size]) {
+      for (const oy of [-size, 0, size]) {
+        const kx = k.x + ox;
+        const ky = k.y + oy;
+        if (kx < -k.rx * 2 || kx > size + k.rx * 2 || ky < -k.ry * 2 || ky > size + k.ry * 2) {
+          continue;
+        }
+        const drawEye = (target: CanvasRenderingContext2D, sc: number) => {
+          const rx = k.rx * sc;
+          const ry = k.ry * sc;
+          target.beginPath();
+          target.moveTo(kx - rx, ky);
+          target.quadraticCurveTo(kx, ky - ry * 1.38, kx + rx, ky);
+          target.quadraticCurveTo(kx, ky + ry * 1.38, kx - rx, ky);
+          target.closePath();
+        };
+
+        drawEye(ctx, 1.16);
+        ctx.strokeStyle = 'rgba(238, 182, 126, 0.65)';
+        ctx.lineWidth = 2.4;
+        ctx.stroke();
+
+        drawEye(ctx, 1.0);
+        ctx.fillStyle = 'rgba(114, 60, 26, 0.82)';
+        ctx.fill();
+
+        drawEye(ctx, 0.56);
+        ctx.fillStyle = '#C6844E';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(238, 182, 126, 0.6)';
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+
+        drawEye(bCtx, 1.0);
+        bCtx.fillStyle = 'rgba(56, 56, 56, 0.75)';
+        bCtx.fill();
+        drawEye(bCtx, 0.56);
+        bCtx.fillStyle = 'rgba(212, 212, 212, 0.75)';
+        bCtx.fill();
+      }
+    }
+  }
+
+  const pair = { map: toColorTex(c), bump: toDataTex(b) };
+  extraMaterialTextures.set('stylizedBeamWood', pair);
   return pair;
 }
 
 function getRoundLogsTextures(): CachedMaterialTexturePair {
   const cached = extraMaterialTextures.get('roundLogs');
   if (cached) return cached;
-  const size = 256;
+  const size = 512;
   const [c, ctx] = makeCanvas(size);
   const [b, bCtx] = makeCanvas(size);
   const rand = mulberry32(4202);
+  const TAU = Math.PI * 2;
 
-  ctx.fillStyle = '#332012';
+  ctx.fillStyle = '#2B180B';
   ctx.fillRect(0, 0, size, size);
-  bCtx.fillStyle = '#222222';
+  bCtx.fillStyle = '#1E1E1E';
   bCtx.fillRect(0, 0, size, size);
 
   const logs = 4;
@@ -260,31 +703,62 @@ function getRoundLogsTextures(): CachedMaterialTexturePair {
   for (let l = 0; l < logs; l++) {
     const y0 = l * lh;
     const grad = ctx.createLinearGradient(0, y0, 0, y0 + lh);
-    const tone = Math.round((rand() - 0.5) * 14);
-    grad.addColorStop(0.0, '#362112');
-    grad.addColorStop(0.18, `rgb(${112 + tone}, ${72 + tone}, ${42})`);
-    grad.addColorStop(0.45, `rgb(${138 + tone}, ${90 + tone}, ${52})`);
-    grad.addColorStop(0.82, `rgb(${84 + tone}, ${52 + tone}, ${30})`);
-    grad.addColorStop(1.0, '#2C1A0E');
+    const tone = Math.round((rand() - 0.5) * 16);
+    grad.addColorStop(0.0, '#2C180B');
+    grad.addColorStop(0.14, `rgb(${122 + tone}, ${78 + tone}, ${44})`);
+    grad.addColorStop(0.42, `rgb(${156 + tone}, ${102 + tone}, ${60})`);
+    grad.addColorStop(0.84, `rgb(${92 + tone}, ${56 + tone}, ${32})`);
+    grad.addColorStop(1.0, '#241308');
     ctx.fillStyle = grad;
     ctx.fillRect(0, y0, size, lh);
 
     const bGrad = bCtx.createLinearGradient(0, y0, 0, y0 + lh);
-    bGrad.addColorStop(0.0, '#282828');
-    bGrad.addColorStop(0.45, '#EAEAEA');
-    bGrad.addColorStop(1.0, '#282828');
+    bGrad.addColorStop(0.0, '#242424');
+    bGrad.addColorStop(0.42, '#F2F2F2');
+    bGrad.addColorStop(1.0, '#242424');
     bCtx.fillStyle = bGrad;
     bCtx.fillRect(0, y0, size, lh);
 
-    // Rustic bark grain lines
-    for (let g = 0; g < 26; g++) {
-      const gy = y0 + 6 + rand() * (lh - 12);
-      ctx.strokeStyle = rand() > 0.4 ? 'rgba(42, 24, 12, 0.36)' : 'rgba(176, 124, 80, 0.22)';
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      ctx.moveTo(0, gy);
-      ctx.lineTo(size, gy + (rand() - 0.5) * 4);
+    // Stylized flowing wood grain ribbons & eye knots along each rounded log
+    const knotX = (0.22 + ((l * 0.41) % 0.58)) * size;
+    const knotY = y0 + lh * 0.46;
+    for (let g = 0; g < 8; g++) {
+      const baseGy = y0 + 10 + (g / 7) * (lh - 20);
+      const ph = rand() * TAU;
+      const amp = 2.5 + rand() * 3.0;
+      const traceLogGrain = (target: CanvasRenderingContext2D, dy: number) => {
+        target.beginPath();
+        for (let s = 0; s <= 64; s++) {
+          const x = (s / 64) * size;
+          const u = (x / size) * TAU;
+          let gy = baseGy + Math.sin(u * 1 + ph) * amp + Math.cos(u * 2 - ph) * (amp * 0.5);
+          let dx = x - knotX;
+          if (dx > size * 0.5) dx -= size;
+          if (dx < -size * 0.5) dx += size;
+          const nx = dx / 42;
+          if (Math.abs(nx) < 1.0) {
+            const push = Math.pow(Math.cos(nx * Math.PI * 0.5), 1.5) * 9;
+            gy += baseGy < knotY ? -push : push;
+          }
+          if (s === 0) target.moveTo(x, gy + dy);
+          else target.lineTo(x, gy + dy);
+        }
+      };
+
+      traceLogGrain(ctx, 1.6);
+      ctx.strokeStyle = 'rgba(214, 156, 102, 0.38)';
+      ctx.lineWidth = 1.8;
       ctx.stroke();
+
+      traceLogGrain(ctx, 0);
+      ctx.strokeStyle = 'rgba(46, 24, 10, 0.52)';
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+
+      traceLogGrain(bCtx, 0);
+      bCtx.strokeStyle = 'rgba(64, 64, 64, 0.48)';
+      bCtx.lineWidth = 2.4;
+      bCtx.stroke();
     }
   }
   const pair = { map: toColorTex(c), bump: toDataTex(b) };
@@ -499,55 +973,138 @@ function getWattlePlasterTextures(): CachedMaterialTexturePair {
 function getWeatheredSlatsTextures(): CachedMaterialTexturePair {
   const cached = extraMaterialTextures.get('weatheredSlats');
   if (cached) return cached;
-  const size = 256;
+  const size = 512;
   const [c, ctx] = makeCanvas(size);
   const [b, bCtx] = makeCanvas(size);
   const rand = mulberry32(4707);
+  const TAU = Math.PI * 2;
 
-  ctx.fillStyle = '#38312A';
+  // Deep recessed seam base (modeled on Reference Images 6 & 7)
+  ctx.fillStyle = '#241810';
   ctx.fillRect(0, 0, size, size);
-  bCtx.fillStyle = '#242424';
+  bCtx.fillStyle = '#1C1C1C';
   bCtx.fillRect(0, 0, size, size);
 
-  const slats = 7;
+  const slats = 6;
   const sh = size / slats;
-  for (let s = 0; s < slats; s++) {
-    const y = s * sh + 2;
-    const h = sh - 4;
-    const base = 108 + Math.round((rand() - 0.5) * 28);
-    const warm = Math.round((rand() - 0.5) * 14);
-    ctx.fillStyle = `rgb(${base + 12 + warm}, ${base + 4 + Math.round(warm * 0.5)}, ${base - 8})`;
-    ctx.fillRect(0, y, size, h);
-    bCtx.fillStyle = `rgb(${175 + Math.round(rand() * 35)}, ${175 + Math.round(rand() * 35)}, ${175 + Math.round(rand() * 35)})`;
-    bCtx.fillRect(0, y, size, h);
+  const seamPhases = Array.from({ length: slats }, () => ({
+    p1: rand() * TAU,
+    p2: rand() * TAU,
+    a1: 2.6 + rand() * 2.4,
+    a2: 1.5 + rand() * 1.8,
+  }));
+  const seamAt = (idx: number, baseY: number, x: number): number => {
+    const sp = seamPhases[((idx % slats) + slats) % slats];
+    const u = (x / size) * TAU;
+    return baseY + Math.sin(u * 1 + sp.p1) * sp.a1 + Math.cos(u * 3 + sp.p2) * sp.a2;
+  };
 
-    // Sun-bleached streaks & dark split checks
-    for (let g = 0; g < 18; g++) {
-      const gy = y + 2 + rand() * (h - 4);
-      const isSilver = rand() > 0.42;
-      ctx.strokeStyle = isSilver ? 'rgba(182, 174, 160, 0.28)' : 'rgba(42, 34, 26, 0.34)';
-      ctx.lineWidth = 1 + rand() * 1.3;
-      bCtx.strokeStyle = isSilver ? 'rgba(218,218,218,0.28)' : 'rgba(65,65,65,0.35)';
-      bCtx.lineWidth = ctx.lineWidth;
+  for (let s = 0; s < slats; s++) {
+    const y0 = s * sh;
+    const y1 = (s + 1) * sh;
+    const base = 116 + Math.round((rand() - 0.5) * 24);
+    const warm = 14 + Math.round((rand() - 0.5) * 14);
+    const rCol = base + warm;
+    const gCol = base - 4 + Math.round(warm * 0.45);
+    const bCol = base - 22;
+
+    for (const oy of [-size, 0, size]) {
+      if (oy < 0 && y1 <= size) continue;
+      if (oy > 0 && y0 >= 0) continue;
+
+      const grad = ctx.createLinearGradient(0, y0 + oy, 0, y1 + oy);
+      grad.addColorStop(0.0, `rgb(${Math.min(255, rCol + 18)}, ${Math.min(255, gCol + 14)}, ${Math.min(255, bCol + 10)})`);
+      grad.addColorStop(0.5, `rgb(${rCol}, ${gCol}, ${bCol})`);
+      grad.addColorStop(1.0, `rgb(${Math.max(0, rCol - 24)}, ${Math.max(0, gCol - 18)}, ${Math.max(0, bCol - 12)})`);
+
       ctx.beginPath();
-      ctx.moveTo(0, gy);
-      ctx.lineTo(size, gy + (rand() - 0.5) * 3);
-      ctx.stroke();
       bCtx.beginPath();
-      bCtx.moveTo(0, gy);
-      bCtx.lineTo(size, gy);
-      bCtx.stroke();
+      for (let i = 0; i <= 64; i++) {
+        const x = (i / 64) * size;
+        const sy = seamAt(s, y0, x) + 2.4 + oy;
+        if (i === 0) {
+          ctx.moveTo(x, sy);
+          bCtx.moveTo(x, sy);
+        } else {
+          ctx.lineTo(x, sy);
+          bCtx.lineTo(x, sy);
+        }
+      }
+      for (let i = 64; i >= 0; i--) {
+        const x = (i / 64) * size;
+        const sy = seamAt(s + 1, y1, x) - 2.6 + oy;
+        ctx.lineTo(x, sy);
+        bCtx.lineTo(x, sy);
+      }
+      ctx.closePath();
+      bCtx.closePath();
+      ctx.fillStyle = grad;
+      ctx.fill();
+
+      const bv = 168 + Math.round(rand() * 38);
+      bCtx.fillStyle = `rgb(${bv}, ${bv}, ${bv})`;
+      bCtx.fill();
     }
 
-    // Slat end seam + oxidized nail dots
-    const seamX = ((s * 83 + 56) % (size - 28)) + 14;
-    ctx.fillStyle = 'rgba(28, 22, 18, 0.8)';
-    ctx.fillRect(seamX, y, 2, h);
-    ctx.fillStyle = '#2B2B2D';
-    ctx.beginPath();
-    ctx.arc(seamX - 6, y + h * 0.5, 2, 0, Math.PI * 2);
-    ctx.arc(seamX + 7, y + h * 0.5, 2, 0, Math.PI * 2);
-    ctx.fill();
+    // Curly / looping heartwood grain figure inside each slat (Image 6 & Image 7)
+    const loopCount = 2 + (s % 2);
+    for (let l = 0; l < loopCount; l++) {
+      const lx = ((l + 0.35 + rand() * 0.3) / loopCount) * size;
+      const ly = y0 + sh * (0.48 + (rand() - 0.5) * 0.16);
+      const lrx = 34 + rand() * 28;
+      const lry = sh * (0.22 + rand() * 0.12);
+      for (const ox of [-size, 0, size]) {
+        if (ox < 0 && lx + lrx * 1.4 <= size) continue;
+        if (ox > 0 && lx - lrx * 1.4 >= 0) continue;
+        for (let ring = 1; ring <= 2; ring++) {
+          const sc = ring * 0.55;
+          ctx.strokeStyle =
+            ring === 1
+              ? `rgba(${Math.max(0, rCol - 44)}, ${Math.max(0, gCol - 34)}, ${Math.max(0, bCol - 24)}, 0.48)`
+              : `rgba(${Math.min(255, rCol + 42)}, ${Math.min(255, gCol + 32)}, ${Math.min(255, bCol + 22)}, 0.38)`;
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.ellipse(lx + ox, ly, lrx * sc, lry * sc, (rand() - 0.5) * 0.08, 0, TAU);
+          ctx.stroke();
+        }
+      }
+    }
+
+    // Longitudinal wavy wood grain grooves with sunlit edge highlights
+    for (let g = 0; g < 6; g++) {
+      const baseGy = y0 + 7 + (g / 5) * (sh - 14);
+      const p1 = rand() * TAU;
+      const p2 = rand() * TAU;
+      const amp = 1.8 + rand() * 2.2;
+      const traceGrain = (target: CanvasRenderingContext2D, dy: number) => {
+        target.beginPath();
+        for (let i = 0; i <= 64; i++) {
+          const x = (i / 64) * size;
+          const u = (x / size) * TAU;
+          const gy =
+            baseGy +
+            Math.sin(u * 1 + p1) * amp +
+            Math.sin(u * 3 + p2) * (amp * 0.45) +
+            dy;
+          if (i === 0) target.moveTo(x, gy);
+          else target.lineTo(x, gy);
+        }
+      };
+      traceGrain(ctx, 1.4);
+      ctx.strokeStyle = `rgba(${Math.min(255, rCol + 46)}, ${Math.min(255, gCol + 36)}, ${Math.min(255, bCol + 24)}, 0.42)`;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      traceGrain(ctx, 0);
+      ctx.strokeStyle = `rgba(${Math.max(0, rCol - 48)}, ${Math.max(0, gCol - 36)}, ${Math.max(0, bCol - 24)}, 0.55)`;
+      ctx.lineWidth = 1.9;
+      ctx.stroke();
+
+      traceGrain(bCtx, 0);
+      bCtx.strokeStyle = 'rgba(68, 68, 68, 0.48)';
+      bCtx.lineWidth = 1.9;
+      bCtx.stroke();
+    }
   }
 
   const pair = { map: toColorTex(c), bump: toDataTex(b) };
@@ -662,49 +1219,250 @@ function getClayTileTextures(): CachedMaterialTexturePair {
   return pair;
 }
 
+/**
+ * Hand-hewn organic staggered wood shingle / roof plank texture (Blacksmith & shingled roofs)
+ * Modeled directly on Reference Image 5 (tm5v5iyxvd71.webp) & Image 2:
+ * - Less squared, rounded/chipped plank corners & wavy hand-carved top/bottom edges
+ * - Varied alternating staggered plank lengths with deep dark recessed joints
+ * - Warm sunlit beveled edge highlights, curved wood grain grooves, swirl knots & carved nicks
+ * - 100% seamless across all tile boundaries
+ */
 function getWoodShingleTextures(): CachedMaterialTexturePair {
   const cached = extraMaterialTextures.get('woodShingle');
   if (cached) return cached;
-  const size = 256;
+  const size = 512;
   const [c, ctx] = makeCanvas(size);
   const [b, bCtx] = makeCanvas(size);
   const rand = mulberry32(5010);
 
-  ctx.fillStyle = '#3B281A';
+  // Deep recessed joint shadow base
+  ctx.fillStyle = '#241308';
   ctx.fillRect(0, 0, size, size);
-  bCtx.fillStyle = '#2A2A2A';
+  bCtx.fillStyle = '#1A1A1A';
   bCtx.fillRect(0, 0, size, size);
 
-  const rows = 6;
-  const cols = 5;
+  const rows = 7;
   const rh = size / rows;
-  const cw = size / cols;
+  // Staggered organic plank width fractions per row (sums to 1.0 so horizontal wrap is exact)
+  const rowSplits: number[][] = [
+    [0.38, 0.62],
+    [0.58, 0.42],
+    [0.31, 0.69],
+    [0.44, 0.56],
+    [0.35, 0.65],
+    [0.64, 0.36],
+    [0.37, 0.63],
+  ];
+
   for (let r = 0; r < rows; r++) {
-    const off = (r % 2) * (cw * 0.5);
-    const y = r * rh;
-    for (let col = -1; col <= cols; col++) {
-      const x = col * cw + off + 1;
-      const w = cw - 3;
-      const h = rh - 3;
-      const tone = Math.round((rand() - 0.5) * 28);
-      ctx.fillStyle = `rgb(${118 + tone}, ${84 + Math.round(tone * 0.7)}, ${56 + Math.round(tone * 0.5)})`;
-      ctx.fillRect(x, y + 1, w, h);
+    const yBase = r * rh;
+    const splits = rowSplits[r % rowSplits.length];
+    const rowShift = ((r * 0.19) % 1.0) * size;
+    let curX = rowShift;
 
-      const bVal = 155 + Math.round(rand() * 55);
-      bCtx.fillStyle = `rgb(${bVal}, ${bVal}, ${bVal})`;
-      bCtx.fillRect(x, y + 1, w, h);
+    for (let p = 0; p < splits.length; p++) {
+      const spanW = splits[p] * size;
+      const gapX = 5.5;
+      const gapY = 5.0;
+      const plankW = spanW - gapX;
+      const plankH = rh - gapY;
+      const px0 = curX + gapX * 0.5;
+      const py0 = yBase + gapY * 0.5;
+      curX += spanW;
 
-      for (let g = 0; g < 6; g++) {
-        const gx = x + 4 + rand() * (w - 8);
-        ctx.strokeStyle = rand() > 0.5 ? 'rgba(60, 38, 22, 0.35)' : 'rgba(164, 126, 88, 0.22)';
-        ctx.lineWidth = 1.1;
-        ctx.beginPath();
-        ctx.moveTo(gx, y + 2);
-        ctx.lineTo(gx + (rand() - 0.5) * 2, y + h);
-        ctx.stroke();
+      const phase = rand() * Math.PI * 2;
+      const tone = Math.round((rand() - 0.5) * 18);
+      const baseR = 132 + tone;
+      const baseG = 78 + Math.round(tone * 0.68);
+      const baseB = 40 + Math.round(tone * 0.45);
+      const bumpBase = 172 + Math.round((rand() - 0.5) * 32);
+
+      const hasSwirl = (r + p) % 2 === 0;
+      const swirlFracX = 0.25 + rand() * 0.5;
+      const swirlFracY = 0.38 + rand() * 0.28;
+      const hasEdgeRing = (r + p) % 3 === 1;
+      const ringAtTop = rand() > 0.5;
+      const ringFracX = 0.3 + rand() * 0.45;
+      const hasNick = rand() > 0.25;
+      const nickFracX = 0.22 + rand() * 0.56;
+      const nickFracY = 0.25 + rand() * 0.5;
+
+      // Pre-roll 3 curved internal wood grain grooves per plank
+      const grooves = Array.from({ length: 3 }, (_, gi) => ({
+        yFrac: 0.22 + (gi / 2) * 0.56 + (rand() - 0.5) * 0.08,
+        xStartFrac: 0.05 + rand() * 0.12,
+        xEndFrac: 0.84 + rand() * 0.11,
+        arch1: (rand() - 0.5) * 14,
+        arch2: (rand() - 0.5) * 14,
+        lw: 2.2 + rand() * 1.4,
+      }));
+
+      for (const ox of [-size, 0, size]) {
+        for (const oy of [-size, 0, size]) {
+          const x = (px0 % size) + ox;
+          const y = py0 + oy;
+          if (x + plankW < -8 || x > size + 8 || y + plankH < -8 || y > size + 8) continue;
+
+          // 1. Soft dark drop-shadow in the recessed joint around the organic plank
+          traceOrganicPlankPath(ctx, x + 2, y + 2.5, plankW, plankH, phase, 9, 2.6);
+          ctx.fillStyle = 'rgba(20, 10, 4, 0.78)';
+          ctx.fill();
+
+          // 2. Sculpted warm brown plank body with subtle vertical bevel gradient
+          const grad = ctx.createLinearGradient(x, y, x, y + plankH);
+          grad.addColorStop(0.0, `rgb(${Math.min(255, baseR + 18)}, ${Math.min(255, baseG + 12)}, ${Math.min(255, baseB + 8)})`);
+          grad.addColorStop(0.2, `rgb(${baseR + 4}, ${baseG + 2}, ${baseB + 1})`);
+          grad.addColorStop(0.82, `rgb(${baseR - 6}, ${baseG - 4}, ${baseB - 2})`);
+          grad.addColorStop(1.0, `rgb(${Math.max(0, baseR - 24)}, ${Math.max(0, baseG - 16)}, ${Math.max(0, baseB - 10)})`);
+
+          traceOrganicPlankPath(ctx, x, y, plankW, plankH, phase, 8.5, 2.5);
+          ctx.fillStyle = grad;
+          ctx.fill();
+
+          // Inner warm sunlit bevel highlight along top & left rounded edges (Image 5)
+          ctx.save();
+          ctx.clip();
+
+          ctx.strokeStyle = `rgba(${Math.min(255, baseR + 58)}, ${Math.min(255, baseG + 42)}, ${Math.min(255, baseB + 26)}, 0.58)`;
+          ctx.lineWidth = 4.2;
+          traceOrganicPlankPath(ctx, x + 2.2, y + 2.4, plankW - 1.5, plankH - 1.5, phase, 8, 2.4);
+          ctx.stroke();
+
+          // Lower/right inner bevel shadow
+          ctx.strokeStyle = 'rgba(38, 18, 7, 0.55)';
+          ctx.lineWidth = 4.0;
+          traceOrganicPlankPath(ctx, x - 2.0, y - 2.2, plankW - 0.5, plankH - 0.5, phase, 8, 2.4);
+          ctx.stroke();
+
+          // 3. Curved sculpted wood grain grooves inside the plank (dark groove + lower light bevel lip)
+          for (const gr of grooves) {
+            const gx0 = x + plankW * gr.xStartFrac;
+            const gx1 = x + plankW * gr.xEndFrac;
+            const gy = y + plankH * gr.yFrac;
+            const cx1 = THREE.MathUtils.lerp(gx0, gx1, 0.33);
+            const cx2 = THREE.MathUtils.lerp(gx0, gx1, 0.67);
+
+            // Warm highlight lip just below the groove
+            ctx.strokeStyle = `rgba(${Math.min(255, baseR + 54)}, ${Math.min(255, baseG + 38)}, ${Math.min(255, baseB + 24)}, 0.52)`;
+            ctx.lineWidth = gr.lw * 0.85;
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.moveTo(gx0, gy + 2.0);
+            ctx.bezierCurveTo(cx1, gy + gr.arch1 + 2.0, cx2, gy + gr.arch2 + 2.0, gx1, gy + 1.5);
+            ctx.stroke();
+
+            // Deep dark carved grain groove
+            ctx.strokeStyle = 'rgba(54, 28, 12, 0.78)';
+            ctx.lineWidth = gr.lw;
+            ctx.beginPath();
+            ctx.moveTo(gx0, gy);
+            ctx.bezierCurveTo(cx1, gy + gr.arch1, cx2, gy + gr.arch2, gx1, gy - 0.5);
+            ctx.stroke();
+          }
+
+          // 4. Stylized spiral wood curl / swirl knot (Image 5 rows 1, 3, 6)
+          if (hasSwirl) {
+            const sx = x + plankW * swirlFracX;
+            const sy = y + plankH * swirlFracY;
+            for (const [dy, colStr, lw] of [
+              [1.6, `rgba(${Math.min(255, baseR + 54)}, ${Math.min(255, baseG + 38)}, ${Math.min(255, baseB + 24)}, 0.5)`, 1.8],
+              [0, 'rgba(54, 28, 12, 0.78)', 2.3],
+            ] as [number, string, number][]) {
+              ctx.strokeStyle = colStr;
+              ctx.lineWidth = lw;
+              ctx.lineCap = 'round';
+              ctx.beginPath();
+              for (let s = 0; s <= 22; s++) {
+                const t = s / 22;
+                const ang = t * Math.PI * 2.8 + phase;
+                const radX = t * 14;
+                const radY = t * 8.5;
+                const px = sx + Math.cos(ang) * radX;
+                const py = sy + Math.sin(ang) * radY + dy;
+                if (s === 0) ctx.moveTo(px, py);
+                else ctx.lineTo(px, py);
+              }
+              ctx.stroke();
+            }
+          }
+
+          // 5. Partial concentric knot ring at plank edge (Image 5 rows 4 & 7)
+          if (hasEdgeRing) {
+            const rx = x + plankW * ringFracX;
+            const ry = ringAtTop ? y + 1 : y + plankH - 1;
+            for (const rad of [12, 22]) {
+              ctx.strokeStyle = `rgba(${Math.min(255, baseR + 52)}, ${Math.min(255, baseG + 36)}, ${Math.min(255, baseB + 22)}, 0.45)`;
+              ctx.lineWidth = 1.8;
+              ctx.beginPath();
+              ctx.ellipse(rx, ry + 1.6, rad * 1.45, rad * 0.72, 0, 0, Math.PI * 2);
+              ctx.stroke();
+
+              ctx.strokeStyle = 'rgba(54, 28, 12, 0.75)';
+              ctx.lineWidth = 2.2;
+              ctx.beginPath();
+              ctx.ellipse(rx, ry, rad * 1.45, rad * 0.72, 0, 0, Math.PI * 2);
+              ctx.stroke();
+            }
+          }
+
+          // 6. Small diagonal carved chisel nick / diamond wood split (Image 5 rows 1, 3, 5)
+          if (hasNick) {
+            const nx = x + plankW * nickFracX;
+            const ny = y + plankH * nickFracY;
+            ctx.fillStyle = 'rgba(46, 22, 9, 0.82)';
+            ctx.beginPath();
+            ctx.moveTo(nx - 7, ny - 5);
+            ctx.lineTo(nx + 2, ny - 1);
+            ctx.lineTo(nx + 7, ny + 6);
+            ctx.lineTo(nx - 2, ny + 2);
+            ctx.closePath();
+            ctx.fill();
+            ctx.strokeStyle = `rgba(${Math.min(255, baseR + 56)}, ${Math.min(255, baseG + 40)}, ${Math.min(255, baseB + 24)}, 0.55)`;
+            ctx.lineWidth = 1.4;
+            ctx.stroke();
+          }
+
+          ctx.restore();
+
+          // Dark recessed outline around plank
+          traceOrganicPlankPath(ctx, x, y, plankW, plankH, phase, 8.5, 2.5);
+          ctx.strokeStyle = 'rgba(26, 13, 5, 0.88)';
+          ctx.lineWidth = 2.2;
+          ctx.stroke();
+
+          // Matching high-relief bump map for the hand-hewn plank & its carved grooves
+          traceOrganicPlankPath(bCtx, x, y, plankW, plankH, phase, 8.5, 2.5);
+          bCtx.fillStyle = `rgb(${bumpBase}, ${bumpBase}, ${bumpBase})`;
+          bCtx.fill();
+          bCtx.strokeStyle = '#181818';
+          bCtx.lineWidth = 3.2;
+          bCtx.stroke();
+
+          bCtx.save();
+          bCtx.clip();
+          for (const gr of grooves) {
+            const gx0 = x + plankW * gr.xStartFrac;
+            const gx1 = x + plankW * gr.xEndFrac;
+            const gy = y + plankH * gr.yFrac;
+            const cx1 = THREE.MathUtils.lerp(gx0, gx1, 0.33);
+            const cx2 = THREE.MathUtils.lerp(gx0, gx1, 0.67);
+            bCtx.strokeStyle = 'rgba(238, 238, 238, 0.65)';
+            bCtx.lineWidth = gr.lw;
+            bCtx.beginPath();
+            bCtx.moveTo(gx0, gy + 2.0);
+            bCtx.bezierCurveTo(cx1, gy + gr.arch1 + 2.0, cx2, gy + gr.arch2 + 2.0, gx1, gy + 1.5);
+            bCtx.stroke();
+
+            bCtx.strokeStyle = 'rgba(42, 42, 42, 0.82)';
+            bCtx.lineWidth = gr.lw;
+            bCtx.beginPath();
+            bCtx.moveTo(gx0, gy);
+            bCtx.bezierCurveTo(cx1, gy + gr.arch1, cx2, gy + gr.arch2, gx1, gy - 0.5);
+            bCtx.stroke();
+          }
+          bCtx.restore();
+        }
       }
-      ctx.fillStyle = 'rgba(26, 16, 10, 0.42)';
-      ctx.fillRect(x, y + h - 3, w, 3);
     }
   }
 
@@ -1048,34 +1806,115 @@ function getMossyFieldstoneTextures(): CachedMaterialTexturePair {
 function getCedarShingleTextures(): CachedMaterialTexturePair {
   const cached = extraMaterialTextures.get('cedarShingle');
   if (cached) return cached;
-  const size = 256;
+  const size = 512;
   const [c, ctx] = makeCanvas(size);
   const [b, bCtx] = makeCanvas(size);
   const rand = mulberry32(5515);
 
-  ctx.fillStyle = '#362417';
+  ctx.fillStyle = '#26160C';
   ctx.fillRect(0, 0, size, size);
-  bCtx.fillStyle = '#242424';
+  bCtx.fillStyle = '#1C1C1C';
   bCtx.fillRect(0, 0, size, size);
 
-  const rows = 7;
+  // Hand-split organic staggered shakes/shingles with rounded/tapered ends & carved splits (Image 2 & Image 5)
+  const rows = 6;
   const rh = size / rows;
+  const rowFracSets: number[][] = [
+    [0.24, 0.29, 0.22, 0.25],
+    [0.28, 0.21, 0.27, 0.24],
+    [0.22, 0.26, 0.29, 0.23],
+    [0.27, 0.24, 0.22, 0.27],
+    [0.23, 0.28, 0.25, 0.24],
+    [0.26, 0.22, 0.28, 0.24],
+  ];
+
   for (let r = 0; r < rows; r++) {
-    let x = -8 + (r % 2) * 14;
-    const y = r * rh;
-    while (x < size + 16) {
-      const w = 24 + rand() * 22;
-      const h = rh - 2 + (rand() - 0.5) * 3;
-      const tone = Math.round((rand() - 0.5) * 34);
-      const silver = rand() > 0.72 ? 18 : 0;
-      ctx.fillStyle = `rgb(${124 + tone + silver}, ${86 + Math.round(tone * 0.7) + silver}, ${58 + Math.round(tone * 0.5) + silver})`;
-      ctx.fillRect(x + 1, y + 1, w - 2, h);
-      const bv = 160 + Math.round(rand() * 55);
-      bCtx.fillStyle = `rgb(${bv}, ${bv}, ${bv})`;
-      bCtx.fillRect(x + 1, y + 1, w - 2, h);
-      ctx.fillStyle = 'rgba(24, 14, 8, 0.52)';
-      ctx.fillRect(x, y + h - 3, w, 3);
-      x += w;
+    const yBase = r * rh;
+    const fracs = rowFracSets[r % rowFracSets.length];
+    let curX = ((r * 0.37) % 1.0) * size;
+
+    for (let s = 0; s < fracs.length; s++) {
+      const spanW = fracs[s] * size;
+      const w = spanW - 5;
+      const h = rh - 4 + (rand() - 0.5) * 4;
+      const px0 = curX + 2.5;
+      const py0 = yBase + 2;
+      curX += spanW;
+
+      const phase = rand() * Math.PI * 2;
+      const tone = Math.round((rand() - 0.5) * 28);
+      const silver = rand() > 0.72 ? 14 : 0;
+      const baseR = 136 + tone + silver;
+      const baseG = 90 + Math.round(tone * 0.72) + silver;
+      const baseB = 56 + Math.round(tone * 0.5) + silver;
+      const bv = 166 + Math.round(rand() * 48);
+      const notchXFrac = 0.35 + rand() * 0.3;
+
+      for (const ox of [-size, 0, size]) {
+        for (const oy of [-size, 0, size]) {
+          const x = (px0 % size) + ox;
+          const y = py0 + oy;
+          if (x + w < -8 || x > size + 8 || y + h < -8 || y > size + 8) continue;
+
+          traceOrganicPlankPath(ctx, x, y, w, h, phase, 7.5, 2.4);
+          const grad = ctx.createLinearGradient(x, y, x, y + h);
+          grad.addColorStop(0.0, `rgb(${Math.max(0, baseR - 14)}, ${Math.max(0, baseG - 10)}, ${Math.max(0, baseB - 6)})`);
+          grad.addColorStop(0.35, `rgb(${baseR}, ${baseG}, ${baseB})`);
+          grad.addColorStop(0.88, `rgb(${Math.min(255, baseR + 14)}, ${Math.min(255, baseG + 10)}, ${Math.min(255, baseB + 6)})`);
+          grad.addColorStop(1.0, `rgb(${Math.max(0, baseR - 26)}, ${Math.max(0, baseG - 18)}, ${Math.max(0, baseB - 12)})`);
+          ctx.fillStyle = grad;
+          ctx.fill();
+
+          ctx.save();
+          ctx.clip();
+          // Bevel highlight along rounded edge
+          ctx.strokeStyle = `rgba(${Math.min(255, baseR + 52)}, ${Math.min(255, baseG + 38)}, ${Math.min(255, baseB + 26)}, 0.52)`;
+          ctx.lineWidth = 3.2;
+          traceOrganicPlankPath(ctx, x + 1.8, y + 1.8, w - 1.5, h - 1.5, phase, 7, 2.2);
+          ctx.stroke();
+
+          // Carved wood grain lines & natural V-split check from bottom edge (Image 2)
+          for (let g = 0; g < 3; g++) {
+            const gx = x + w * (0.22 + g * 0.28);
+            ctx.strokeStyle = 'rgba(46, 24, 11, 0.65)';
+            ctx.lineWidth = 1.8;
+            ctx.beginPath();
+            ctx.moveTo(gx, y + 5);
+            ctx.quadraticCurveTo(gx + (g - 1) * 4, y + h * 0.5, gx + (1 - g) * 3, y + h - 4);
+            ctx.stroke();
+
+            ctx.strokeStyle = `rgba(${Math.min(255, baseR + 48)}, ${Math.min(255, baseG + 34)}, ${Math.min(255, baseB + 22)}, 0.44)`;
+            ctx.lineWidth = 1.3;
+            ctx.beginPath();
+            ctx.moveTo(gx + 1.8, y + 5);
+            ctx.quadraticCurveTo(gx + 1.8 + (g - 1) * 4, y + h * 0.5, gx + 1.8 + (1 - g) * 3, y + h - 4);
+            ctx.stroke();
+          }
+
+          // Hand-split V-check notch at lower edge (Image 2)
+          const nx = x + w * notchXFrac;
+          ctx.fillStyle = '#201107';
+          ctx.beginPath();
+          ctx.moveTo(nx - 2.8, y + h + 1);
+          ctx.lineTo(nx, y + h - 14);
+          ctx.lineTo(nx + 2.8, y + h + 1);
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+
+          traceOrganicPlankPath(ctx, x, y, w, h, phase, 7.5, 2.4);
+          ctx.strokeStyle = 'rgba(26, 13, 6, 0.88)';
+          ctx.lineWidth = 2.2;
+          ctx.stroke();
+
+          traceOrganicPlankPath(bCtx, x, y, w, h, phase, 7.5, 2.4);
+          bCtx.fillStyle = `rgb(${bv}, ${bv}, ${bv})`;
+          bCtx.fill();
+          bCtx.strokeStyle = '#181818';
+          bCtx.lineWidth = 3.0;
+          bCtx.stroke();
+        }
+      }
     }
   }
 
@@ -1259,14 +2098,14 @@ export function createIronHardwareMaterial(): THREE.MeshStandardMaterial {
 }
 
 export function createDarkWoodMaterial(): THREE.MeshStandardMaterial {
-  const pair = getTimberPlankTextures();
+  const pair = getStylizedBeamWoodTextures();
   return new THREE.MeshStandardMaterial({
-    color: '#D6C2AA',
+    color: '#D8C2A8',
     map: pair.map,
     bumpMap: pair.bump,
-    bumpScale: 0.07,
-    roughness: 0.8,
-    metalness: 0.04,
+    bumpScale: 0.085,
+    roughness: 0.78,
+    metalness: 0.03,
   });
 }
 

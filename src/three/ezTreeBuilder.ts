@@ -672,7 +672,7 @@ export function generateEzBranchGeometry(
         branchVerts.push(tmpVec.x, tmpVec.y, tmpVec.z);
         branchNormals.push(tmpNormal.x, tmpNormal.y, tmpNormal.z);
         branchUvs.push(
-          uFrac * (lvl === 0 ? 1.5 : 1.0),
+          uFrac * (lvl === 0 ? 2.0 : 1.0),
           (t * branch.length) / Math.max(0.4, branch.radius * 5.0)
         );
         branchColors.push(collarAo, collarAo, collarAo);

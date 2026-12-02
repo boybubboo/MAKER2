@@ -17949,7 +17949,13 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             if (secLeft !== lastCompactSeasonSec) {
               lastCompactSeasonSec = secLeft;
               if (compactSeasonSecRef.current) {
-                compactSeasonSecRef.current.textContent = `${secLeft}s`;
+                if (secLeft < 60) {
+                  compactSeasonSecRef.current.textContent = `${secLeft}s`;
+                } else {
+                  const m = Math.floor(secLeft / 60);
+                  const r = secLeft % 60;
+                  compactSeasonSecRef.current.textContent = r > 0 ? `${m}m${r}s` : `${m}m`;
+                }
               }
             }
 
@@ -19875,7 +19881,11 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 </span>
                 {seasonHud.autoCycleSeasons && (
                   <span ref={compactSeasonSecRef} className="text-[10px] text-white/55 font-mono">
-                    {seasonHud.seasonSecLeft}s
+                    {seasonHud.seasonSecLeft < 60
+                      ? `${seasonHud.seasonSecLeft}s`
+                      : `${Math.floor(seasonHud.seasonSecLeft / 60)}m${
+                          seasonHud.seasonSecLeft % 60 > 0 ? `${seasonHud.seasonSecLeft % 60}s` : ''
+                        }`}
                   </span>
                 )}
               </button>
@@ -20064,8 +20074,8 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   <input
                     type="range"
                     min={15}
-                    max={300}
-                    step={5}
+                    max={1800}
+                    step={15}
                     value={seasonHud.seasonDurationSec}
                     onChange={(e) => {
                       const v = Number(e.target.value);
@@ -20075,11 +20085,22 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                         seasonDurationSec: v,
                         seasonSecLeft: Math.max(0, Math.ceil(v - liveEnvControlRef.current.seasonElapsed)),
                       }));
+                      store.updateLevel(
+                        'adjust season duration',
+                        (lvl) => ({ ...lvl, seasonDurationSec: v }),
+                        false
+                      );
                     }}
                     className="w-32 accent-[#6D4AFF]"
                   />
-                  <span className="font-mono text-[10px] text-slate-300 tabular-nums w-12 text-right">
-                    {Math.round(seasonHud.seasonDurationSec)}s
+                  <span className="font-mono text-[10px] text-slate-300 tabular-nums w-14 text-right">
+                    {(() => {
+                      const s = Math.round(seasonHud.seasonDurationSec);
+                      if (s < 60) return `${s}s`;
+                      const m = Math.floor(s / 60);
+                      const rem = s % 60;
+                      return rem > 0 ? `${m}m ${rem}s` : `${m}m`;
+                    })()}
                   </span>
                 </div>
                 {(seasonHud.season === 'fall' || activePlayLevel?.weather === 'leaves') && (

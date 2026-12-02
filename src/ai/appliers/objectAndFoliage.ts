@@ -790,7 +790,20 @@ export function sanitizeTreeCanopyResult(
     ),
     barkStyle: oneOf<TreeBarkStyle>(
       raw.barkStyle,
-      ['oak', 'pine', 'birch', 'rough', 'painterly', 'textural', 'cartoony', 'knotty', 'fantasy'],
+      [
+        'oak',
+        'plated',
+        'craggyRidge',
+        'timberSplits',
+        'pine',
+        'birch',
+        'rough',
+        'painterly',
+        'textural',
+        'cartoony',
+        'knotty',
+        'fantasy',
+      ],
       fallback.barkStyle ?? 'oak'
     ),
     barkColor: hexColor(raw.barkColor, fallback.barkColor),

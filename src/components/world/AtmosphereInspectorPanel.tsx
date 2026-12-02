@@ -480,14 +480,20 @@ export const AtmosphereInspectorPanel: React.FC<AtmosphereInspectorPanelProps> =
                 <div className="flex justify-between text-[11px] font-semibold">
                   <span>Season Duration</span>
                   <span className="tabular-nums font-mono text-[10px] text-slate-500 dark:text-[#949BB0]">
-                    {Math.round(currentLevel.seasonDurationSec ?? 90)}s each
+                    {(() => {
+                      const s = Math.round(currentLevel.seasonDurationSec ?? 90);
+                      if (s < 60) return `${s}s each`;
+                      const m = Math.floor(s / 60);
+                      const rem = s % 60;
+                      return rem > 0 ? `${m}m ${rem}s each` : `${m}m each`;
+                    })()}
                   </span>
                 </div>
                 <input
                   type="range"
                   min={15}
-                  max={300}
-                  step={5}
+                  max={1800}
+                  step={15}
                   value={currentLevel.seasonDurationSec ?? 90}
                   onChange={(e) =>
                     store.updateLevel(

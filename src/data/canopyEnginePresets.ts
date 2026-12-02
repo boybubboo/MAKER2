@@ -41,6 +41,9 @@ export const TREE_SPECIES_OPTIONS: {
 
 export const TREE_BARK_STYLE_OPTIONS: { id: TreeBarkStyle; label: string }[] = [
   { id: 'oak', label: 'Oak' },
+  { id: 'plated', label: 'Stylized Plates' },
+  { id: 'craggyRidge', label: 'Craggy Furrows' },
+  { id: 'timberSplits', label: 'Split Timber' },
   { id: 'pine', label: 'Pine' },
   { id: 'birch', label: 'Birch' },
   { id: 'rough', label: 'Rough' },

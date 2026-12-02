@@ -1051,80 +1051,117 @@ function createPineBarkTextures(): { map: THREE.CanvasTexture; bump: THREE.Canva
   const [bCanvas, bCtx] = makeTileCanvas(size);
   const rand = mulberry32(1515);
 
-  // Deep conifer bark crevice base
-  ctx.fillStyle = '#3B2214';
+  // Deep conifer bark crevice base (modeled on Reference Images 4 & 8)
+  ctx.fillStyle = '#2A160B';
   ctx.fillRect(0, 0, size, size);
-  bCtx.fillStyle = '#262626';
+  bCtx.fillStyle = '#1C1C1C';
   bCtx.fillRect(0, 0, size, size);
 
-  // Interlocking scaly vertical conifer bark plates
-  const cols = 10;
-  const rows = 8;
+  // Interlocking irregular vertical conifer bark plates (staggered per column so rows never form horizontal layers!)
+  const cols = 9;
   const colW = size / cols;
-  const rowH = size / rows;
 
   for (let c = 0; c < cols; c++) {
-    const stagger = (c % 2) * (rowH * 0.5);
-    for (let r = 0; r < rows; r++) {
-      const cx = c * colW + colW * 0.5 + (rand() - 0.5) * 6;
-      const cy = (r * rowH + stagger + (rand() - 0.5) * 8) % size;
-      const pw = colW * (0.39 + rand() * 0.08);
-      const ph = rowH * (0.42 + rand() * 0.09);
-      const rTone = Math.round(112 + rand() * 38);
-      const gTone = Math.round(68 + rand() * 24);
-      const bTone = Math.round(42 + rand() * 18);
-      const bumpVal = Math.round(158 + rand() * 68);
+    const platesInCol = 3 + (c % 2);
+    const colStartY = ((c * 0.37 + rand() * 0.21) % 1.0) * size;
+    let curY = colStartY;
 
-      const drawPlate = (target: CanvasRenderingContext2D, ox: number, oy: number, fill: string, stroke?: string) => {
+    for (let p = 0; p < platesInCol; p++) {
+      const isLast = p === platesInCol - 1;
+      const avgH = size / platesInCol;
+      const spanH = isLast ? size - (curY - colStartY) : avgH * (0.78 + rand() * 0.44);
+      const cy = (curY + spanH * 0.5) % size;
+      curY += spanH;
+
+      const cx = (c + 0.5) * colW + (rand() - 0.5) * 6;
+      const pw = colW * (0.43 + rand() * 0.08);
+      const ph = (spanH - 7) * 0.5;
+      const phase = rand() * Math.PI * 2;
+
+      // Multi-tone palette inspired by Image 4 (warm terracotta-cinnamon, rich mid-bark, and mossy grey-umber)
+      const paletteRoll = (c * 3 + p * 5) % 5;
+      const rTone =
+        paletteRoll === 0
+          ? Math.round(154 + rand() * 22)
+          : paletteRoll === 1
+          ? Math.round(108 + rand() * 18)
+          : Math.round(126 + rand() * 28);
+      const gTone =
+        paletteRoll === 0
+          ? Math.round(96 + rand() * 16)
+          : paletteRoll === 1
+          ? Math.round(92 + rand() * 14)
+          : Math.round(78 + rand() * 18);
+      const bTone =
+        paletteRoll === 0
+          ? Math.round(62 + rand() * 12)
+          : paletteRoll === 1
+          ? Math.round(74 + rand() * 12)
+          : Math.round(48 + rand() * 14);
+      const bumpVal = Math.round(162 + rand() * 64);
+
+      const tracePlate = (target: CanvasRenderingContext2D, ox: number, oy: number) => {
+        const x = cx + ox;
+        const y = cy + oy;
+        const topShift = Math.sin(phase) * pw * 0.22;
+        const botShift = Math.cos(phase * 1.3) * pw * 0.22;
+        const midBulge = Math.sin(phase * 2.1) * pw * 0.14;
         target.beginPath();
-        target.moveTo(cx + ox - pw * 0.75, cy + oy - ph);
-        target.lineTo(cx + ox + pw * 0.72, cy + oy - ph * 0.88);
-        target.lineTo(cx + ox + pw, cy + oy + ph * 0.12);
-        target.lineTo(cx + ox + pw * 0.62, cy + oy + ph);
-        target.lineTo(cx + ox - pw * 0.82, cy + oy + ph * 0.86);
-        target.lineTo(cx + ox - pw, cy + oy - ph * 0.15);
+        target.moveTo(x + topShift - pw * 0.42, y - ph);
+        target.lineTo(x + topShift + pw * 0.48, y - ph + ph * 0.06);
+        target.lineTo(x + pw + midBulge, y - ph * 0.34);
+        target.lineTo(x + pw * 0.94 - midBulge, y + ph * 0.38);
+        target.lineTo(x + botShift + pw * 0.45, y + ph - ph * 0.06);
+        target.lineTo(x + botShift - pw * 0.48, y + ph);
+        target.lineTo(x - pw * 0.94 + midBulge, y + ph * 0.34);
+        target.lineTo(x - pw - midBulge, y - ph * 0.36);
         target.closePath();
-        target.fillStyle = fill;
-        target.fill();
-        if (stroke) {
-          target.strokeStyle = stroke;
-          target.lineWidth = 2.4;
-          target.stroke();
-        }
       };
 
-      drawWrappedBounds(size, cx - pw - 2, cx + pw + 2, cy - ph - 2, cy + ph + 2, (ox, oy) => {
-        drawPlate(ctx, ox, oy, `rgb(${rTone}, ${gTone}, ${bTone})`, 'rgba(42, 22, 12, 0.85)');
-        // Warm cinnamon highlight on upper-left plate bevel
-        ctx.fillStyle = 'rgba(188, 128, 86, 0.28)';
-        ctx.fillRect(cx + ox - pw * 0.6, cy + oy - ph * 0.75, pw * 0.9, ph * 0.45);
+      drawWrappedBounds(size, cx - pw - 6, cx + pw + 6, cy - ph - 6, cy + ph + 6, (ox, oy) => {
+        tracePlate(ctx, ox, oy);
+        ctx.fillStyle = `rgb(${rTone}, ${gTone}, ${bTone})`;
+        ctx.fill();
 
-        drawPlate(bCtx, ox, oy, `rgb(${bumpVal}, ${bumpVal}, ${bumpVal})`, 'rgba(20, 20, 20, 0.9)');
+        ctx.save();
+        ctx.clip();
+        // Upper-left warm sunlit bevel highlight
+        tracePlate(ctx, ox + 2.2, oy + 2.2);
+        ctx.strokeStyle = `rgba(${Math.min(255, rTone + 46)}, ${Math.min(255, gTone + 34)}, ${Math.min(255, bTone + 22)}, 0.55)`;
+        ctx.lineWidth = 3.6;
+        ctx.stroke();
+
+        // Fine vertical fibrous bark striations inside plate (Image 8)
+        for (let s = -2; s <= 2; s++) {
+          const sx = cx + ox + s * (pw * 0.34);
+          ctx.strokeStyle =
+            s % 2 === 0 ? 'rgba(38, 20, 10, 0.38)' : 'rgba(196, 138, 94, 0.32)';
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.moveTo(sx, cy + oy - ph * 0.85);
+          ctx.quadraticCurveTo(
+            sx + Math.sin(phase + s) * 3,
+            cy + oy,
+            sx - Math.sin(phase + s) * 2,
+            cy + oy + ph * 0.85
+          );
+          ctx.stroke();
+        }
+        ctx.restore();
+
+        tracePlate(ctx, ox, oy);
+        ctx.strokeStyle = 'rgba(32, 16, 8, 0.88)';
+        ctx.lineWidth = 2.6;
+        ctx.stroke();
+
+        tracePlate(bCtx, ox, oy);
+        bCtx.fillStyle = `rgb(${bumpVal}, ${bumpVal}, ${bumpVal})`;
+        bCtx.fill();
+        bCtx.strokeStyle = 'rgba(18, 18, 18, 0.92)';
+        bCtx.lineWidth = 3.0;
+        bCtx.stroke();
       });
     }
-  }
-
-  // Fine vertical pine bark grain & horizontal scale cracks
-  for (let i = 0; i < 360; i++) {
-    const x = rand() * size;
-    const y = rand() * size;
-    const len = 14 + rand() * 30;
-    const isDark = rand() > 0.45;
-    const dx = (rand() - 0.5) * 3;
-    ctx.strokeStyle = isDark ? 'rgba(44, 24, 14, 0.42)' : 'rgba(176, 122, 82, 0.28)';
-    ctx.lineWidth = 1.2 + rand() * 1.4;
-    bCtx.strokeStyle = isDark ? 'rgba(34, 34, 34, 0.42)' : 'rgba(225, 225, 225, 0.34)';
-    bCtx.lineWidth = ctx.lineWidth;
-    drawWrappedBounds(size, x - 3, x + 3, y - 2, y + len + 2, (ox, oy) => {
-      ctx.beginPath();
-      ctx.moveTo(x + ox, y + oy);
-      ctx.lineTo(x + ox + dx, y + oy + len);
-      ctx.stroke();
-      bCtx.beginPath();
-      bCtx.moveTo(x + ox, y + oy);
-      bCtx.lineTo(x + ox + dx, y + oy + len);
-      bCtx.stroke();
-    });
   }
 
   return { map: finishColorTexture(canvas), bump: finishDataTexture(bCanvas) };
@@ -1141,42 +1178,61 @@ function createBirchBarkTextures(): { map: THREE.CanvasTexture; bump: THREE.Canv
   bCtx.fillStyle = '#C8C8C8';
   bCtx.fillRect(0, 0, size, size);
 
-  // Subtle horizontal papery birch grain bands & warm tan inner-bark peeks
-  for (let i = 0; i < 95; i++) {
+  // Organic papery birch peel patches & warm tan inner-bark peeks (wrapped in X & Y — no full-width horizontal stripes!)
+  for (let i = 0; i < 110; i++) {
+    const x = rand() * size;
     const y = rand() * size;
-    const h = 4 + rand() * 14;
+    const rx = 28 + rand() * 56;
+    const ry = 5 + rand() * 11;
     const warm = rand();
-    ctx.fillStyle =
+    const tilt = (rand() - 0.5) * 0.08;
+    const fill =
       warm > 0.72
-        ? 'rgba(210, 186, 150, 0.32)'
+        ? 'rgba(210, 186, 150, 0.34)'
         : warm > 0.35
-        ? 'rgba(226, 222, 212, 0.45)'
-        : 'rgba(182, 178, 168, 0.28)';
-    ctx.fillRect(0, y, size, h);
-    bCtx.fillStyle = warm > 0.5 ? 'rgba(225, 225, 225, 0.35)' : 'rgba(155, 155, 155, 0.3)';
-    bCtx.fillRect(0, y, size, h);
+        ? 'rgba(226, 222, 212, 0.46)'
+        : 'rgba(182, 178, 168, 0.3)';
+    const bFill = warm > 0.5 ? 'rgba(225, 225, 225, 0.35)' : 'rgba(155, 155, 155, 0.3)';
+    drawWrappedBounds(size, x - rx - 4, x + rx + 4, y - ry - 4, y + ry + 4, (ox, oy) => {
+      ctx.fillStyle = fill;
+      ctx.beginPath();
+      ctx.ellipse(x + ox, y + oy, rx, ry, tilt, 0, Math.PI * 2);
+      ctx.fill();
+
+      bCtx.fillStyle = bFill;
+      bCtx.beginPath();
+      ctx.ellipse(x + ox, y + oy, rx, ry, tilt, 0, Math.PI * 2);
+      bCtx.fill();
+    });
   }
 
-  // Tapered organic horizontal charcoal lenticels (classic birch dashes)
-  for (let i = 0; i < 130; i++) {
+  // Tapered organic charcoal lenticels (classic birch dashes wrapped cleanly across X and Y)
+  for (let i = 0; i < 135; i++) {
     const x = rand() * size;
     const y = rand() * size;
     const w = 14 + rand() * 58;
     const h = 2.2 + rand() * 5.2;
     const dark = rand() > 0.28;
     const tilt = (rand() - 0.5) * 0.06;
-    ctx.fillStyle = dark ? 'rgba(42, 39, 36, 0.86)' : 'rgba(98, 90, 80, 0.65)';
-    bCtx.fillStyle = dark ? 'rgba(42, 42, 42, 0.82)' : 'rgba(84, 84, 84, 0.62)';
-    for (const ox of [-size, 0, size]) {
-      if (ox < 0 && x + w * 0.5 <= size) continue;
-      if (ox > 0 && x - w * 0.5 >= 0) continue;
-      ctx.beginPath();
-      ctx.ellipse(x + ox, y, w * 0.5, h * 0.5, tilt, 0, Math.PI * 2);
-      ctx.fill();
-      bCtx.beginPath();
-      bCtx.ellipse(x + ox, y, w * 0.5, h * 0.5, 0, 0, Math.PI * 2);
-      bCtx.fill();
-    }
+    const cStyle = dark ? 'rgba(42, 39, 36, 0.86)' : 'rgba(98, 90, 80, 0.65)';
+    const bStyle = dark ? 'rgba(42, 42, 42, 0.82)' : 'rgba(84, 84, 84, 0.62)';
+    drawWrappedBounds(
+      size,
+      x - w * 0.5 - 3,
+      x + w * 0.5 + 3,
+      y - h * 0.5 - 3,
+      y + h * 0.5 + 3,
+      (ox, oy) => {
+        ctx.fillStyle = cStyle;
+        ctx.beginPath();
+        ctx.ellipse(x + ox, y + oy, w * 0.5, h * 0.5, tilt, 0, Math.PI * 2);
+        ctx.fill();
+        bCtx.fillStyle = bStyle;
+        bCtx.beginPath();
+        bCtx.ellipse(x + ox, y + oy, w * 0.5, h * 0.5, 0, 0, Math.PI * 2);
+        bCtx.fill();
+      }
+    );
   }
 
   // A few gnarled dark diamond bark knots / scars

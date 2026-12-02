@@ -206,7 +206,9 @@ export function buildTaperedCurveTube(opts: {
         .addScaledVector(binormal, sinA * r);
 
       positions.push(vPos.x, vPos.y, vPos.z);
-      uvs.push(uFrac * uvScaleU, vCoord);
+      // Integer circumferential repeat guarantees zero vertical seam where uFrac=1 meets uFrac=0
+      const seamlessU = Math.max(1, Math.round(uvScaleU));
+      uvs.push(uFrac * seamlessU, vCoord);
     }
   }
 
@@ -315,9 +317,12 @@ export function createTreeBarkMaterial(
       ? 0.72
       : barkStyle === 'cartoony' || barkStyle === 'painterly'
       ? 0.82
-      : barkStyle === 'rough' || barkStyle === 'knotty'
-      ? 0.94
-      : 0.88;
+      : barkStyle === 'rough' ||
+        barkStyle === 'knotty' ||
+        barkStyle === 'craggyRidge' ||
+        barkStyle === 'plated'
+      ? 0.92
+      : 0.86;
 
   const normScale = bumpStrength * 2.2;
 

@@ -840,8 +840,8 @@ export function createScatterBuildPlan(
         curveX: 0.06,
         curveZ: 0.04,
         barkFlute: 0.05,
-        uvScaleU: 2.2,
-        uvScaleV: 2.6,
+        uvScaleU: 2.0,
+        uvScaleV: 2.4,
       }),
       0
     );
@@ -977,7 +977,7 @@ export function createScatterBuildPlan(
         curveX: 0.12,
         curveZ: 0.07,
         barkFlute: 0.07,
-        uvScaleU: 2.2,
+        uvScaleU: 2.0,
         uvScaleV: 2.4,
         branches: [
           { startY: 4.55, length: 1.28, rBottom: 0.16, rTop: 0.075, tilt: 0.56, yaw: 0.55, bend: 0.09 },

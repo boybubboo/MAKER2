@@ -1238,6 +1238,9 @@ export type CanopyTargetTrees = 'matching' | 'broadleaf' | 'oak' | 'all' | 'plac
 export type TreeSpeciesType = 'oak' | 'conifer' | 'birch' | 'fantasy' | 'custom';
 export type TreeBarkStyle =
   | 'oak'
+  | 'plated'
+  | 'craggyRidge'
+  | 'timberSplits'
   | 'pine'
   | 'birch'
   | 'rough'
