@@ -903,7 +903,9 @@ export function applyAtmosphere(
         const edgeFade = THREE.MathUtils.clamp((cloudDensity - priority) / 0.14, 0.35, 1);
         const s = baseScale * fullnessScale * edgeFade;
         child.scale.set(s, s * (1 + stormFactor * 0.24), s);
-        if (ud.baseY !== undefined) {
+        // Only initialize Y before updateSkyClouds takes over; overwriting Y here every 0.4s
+        // strips the smooth vertical bob and causes visible cloud jerkiness!
+        if (ud.baseY !== undefined && !(clouds.userData.__bobbingActive as boolean | undefined)) {
           child.position.y = ud.baseY + cloudHeightOffset * cloudRadiusScale;
         }
       }
@@ -1200,6 +1202,7 @@ export function updateSkyClouds(scene: THREE.Scene, elapsed: number, wind = 0.3)
 
   const speedBoost = (0.35 + wind * 1.15) * cloudSpeedMult;
   const cloudRadiusScale = (clouds.userData.radiusScale as number | undefined) ?? 1.0;
+  clouds.userData.__bobbingActive = true;
   for (const child of clouds.children) {
     if (!child.visible) continue;
     const ud = child.userData as {
@@ -1219,6 +1222,126 @@ export function updateSkyClouds(scene: THREE.Scene, elapsed: number, wind = 0.3)
       Math.sin(ang) * ud.radius
     );
     child.rotation.y = -ang + Math.PI * 0.5;
+  }
+}
+
+const _syncSunDirTmp = new THREE.Vector3();
+const _syncMoonDirTmp = new THREE.Vector3();
+
+/**
+ * Ultra-lightweight 60Hz celestial position updater (zero allocations, ~0.001ms/frame).
+ * Keeps the sun & moon discs gliding smoothly across the sky and horizon between full
+ * atmosphere/lighting sync ticks so neither body ever steps or stutters.
+ */
+export function syncSkyCelestialPositions(
+  scene: THREE.Scene,
+  level: GameLevel,
+  liveHour: number
+): void {
+  const skyDome =
+    (scene.userData.__makerSkyDome as THREE.Mesh | undefined) ??
+    (scene.getObjectByName('maker-skydome') as THREE.Mesh | undefined);
+  if (!skyDome || !skyDome.visible) return;
+  const skyU = skyDome.userData?.skyUniforms as
+    | {
+        uSunDir?: { value: THREE.Vector3 };
+        uMoonDir?: { value: THREE.Vector3 };
+        uSunVisible?: { value: number };
+        uMoonVis?: { value: number };
+      }
+    | undefined;
+  if (!skyU) return;
+
+  const dynHour = ((liveHour % 24) + 24) % 24;
+  const sunAngleRad = ((dynHour - 6) / 24) * Math.PI * 2;
+  const sunElev = Math.sin(sunAngleRad);
+  const sunHoriz = Math.cos(sunAngleRad);
+  const azOffsetRad = (((level.sunAngle ?? 38) - 38) * Math.PI) / 180;
+  const cosA = Math.cos(azOffsetRad);
+  const sinA = Math.sin(azOffsetRad);
+
+  const rawSunX = sunHoriz * 64;
+  const rawSunZ = 32;
+  _syncSunDirTmp.set(
+    rawSunX * cosA - rawSunZ * sinA,
+    Math.max(-24, sunElev * 56) + 12,
+    rawSunX * sinA + rawSunZ * cosA
+  );
+
+  // Opposite-orbit 24h Moon trajectory matching applyAtmosphere()
+  const moonOrbitRad = sunAngleRad + Math.PI;
+  const moonElevSin = Math.sin(moonOrbitRad);
+  const moonHorizCos = Math.cos(moonOrbitRad);
+  const moonAzBias = (((level.moonAngle ?? 215) - 215) * Math.PI) / 180;
+  const mCos = Math.cos(azOffsetRad + moonAzBias * 0.45);
+  const mSin = Math.sin(azOffsetRad + moonAzBias * 0.45);
+  const rawMoonX = moonHorizCos * 64;
+  const rawMoonZ = -26;
+
+  if (level.moonElevation === undefined) {
+    _syncMoonDirTmp
+      .set(
+        rawMoonX * mCos - rawMoonZ * mSin,
+        Math.max(-8, moonElevSin * 56 + 16),
+        rawMoonX * mSin + rawMoonZ * mCos
+      )
+      .normalize();
+  } else {
+    const moonAzRad = ((level.moonAngle ?? 215) * Math.PI) / 180;
+    const moonElRad = (THREE.MathUtils.clamp(level.moonElevation, 5, 82) * Math.PI) / 180;
+    _syncMoonDirTmp
+      .set(
+        Math.cos(moonAzRad) * Math.cos(moonElRad),
+        Math.sin(moonElRad),
+        Math.sin(moonAzRad) * Math.cos(moonElRad)
+      )
+      .normalize();
+  }
+
+  const nightFactor = THREE.MathUtils.clamp(1 - (sunElev + 0.12) / 0.45, 0, 1);
+  if (level.sunElevation !== undefined) {
+    const elRad = (THREE.MathUtils.clamp(level.sunElevation, 2, 85) * Math.PI) / 180;
+    const hLen = Math.hypot(_syncSunDirTmp.x, _syncSunDirTmp.z) || 1;
+    const targetH = Math.cos(elRad);
+    _syncSunDirTmp.set(
+      (_syncSunDirTmp.x / hLen) * targetH,
+      Math.sin(elRad),
+      (_syncSunDirTmp.z / hLen) * targetH
+    );
+  } else {
+    const moonLightBlend = THREE.MathUtils.smoothstep(nightFactor, 0.2, 0.85);
+    const lunarY = Math.max(10, moonElevSin * 56 + 18);
+    _syncSunDirTmp.set(
+      THREE.MathUtils.lerp(_syncSunDirTmp.x, rawMoonX * mCos - rawMoonZ * mSin, moonLightBlend),
+      THREE.MathUtils.lerp(_syncSunDirTmp.y, lunarY, moonLightBlend),
+      THREE.MathUtils.lerp(_syncSunDirTmp.z, rawMoonX * mSin + rawMoonZ * mCos, moonLightBlend)
+    );
+  }
+  _syncSunDirTmp.normalize();
+
+  if (skyU.uSunDir) {
+    skyU.uSunDir.value.copy(_syncSunDirTmp);
+  }
+  if (skyU.uMoonDir) {
+    skyU.uMoonDir.value.copy(_syncMoonDirTmp);
+  }
+  if (skyU.uSunVisible) {
+    const isStorm =
+      level.stormClouds !== undefined
+        ? level.stormClouds
+        : level.weather === 'storm' || level.sky === 'storm';
+    const stormFac = isStorm ? THREE.MathUtils.clamp(level.stormIntensity ?? 0.85, 0, 1) : 0;
+    const sunVisBase = level.sunVisible === false ? 0 : 1 - THREE.MathUtils.clamp(nightFactor * 1.15, 0, 1);
+    skyU.uSunVisible.value = sunVisBase * (1 - stormFac * 0.85);
+  }
+  if (skyU.uMoonVis) {
+    const moonMode = level.moonMode ?? 'auto';
+    skyU.uMoonVis.value =
+      moonMode === 'off'
+        ? 0
+        : moonMode === 'always'
+        ? 1
+        : THREE.MathUtils.clamp((nightFactor - 0.08) * 1.55, 0, 1);
   }
 }
 

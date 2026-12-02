@@ -1352,6 +1352,8 @@ export interface StylizedCanopyConfig {
 
   trunkHeight: number;
   trunkThickness: number;
+  /** Overall monument / tree scale multiplier inside Tree Maker (0.5..5.5, ideal for giant hero oaks) */
+  treeScale?: number;
   /** Top-to-bottom taper ratio (0.15..0.85) */
   trunkTaper?: number;
   trunkLean: number;
@@ -1371,11 +1373,15 @@ export interface StylizedCanopyConfig {
 
   /** Gnarl & Knots (Oak, Fantasy, Custom) */
   gnarlAmount?: number; // 0..1
+  /** Organic bark dents, crevices & twisted irregularities across trunk, branches & roots (0..1) */
+  trunkNoise?: number; // 0..1
 
   /** Owl Hollow Hole (Oak, Fantasy, Custom) */
   hollowMode?: FeatureFrequency;
-  hollowHeight?: number; // 0.25..0.8 fraction of trunk height
-  hollowSize?: number; // 0.4..1.6
+  hollowHeight?: number; // 0.2..0.8 fraction of trunk height
+  hollowSize?: number; // 0.4..2.8
+  /** Special hero-tree opt-in: cuts open the trunk doorway & meshes a walk-in/fly-in hollow owl den chamber */
+  hollowEnterable?: boolean;
 
   /** Curved Ground-Entering Roots (Oak, Fantasy, Custom) */
   rootMode?: FeatureFrequency;
@@ -1420,6 +1426,8 @@ export interface StylizedCanopyConfig {
   canopyBasePattern?: CanopyBasePattern;
   canopyBaseGrainStrength?: number; // 0..1
   canopyBaseGrainScale?: number; // 0.4..3.0
+  /** Organic billowing silhouette sculpt / lobe irregularity on canopy masses (0..1) */
+  canopyNoise?: number; // 0..1
   canopyBaseTopColor?: string;
   canopyBaseBottomColor?: string;
   canopyBaseGradientStrength?: number; // 0..1

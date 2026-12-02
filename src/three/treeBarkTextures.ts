@@ -783,23 +783,27 @@ export function getProceduralCanopyBaseTextures(
         const broad = periodicNoise(x, y, baseFreq, 19);
         n = fine * 0.52 + mid * 0.3 + broad * 0.18;
       } else if (pattern === 'noise') {
-        // Lush 3-octave seamless organic FBM noise
+        // Lush 4-octave seamless organic bushy foliage FBM + rounded leaf-tuft domes
         const o1 = periodicNoise(x, y, baseFreq, 31);
         const o2 = periodicNoise(x, y, baseFreq * 2, 67);
         const o3 = periodicNoise(x, y, baseFreq * 4, 131);
-        n = o1 * 0.56 + o2 * 0.3 + o3 * 0.14;
+        const tuft = periodicNoise(x, y, Math.max(8, baseFreq * 3), 211);
+        // Sculpt soft pillowy foliage tuft highs & shaded pocket creases for rich normal-map depth
+        const tuftBump = Math.pow(THREE.MathUtils.smoothstep(tuft, 0.22, 0.84), 0.85);
+        n = o1 * 0.42 + o2 * 0.26 + o3 * 0.12 + tuftBump * 0.2;
       } else {
-        // 'dappled': painterly cloud-like dappled sunlight mottling
+        // 'dappled': painterly cloud-like dappled sunlight mottling + bushy cluster pockets
         const c1 = periodicNoise(x, y, Math.max(3, Math.round(4 * qScale)), 89);
         const c2 = periodicNoise(x, y, Math.max(6, Math.round(9 * qScale)), 173);
-        const raw = c1 * 0.68 + c2 * 0.32;
-        // Soft S-curve contrast for dappled light pools
-        n = THREE.MathUtils.smoothstep(raw, 0.24, 0.78);
+        const c3 = periodicNoise(x, y, Math.max(10, Math.round(16 * qScale)), 251);
+        const raw = c1 * 0.56 + c2 * 0.28 + c3 * 0.16;
+        // Soft S-curve contrast for dappled light pools & leafy depth
+        n = THREE.MathUtils.smoothstep(raw, 0.22, 0.8);
       }
 
       // Centered around neutral bright 228 so vertex color & base hex stay faithful and vivid
-      const delta = (n - 0.5) * 124 * amp;
-      const lum = THREE.MathUtils.clamp(Math.round(228 + delta), 112, 255);
+      const delta = (n - 0.5) * 136 * amp;
+      const lum = THREE.MathUtils.clamp(Math.round(228 + delta), 102, 255);
       const idx = (y * size + x) * 4;
       d[idx] = lum;
       d[idx + 1] = lum;
@@ -815,8 +819,8 @@ export function getProceduralCanopyBaseTextures(
   map.wrapT = THREE.RepeatWrapping;
   map.needsUpdate = true;
 
-  const normalGain = pattern === 'smooth' ? 0.45 : pattern === 'grain' ? 1.1 : 1.7;
-  const { bumpMap, normalMap } = deriveBumpAndNormalFromCanvas(canvas, 1.35, normalGain);
+  const normalGain = pattern === 'smooth' ? 0.5 : pattern === 'grain' ? 1.35 : 2.25;
+  const { bumpMap, normalMap } = deriveBumpAndNormalFromCanvas(canvas, 1.45, normalGain);
   const pair: ProceduralTexturePair = { map, bumpMap, normalMap };
   canopyBaseCache.set(key, pair);
   return pair;

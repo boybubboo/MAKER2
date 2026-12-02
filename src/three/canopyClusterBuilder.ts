@@ -433,6 +433,7 @@ export function patchCanopyMaterial(
     windTipFactor?: number;
     enableVertexPaintHsv?: boolean;
     usePerVertexHsvAttr?: boolean;
+    isLeafCard?: boolean;
   }
 ): NodeMaterial {
   const {
@@ -444,6 +445,7 @@ export function patchCanopyMaterial(
     windTipFactor = 0.065,
     enableVertexPaintHsv = false,
     usePerVertexHsvAttr = false,
+    isLeafCard = false,
   } = opts;
 
   const hadVertexColors = Boolean((mat as THREE.MeshStandardMaterial).vertexColors);
@@ -506,7 +508,7 @@ export function patchCanopyMaterial(
   }
 
   const useAttrShift = instanced || usePerVertexHsvAttr;
-  const colKey = `${hadVertexColors ? 'vc' : 'nvc'}|${useAttrShift ? 'a' : 'u'}|${enableVertexPaintHsv ? 'vp2' : 'nvp'}`;
+  const colKey = `${hadVertexColors ? 'vc' : 'nvc'}|${useAttrShift ? 'a' : 'u'}|${enableVertexPaintHsv ? 'vp2' : 'nvp'}|${isLeafCard ? 'lf' : 'cn'}`;
   let cachedColorNode = _canopyColorNodeCache.get(colKey);
   if (!cachedColorNode) {
     const rgbNode = hadVertexColors
@@ -539,7 +541,7 @@ export function patchCanopyMaterial(
     const uWearFactor = safeMaterialReference('userData.uWearFactor', 'float', 0) as unknown as ReturnType<typeof float>;
     const finalRgb = applyWorldSnowRgbTsl(
       applyWearDingsScratchesTsl(degradedRgb, clamp(uWearFactor, 0.0, 1.0)),
-      { isFoliage: true }
+      { isFoliage: true, isLeafCard }
     );
     cachedColorNode = vec4(finalRgb, materialOpacity);
     _canopyColorNodeCache.set(colKey, cachedColorNode);
@@ -637,7 +639,7 @@ export function extractNormalizedCanopyPrimitives(
   sceneryTextures?: Partial<Record<SceneryTextureSlot, SurfaceTextureSettings>>,
   detail: 'studio' | 'forest' = 'studio'
 ): NormalizedCanopyPrimitive[] {
-  const bumpStrength = config.foliageBumpStrength ?? 0.42;
+  const bumpStrength = config.foliageBumpStrength ?? 0.56;
   const customCanopyTex =
     config.canopyTexture?.enabled && config.canopyTexture.textureId
       ? config.canopyTexture
@@ -709,10 +711,11 @@ export function extractNormalizedCanopyPrimitives(
   // Stylized sculpted foliage puff using custom seamless texture, clean leaf-free grain/noise base, OR procedural foliage!
   const texStyle = config.foliageTextureStyle ?? 'cleanBase';
   const baseColor = fallbackBaseColor ?? config.foliageBaseColor ?? '#4EA343';
+  const canopyNoiseStrength = 0.38 + THREE.MathUtils.clamp(config.canopyNoise ?? 0.68, 0, 1) * 1.15;
   const geo =
     detail === 'forest'
-      ? createSculptedCanopyLobeGeometry(1.0, 1.0, 1.0, 1.0, 2.4, 8, 6, 2.4, 1.8)
-      : createSculptedCanopyLobeGeometry(1.0, 1.0, 1.0, 1.0, 2.4, 20, 14, 2.4, 1.8);
+      ? createSculptedCanopyLobeGeometry(1.0, 1.0, 1.0, 1.0, 2.4, 14, 10, 2.4, 1.8, canopyNoiseStrength)
+      : createSculptedCanopyLobeGeometry(1.0, 1.0, 1.0, 1.0, 2.4, 22, 16, 2.4, 1.8, canopyNoiseStrength);
   const isFantasy = config.treeType === 'fantasy';
 
   if (customCanopyTex) {
@@ -743,10 +746,10 @@ export function extractNormalizedCanopyPrimitives(
 
   if (texStyle === 'cleanBase') {
     const pattern = config.canopyBasePattern ?? 'noise';
-    const grainStr = config.canopyBaseGrainStrength ?? 0.42;
-    const grainScale = config.canopyBaseGrainScale ?? 1.2;
+    const grainStr = config.canopyBaseGrainStrength ?? 0.5;
+    const grainScale = config.canopyBaseGrainScale ?? 1.25;
     const { map, normalMap } = getProceduralCanopyBaseTextures(pattern, grainStr, grainScale);
-    const nScale = bumpStrength * 0.95;
+    const nScale = bumpStrength * 1.25;
     const mat =
       style === 'celToon'
         ? new THREE.MeshToonMaterial({
@@ -1618,6 +1621,7 @@ function buildBirchLeafCanopyGroup(
       uniformHsvShift: new THREE.Vector3(0, 0, 0),
       windTipFactor: 0.095,
       enableVertexPaintHsv: enableVertexPaint,
+      isLeafCard: true,
     });
 
     const mesh = new THREE.Mesh(merged, patchedMat);
@@ -2105,6 +2109,24 @@ function patchLeafFlutterMaterial(
     _leafFlutterPosNodeCache.set(leafPosKey, cachedLeafPos);
   }
   nodeMat.positionNode = cachedLeafPos;
+
+  let cachedLeafCol = _canopyColorNodeCache.get('leaf_flutter_col');
+  if (!cachedLeafCol) {
+    const finalRgb = applyWorldSnowRgbTsl(materialColor.rgb, {
+      isFoliage: true,
+      isLeafCard: true,
+    });
+    cachedLeafCol = vec4(finalRgb, materialOpacity);
+    _canopyColorNodeCache.set('leaf_flutter_col', cachedLeafCol);
+  }
+  nodeMat.colorNode = cachedLeafCol;
+  attachBotwPainterlyShader(nodeMat, {
+    isFoliage: true,
+    rimStrengthScale: 0.9,
+    shadowLiftScale: 0.85,
+    translucencyScale: 1.0,
+    skipWorldSnow: true,
+  });
   nodeMat.needsUpdate = true;
 
   return nodeMat;
@@ -2515,6 +2537,7 @@ function buildCanopyContourLeavesGroup(
     windAmp,
     weatherWindUniform,
     windTipFactor: 0.085,
+    isLeafCard: true,
   });
   const bakedMesh = new THREE.Mesh(mergedLeaves, patchedMat);
   bakedMesh.castShadow = false;
@@ -2808,6 +2831,13 @@ export function buildSingleCanopyTreeGroup(
   }
 
   // 1. Build sculpted Tree Base (trunk, bark lines, major canopy branches, birch twigs, roots, owl hollow)
+  const treeScale = THREE.MathUtils.clamp(config.treeScale ?? 1.0, 0.4, 6.0);
+  const contentRoot = Math.abs(treeScale - 1.0) > 0.001 ? new THREE.Group() : root;
+  if (contentRoot !== root) {
+    contentRoot.scale.setScalar(treeScale);
+    root.add(contentRoot);
+  }
+
   const base = buildProceduralTreeBase(
     config,
     treeKey,
@@ -2816,9 +2846,25 @@ export function buildSingleCanopyTreeGroup(
     sceneryTextures,
     detail
   );
-  root.add(base.group);
+  contentRoot.add(base.group);
   root.userData.hasRoots = base.hasRoots;
-  root.userData.rootSinkLocal = base.rootSinkLocal;
+  root.userData.rootSinkLocal = base.rootSinkLocal * treeScale;
+  root.userData.treeScale = treeScale;
+  if (base.hollowChamberSpec) {
+    root.userData.hasEnterableHollow = true;
+    root.userData.hollowChamberSpec = {
+      ...base.hollowChamberSpec,
+      centerX: base.hollowChamberSpec.centerX * treeScale,
+      centerY: base.hollowChamberSpec.centerY * treeScale,
+      centerZ: base.hollowChamberSpec.centerZ * treeScale,
+      floorY: base.hollowChamberSpec.floorY * treeScale,
+      ceilingY: base.hollowChamberSpec.ceilingY * treeScale,
+      chamberRadius: base.hollowChamberSpec.chamberRadius * treeScale,
+      doorHalfW: base.hollowChamberSpec.doorHalfW * treeScale,
+      doorHalfH: base.hollowChamberSpec.doorHalfH * treeScale,
+      trunkRadius: base.hollowChamberSpec.trunkRadius * treeScale,
+    };
+  }
 
   if (!opts?.baseOnly) {
     // 2. Species-specific Canopy
@@ -2835,7 +2881,7 @@ export function buildSingleCanopyTreeGroup(
         instancedMaterial,
         detail
       );
-      root.add(conGroup);
+      contentRoot.add(conGroup);
     } else if (species === 'birch') {
       const { group: birchGroup } = buildBirchLeafCanopyGroup(
         config,
@@ -2849,7 +2895,7 @@ export function buildSingleCanopyTreeGroup(
         instancedMaterial,
         detail
       );
-      root.add(birchGroup);
+      contentRoot.add(birchGroup);
     } else {
       // 3. Oak, Fantasy & Custom: overlapping squished GLB or leaf-free grain/gradient canopy puffs (merged per tree!)
       const layout = generateTreeCanopyLayout(config, treeKey, base.branchTips, base);
@@ -2881,7 +2927,7 @@ export function buildSingleCanopyTreeGroup(
         weatherWindUniform,
         vpActive,
         instancedMaterial,
-        targetParent: root,
+        targetParent: contentRoot,
       });
 
       // 4. Optional 3D Contour-Following Canopy Leaves (Basic, Oak, Maple, Triple)
@@ -2900,7 +2946,7 @@ export function buildSingleCanopyTreeGroup(
           }
         );
         if (contourLeavesGrp) {
-          root.add(contourLeavesGrp);
+          contentRoot.add(contourLeavesGrp);
         }
       }
 
@@ -2911,9 +2957,23 @@ export function buildSingleCanopyTreeGroup(
 
       // Expose exact raised canopy puff geometry & vertical bounds for orchard fruit & Play Mode climbing
       if (layout.puffs.length > 0) {
-        root.userData.canopyPuffs = layout.puffs;
+        root.userData.canopyPuffs =
+          Math.abs(treeScale - 1.0) > 0.001
+            ? layout.puffs.map((p) => ({
+                ...p,
+                x: p.x * treeScale,
+                y: p.y * treeScale,
+                z: p.z * treeScale,
+                scaleX: p.scaleX * treeScale,
+                scaleY: p.scaleY * treeScale,
+                scaleZ: p.scaleZ * treeScale,
+              }))
+            : layout.puffs;
         if (Number.isFinite(crownMinY) && Number.isFinite(crownMaxY)) {
-          root.userData.canopyBounds = { minY: crownMinY, maxY: crownMaxY };
+          root.userData.canopyBounds = {
+            minY: crownMinY * treeScale,
+            maxY: crownMaxY * treeScale,
+          };
         }
       }
 
@@ -2927,7 +2987,7 @@ export function buildSingleCanopyTreeGroup(
         detail
       );
       if (fruitGrp) {
-        root.add(fruitGrp);
+        contentRoot.add(fruitGrp);
       }
     }
   }

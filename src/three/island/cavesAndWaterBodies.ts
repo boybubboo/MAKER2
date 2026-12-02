@@ -15,6 +15,7 @@ import {
   max,
   min,
   positionLocal,
+  positionWorld,
   sin,
   step,
   uniform,
@@ -466,61 +467,417 @@ export function buildRiverFishGroup(
   _timeUniform: { value: number }
 ): RiverFishHandle[] {
   const handles: RiverFishHandle[] = [];
-  const riverBody = (terrain.waterBodies ?? []).find(
-    (wb) => (wb.kind === 'river' || wb.kind === 'stream') && (wb.points?.length ?? 0) >= 2
-  );
-  const pts: [number, number][] =
-    riverBody?.points && riverBody.points.length >= 2
-      ? riverBody.points
-      : [
-          [-58, -12],
-          [-26, -15],
-          [0, -14],
-          [26, -11],
-          [58, -14],
-        ];
+  const waterBodies = terrain.waterBodies ?? [];
+  const riverPaths: { pts: [number, number][]; width: number; levelY: number }[] = [];
 
-  const fishBodyGeo = new THREE.SphereGeometry(0.16, 8, 6);
-  fishBodyGeo.scale(0.55, 0.72, 1.85);
-  const tailGeo = new THREE.ConeGeometry(0.11, 0.22, 4);
+  for (const wb of waterBodies) {
+    const levelY = IslandTerrain.waterLevel + (wb.waterLevelOffset ?? 0);
+    if ((wb.kind === 'river' || wb.kind === 'stream') && (wb.points?.length ?? 0) >= 2) {
+      riverPaths.push({ pts: wb.points!, width: Math.max(2.2, wb.width || 4.0), levelY });
+    } else if (wb.kind === 'lake' || wb.kind === 'pond') {
+      // Build an elliptical swim loop inside lakes/ponds so fish visibly cruise calm pools too!
+      const rx = Math.max(2.4, (wb.radiusX || 6) * 0.56);
+      const rz = Math.max(2.4, (wb.radiusZ || 6) * 0.56);
+      const loopPts: [number, number][] = [];
+      for (let s = 0; s <= 8; s++) {
+        const a = (s / 8) * Math.PI * 2;
+        loopPts.push([wb.center[0] + Math.cos(a) * rx, wb.center[1] + Math.sin(a) * rz]);
+      }
+      riverPaths.push({ pts: loopPts, width: Math.min(rx, rz) * 0.65, levelY });
+    }
+  }
+
+  if (riverPaths.length === 0) {
+    riverPaths.push({
+      pts: [
+        [-58, -12],
+        [-26, -15],
+        [0, -14],
+        [26, -11],
+        [58, -14],
+      ],
+      width: 4.5,
+      levelY: IslandTerrain.waterLevel,
+    });
+  }
+
+  // Stylized BotW-inspired streamlined trout/koi silhouette (clearly readable from banks & bridges!)
+  const fishBodyGeo = new THREE.SphereGeometry(0.18, 9, 7);
+  fishBodyGeo.scale(0.48, 0.66, 2.05);
+  const tailGeo = new THREE.ConeGeometry(0.13, 0.26, 4);
   tailGeo.rotateX(-Math.PI / 2);
-  const finGeo = new THREE.ConeGeometry(0.06, 0.14, 4);
-  finGeo.rotateX(Math.PI * 0.2);
+  tailGeo.scale(0.42, 1.05, 1.0);
+  const finGeo = new THREE.ConeGeometry(0.075, 0.17, 4);
+  finGeo.rotateX(Math.PI * 0.25);
+  const pectGeo = new THREE.ConeGeometry(0.06, 0.14, 4);
+  pectGeo.rotateZ(Math.PI * 0.42);
 
-  const fishPalette = ['#E27B3E', '#D99B38', '#C65B3B', '#E8B84B'];
+  const fishPalette = [
+    '#F27E32', // bright sunset koi orange
+    '#F2C14E', // golden river carp
+    '#D95338', // crimson-spotted trout
+    '#E89C45', // warm amber trout
+    '#6AA8A2', // sunlit silver-jade river dace
+  ];
   const fishMats = fishPalette.map(
-    (hex) => new THREE.MeshStandardMaterial({ color: hex, roughness: 0.32, metalness: 0.1 })
+    (hex) =>
+      new THREE.MeshStandardMaterial({
+        color: hex,
+        emissive: new THREE.Color(hex),
+        emissiveIntensity: 0.12,
+        roughness: 0.28,
+        metalness: 0.08,
+      })
   );
 
-  const count = 10;
-  for (let i = 0; i < count; i++) {
+  const totalCount = Math.min(24, Math.max(16, riverPaths.length * 8));
+  for (let i = 0; i < totalCount; i++) {
+    const path = riverPaths[i % riverPaths.length];
     const grp = new THREE.Group();
     const mat = fishMats[i % fishMats.length];
     const body = new THREE.Mesh(fishBodyGeo, mat);
     const dorsal = new THREE.Mesh(finGeo, mat);
-    dorsal.position.set(0, 0.12, -0.02);
+    dorsal.position.set(0, 0.13, -0.02);
+    const pectL = new THREE.Mesh(pectGeo, mat);
+    pectL.position.set(-0.1, -0.02, 0.08);
+    const pectR = new THREE.Mesh(pectGeo, mat);
+    pectR.scale.x = -1;
+    pectR.position.set(0.1, -0.02, 0.08);
+
     const tailGroup = new THREE.Group();
-    tailGroup.position.set(0, 0, -0.26);
+    tailGroup.position.set(0, 0, -0.31);
     const tail = new THREE.Mesh(tailGeo, mat);
-    tail.position.z = -0.08;
+    tail.position.z = -0.1;
     tailGroup.add(tail);
 
-    grp.add(body, dorsal, tailGroup);
-    grp.scale.setScalar(0.85 + (i % 3) * 0.18);
+    grp.add(body, dorsal, pectL, pectR, tailGroup);
+    grp.scale.setScalar(0.95 + (i % 4) * 0.16);
     islandGroup.add(grp);
+
+    // Pair nearby fish into lively small schools along the clear shallow-mid channel
+    const schoolCluster = Math.floor(i / 2);
+    const pairMember = i % 2;
+    const baseProg = ((schoolCluster * 0.19 + pairMember * 0.028) % 0.88) + 0.06;
+    const maxLat = Math.min(1.65, path.width * 0.32);
 
     handles.push({
       group: grp,
       tailGroup,
-      riverPoints: pts,
-      baseProgress: (i / count) * 0.92 + 0.04,
-      speed: (i % 2 === 0 ? 1 : -1) * (0.014 + (i % 4) * 0.004),
-      lateralOffset: ((i % 3) - 1) * 1.15,
-      depthY: IslandTerrain.waterLevel - (0.34 + (i % 3) * 0.1),
+      riverPoints: path.pts,
+      baseProgress: baseProg,
+      speed: (schoolCluster % 2 === 0 ? 1 : -1) * (0.012 + (i % 4) * 0.0032),
+      lateralOffset: (((i % 5) - 2) / 2) * maxLat,
+      depthY: path.levelY - (0.24 + (i % 3) * 0.09),
       phase: i * 1.37,
     });
   }
   return handles;
+}
+
+/**
+ * Populates riverbeds, streams, and lakes with tactile underwater scenery in just 3 GPU-instanced draw calls:
+ * 1) Smooth water-worn river rocks & partially emerging mossy bank cobbles
+ * 2) Multi-toned rounded riverbed pebbles carpeting shallow-to-mid channels
+ * 3) Underwater swaying aquatic ribbon greenery & bank reeds animated on the GPU via TSL
+ */
+export function buildRiverbedEcosystemGroup(
+  terrain: TerrainData,
+  timeUniform: { value: number }
+): THREE.Group | null {
+  const waterBodies = terrain.waterBodies ?? [];
+  const sampleCenters: { x: number; z: number; waterY: number; bankDist: number }[] = [];
+
+  // Deterministic lightweight hash PRNG so riverbed props stay identical across reloads
+  let seed = 0x51a7b3d1;
+  const nextRand = () => {
+    seed = (seed + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
+  // Collect river/stream spine samples and lake basin rings
+  const riverBodies = waterBodies.filter(
+    (wb) => (wb.kind === 'river' || wb.kind === 'stream') && (wb.points?.length ?? 0) >= 2
+  );
+  const lakeBodies = waterBodies.filter((wb) => wb.kind === 'lake' || wb.kind === 'pond');
+
+  const addRibbonSamples = (pts: [number, number][], width: number, waterY: number) => {
+    const curve = new THREE.CatmullRomCurve3(pts.map(([px, pz]) => new THREE.Vector3(px, 0, pz)));
+    const len = curve.getLength();
+    const steps = Math.max(24, Math.min(95, Math.floor(len * 0.85)));
+    const halfW = Math.max(1.4, width * 0.56);
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const pt = curve.getPointAt(t);
+      const tang = curve.getTangentAt(t);
+      const nx = -tang.z;
+      const nz = tang.x;
+      for (let k = 0; k < 5; k++) {
+        const latNorm = (nextRand() * 2 - 1) * 1.12;
+        const px = pt.x + nx * latNorm * halfW + (nextRand() - 0.5) * 0.8;
+        const pz = pt.z + nz * latNorm * halfW + (nextRand() - 0.5) * 0.8;
+        sampleCenters.push({ x: px, z: pz, waterY, bankDist: Math.abs(latNorm) });
+      }
+    }
+  };
+
+  if (riverBodies.length > 0) {
+    for (const wb of riverBodies) {
+      addRibbonSamples(
+        wb.points!,
+        Math.max(2.6, wb.width || 4.2),
+        IslandTerrain.waterLevel + (wb.waterLevelOffset ?? 0)
+      );
+    }
+  } else {
+    // Fallback default main island river channel
+    addRibbonSamples(
+      [
+        [-58, -12],
+        [-26, -15],
+        [0, -14],
+        [26, -11],
+        [58, -14],
+      ],
+      5.2,
+      IslandTerrain.waterLevel
+    );
+  }
+
+  for (const wb of lakeBodies) {
+    const waterY = IslandTerrain.waterLevel + (wb.waterLevelOffset ?? 0);
+    const rx = Math.max(2.5, wb.radiusX || 6);
+    const rz = Math.max(2.5, wb.radiusZ || 6);
+    const count = Math.min(90, Math.max(28, Math.round((rx + rz) * 3.5)));
+    for (let i = 0; i < count; i++) {
+      const ang = nextRand() * Math.PI * 2;
+      // Bias slightly toward shallow shores & clear mid-shallows so rocks & reeds frame lakes naturally
+      const radNorm = Math.pow(nextRand(), 0.62);
+      const px = wb.center[0] + Math.cos(ang) * rx * radNorm;
+      const pz = wb.center[1] + Math.sin(ang) * rz * radNorm;
+      sampleCenters.push({ x: px, z: pz, waterY, bankDist: radNorm });
+    }
+  }
+
+  if (sampleCenters.length === 0) return null;
+
+  const rockTransforms: { x: number; y: number; z: number; sx: number; sy: number; sz: number; ry: number; rx: number; rz: number; col: string }[] = [];
+  const pebbleTransforms: { x: number; y: number; z: number; sx: number; sy: number; sz: number; ry: number; col: string }[] = [];
+  const weedTransforms: { x: number; y: number; z: number; sx: number; sy: number; sz: number; ry: number; col: string }[] = [];
+
+  const rockColors = ['#697173', '#7A796E', '#56645B', '#887B68', '#5E666B'];
+  const pebbleColors = ['#9E9583', '#7D8280', '#B3A48B', '#6A716A', '#8A7A66', '#A8A9A1'];
+  const weedColors = ['#2E7D43', '#3E8E4B', '#256B45', '#529A46', '#2D734C'];
+
+  for (let i = 0; i < sampleCenters.length; i++) {
+    const s = sampleCenters[i];
+    const groundY = sampleTerrainHeight(terrain, s.x, s.z);
+    const depth = s.waterY - groundY;
+
+    // 1. Smooth water-worn river rocks & emerging bank stones (-0.18m..1.65m water depth)
+    if (depth > -0.16 && depth < 1.75 && rockTransforms.length < 155 && nextRand() < 0.24) {
+      const isBankBoulder = depth < 0.42 && s.bankDist > 0.55;
+      const baseR = isBankBoulder ? 0.34 + nextRand() * 0.48 : 0.22 + nextRand() * 0.34;
+      rockTransforms.push({
+        x: s.x,
+        y: groundY + baseR * 0.22,
+        z: s.z,
+        sx: baseR * (0.95 + nextRand() * 0.55),
+        sy: baseR * (0.48 + nextRand() * 0.28),
+        sz: baseR * (0.85 + nextRand() * 0.55),
+        ry: nextRand() * Math.PI * 2,
+        rx: (nextRand() - 0.5) * 0.28,
+        rz: (nextRand() - 0.5) * 0.28,
+        col: rockColors[Math.floor(nextRand() * rockColors.length)],
+      });
+    }
+
+    // 2. Smooth riverbed pebbles carpeting shallow-to-mid submerged floor (0.04m..2.15m depth)
+    if (depth > 0.04 && depth < 2.2 && pebbleTransforms.length < 320 && nextRand() < 0.58) {
+      const pScale = 0.09 + nextRand() * 0.14;
+      pebbleTransforms.push({
+        x: s.x + (nextRand() - 0.5) * 0.65,
+        y: groundY + pScale * 0.24,
+        z: s.z + (nextRand() - 0.5) * 0.65,
+        sx: pScale * (0.95 + nextRand() * 0.55),
+        sy: pScale * (0.38 + nextRand() * 0.24),
+        sz: pScale * (0.85 + nextRand() * 0.55),
+        ry: nextRand() * Math.PI * 2,
+        col: pebbleColors[Math.floor(nextRand() * pebbleColors.length)],
+      });
+    }
+
+    // 3. Underwater swaying aquatic greenery / ribbon grass & shallow reeds (0.08m..1.6m depth)
+    if (depth > 0.08 && depth < 1.65 && weedTransforms.length < 185 && nextRand() < 0.34) {
+      // Keep underwater weeds submerged neatly below the water surface, or emerging gently right at banks
+      const maxH = depth < 0.35 ? 0.52 + nextRand() * 0.34 : Math.max(0.28, Math.min(0.88, depth * 0.82));
+      weedTransforms.push({
+        x: s.x + (nextRand() - 0.5) * 0.5,
+        y: groundY - 0.03,
+        z: s.z + (nextRand() - 0.5) * 0.5,
+        sx: 0.72 + nextRand() * 0.58,
+        sy: maxH,
+        sz: 0.72 + nextRand() * 0.58,
+        ry: nextRand() * Math.PI * 2,
+        col: weedColors[Math.floor(nextRand() * weedColors.length)],
+      });
+    }
+  }
+
+  const group = new THREE.Group();
+  group.name = 'RiverbedEcosystemGroup';
+  const dummy = new THREE.Object3D();
+  const tmpCol = new THREE.Color();
+
+  // Helper for smooth water-worn rounded stone geometry
+  const createSmoothRiverStoneGeo = (detail: number) => {
+    const geo = new THREE.IcosahedronGeometry(1.0, detail);
+    const pos = geo.attributes.position as THREE.BufferAttribute;
+    for (let v = 0; v < pos.count; v++) {
+      const vx = pos.getX(v);
+      const vy = pos.getY(v);
+      const vz = pos.getZ(v);
+      const n =
+        1.0 +
+        Math.sin(vx * 3.1 + vz * 2.4) * 0.11 +
+        Math.cos(vy * 3.5 - vx * 2.2) * 0.08;
+      // Gently flatten underside so stones nest snugly into riverbed sand
+      const yFlat = vy < 0 ? vy * 0.68 : vy;
+      pos.setXYZ(v, vx * n, yFlat * n, vz * n);
+    }
+    geo.computeVertexNormals();
+    return geo;
+  };
+
+  if (rockTransforms.length > 0) {
+    const rockGeo = createSmoothRiverStoneGeo(1);
+    const rockMat = new THREE.MeshStandardMaterial({
+      color: '#FFFFFF',
+      roughness: 0.68,
+      metalness: 0.04,
+    });
+    const rockMesh = new THREE.InstancedMesh(rockGeo, rockMat, rockTransforms.length);
+    rockMesh.name = 'RiverbedRocks';
+    rockMesh.castShadow = false;
+    rockMesh.receiveShadow = true;
+    for (let i = 0; i < rockTransforms.length; i++) {
+      const r = rockTransforms[i];
+      dummy.position.set(r.x, r.y, r.z);
+      dummy.rotation.set(r.rx, r.ry, r.rz);
+      dummy.scale.set(r.sx, r.sy, r.sz);
+      dummy.updateMatrix();
+      rockMesh.setMatrixAt(i, dummy.matrix);
+      rockMesh.setColorAt(i, tmpCol.set(r.col));
+    }
+    rockMesh.instanceMatrix.needsUpdate = true;
+    if (rockMesh.instanceColor) rockMesh.instanceColor.needsUpdate = true;
+    group.add(rockMesh);
+  }
+
+  if (pebbleTransforms.length > 0) {
+    const pebbleGeo = createSmoothRiverStoneGeo(0);
+    const pebbleMat = new THREE.MeshStandardMaterial({
+      color: '#FFFFFF',
+      roughness: 0.62,
+      metalness: 0.02,
+    });
+    const pebbleMesh = new THREE.InstancedMesh(pebbleGeo, pebbleMat, pebbleTransforms.length);
+    pebbleMesh.name = 'RiverbedPebbles';
+    pebbleMesh.castShadow = false;
+    pebbleMesh.receiveShadow = true;
+    for (let i = 0; i < pebbleTransforms.length; i++) {
+      const p = pebbleTransforms[i];
+      dummy.position.set(p.x, p.y, p.z);
+      dummy.rotation.set(0, p.ry, 0);
+      dummy.scale.set(p.sx, p.sy, p.sz);
+      dummy.updateMatrix();
+      pebbleMesh.setMatrixAt(i, dummy.matrix);
+      pebbleMesh.setColorAt(i, tmpCol.set(p.col));
+    }
+    pebbleMesh.instanceMatrix.needsUpdate = true;
+    if (pebbleMesh.instanceColor) pebbleMesh.instanceColor.needsUpdate = true;
+    group.add(pebbleMesh);
+  }
+
+  if (weedTransforms.length > 0) {
+    // Sculpted 5-blade aquatic ribbon grass / riverbed kelp tuft (1 single instanced draw call!)
+    const positions: number[] = [];
+    const normals: number[] = [];
+    const indices: number[] = [];
+    const bladeCount = 5;
+    let vertOffset = 0;
+    for (let b = 0; b < bladeCount; b++) {
+      const ang = (b / bladeCount) * Math.PI * 2 + 0.25;
+      const cosA = Math.cos(ang);
+      const sinA = Math.sin(ang);
+      const sideX = -sinA;
+      const sideZ = cosA;
+      const leanOut = 0.16 + (b % 2) * 0.08;
+      const bladeH = 0.78 + (b % 3) * 0.14;
+      const segs = 3;
+      for (let s = 0; s <= segs; s++) {
+        const t = s / segs;
+        const halfW = 0.065 * (1 - t * 0.82);
+        const y = t * bladeH;
+        const out = Math.pow(t, 1.45) * leanOut;
+        const cx = cosA * out;
+        const cz = sinA * out;
+        positions.push(cx - sideX * halfW, y, cz - sideZ * halfW);
+        positions.push(cx + sideX * halfW, y, cz + sideZ * halfW);
+        normals.push(cosA, 0.35, sinA, cosA, 0.35, sinA);
+      }
+      for (let s = 0; s < segs; s++) {
+        const r0 = vertOffset + s * 2;
+        const r1 = r0 + 2;
+        indices.push(r0, r0 + 1, r1, r0 + 1, r1 + 1, r1);
+      }
+      vertOffset += (segs + 1) * 2;
+    }
+    const weedGeo = new THREE.BufferGeometry();
+    weedGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    weedGeo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+    weedGeo.setIndex(indices);
+    weedGeo.computeVertexNormals();
+
+    const uTime = asIslandFloatUniformNode(timeUniform, 0);
+    const weedMat = new MeshStandardNodeMaterial({
+      color: '#FFFFFF',
+      roughness: 0.76,
+      metalness: 0.0,
+      side: THREE.DoubleSide,
+    });
+    // GPU-driven gentle underwater current sway (zero CPU cost!)
+    weedMat.positionNode = Fn(() => {
+      const pos = positionLocal;
+      const wp = positionWorld;
+      const bend = clamp(pos.y, 0.0, 1.0);
+      const bendSq = bend.mul(bend);
+      const phase = wp.x.mul(0.55).add(wp.z.mul(0.45)).add(uTime.mul(2.15));
+      const swayX = sin(phase).mul(0.16).mul(bendSq);
+      const swayZ = cos(phase.mul(0.85)).mul(0.11).mul(bendSq);
+      return vec3(pos.x.add(swayX), pos.y, pos.z.add(swayZ));
+    })();
+
+    const weedMesh = new THREE.InstancedMesh(weedGeo, weedMat, weedTransforms.length);
+    weedMesh.name = 'RiverbedGreenery';
+    weedMesh.castShadow = false;
+    weedMesh.receiveShadow = true;
+    for (let i = 0; i < weedTransforms.length; i++) {
+      const w = weedTransforms[i];
+      dummy.position.set(w.x, w.y, w.z);
+      dummy.rotation.set(0, w.ry, 0);
+      dummy.scale.set(w.sx, w.sy, w.sz);
+      dummy.updateMatrix();
+      weedMesh.setMatrixAt(i, dummy.matrix);
+      weedMesh.setColorAt(i, tmpCol.set(w.col));
+    }
+    weedMesh.instanceMatrix.needsUpdate = true;
+    if (weedMesh.instanceColor) weedMesh.instanceColor.needsUpdate = true;
+    group.add(weedMesh);
+  }
+
+  return group.children.length > 0 ? group : null;
 }
 
 export function updateRiverFishAnimations(fishList: RiverFishHandle[] | undefined, elapsedTime: number): void {
@@ -552,11 +909,11 @@ export function updateRiverFishAnimations(fishList: RiverFishHandle[] | undefine
     const latWave = Math.sin(elapsedTime * 1.4 + f.phase) * 0.55;
     const wx = p0[0] + dx * frac + nx * (f.lateralOffset + latWave);
     const wz = p0[1] + dz * frac + nz * (f.lateralOffset + latWave);
-    const wy = f.depthY + Math.sin(elapsedTime * 2.2 + f.phase) * 0.05;
+    const wy = f.depthY + Math.sin(elapsedTime * 2.2 + f.phase) * 0.045;
 
     f.group.position.set(wx, wy, wz);
-    f.group.rotation.y = Math.atan2(dx * dirSign, dz * dirSign) + Math.sin(elapsedTime * 4.5 + f.phase) * 0.08;
-    f.tailGroup.rotation.y = Math.sin(elapsedTime * 11.5 + f.phase) * 0.42;
+    f.group.rotation.y = Math.atan2(dx * dirSign, dz * dirSign) + Math.sin(elapsedTime * 4.5 + f.phase) * 0.09;
+    f.tailGroup.rotation.y = Math.sin(elapsedTime * 11.5 + f.phase) * 0.44;
   }
 }
 
@@ -564,6 +921,8 @@ export interface WaterBodyUniformBundle {
   uWaterCol: { value: THREE.Color };
   uMurkCol: { value: THREE.Color };
   uOpacity: { value: number };
+  uClarity: { value: number };
+  uMurkiness: { value: number };
   uDepth: { value: number };
   uFoam: { value: number };
   uWaveSpeed: { value: number };
@@ -663,6 +1022,8 @@ export function buildWaterBodiesGroup(
     const uWaterCol = uniform(new THREE.Color(wb.waterColor));
     const uMurkCol = uniform(new THREE.Color(wb.deepMurkColor));
     const uOpacity = uniform(THREE.MathUtils.clamp(wb.opacity, 0.2, 1));
+    const uClarity = uniform(THREE.MathUtils.clamp(wb.clarity ?? 0.76, 0, 1));
+    const uMurkiness = uniform(THREE.MathUtils.clamp(wb.murkiness ?? 0.22, 0, 1));
     const uDepth = uniform(Math.max(0.25, wb.depth));
     const uFoam = uniform(Math.max(0, wb.foamAmount));
     const uWaveSpeed = uniform(Math.max(0, wb.waveSpeed));
@@ -693,6 +1054,8 @@ export function buildWaterBodiesGroup(
       deepColorNode: uMurkCol,
       maxDepthNode: uDepth,
       opacityNode: uOpacity,
+      clarityNode: uClarity,
+      murkinessNode: uMurkiness,
       foamAmountNode: uFoam,
       waveSpeedNode: uWaveSpeed,
       windRippleNode: uWindRipple,
@@ -715,6 +1078,8 @@ export function buildWaterBodiesGroup(
       uWaterCol,
       uMurkCol,
       uOpacity,
+      uClarity,
+      uMurkiness,
       uDepth,
       uFoam,
       uWaveSpeed,
@@ -736,6 +1101,8 @@ export function buildWaterBodiesGroup(
         b.uWaterCol.value.set(wb.waterColor);
         b.uMurkCol.value.set(wb.deepMurkColor);
         b.uOpacity.value = THREE.MathUtils.clamp(wb.opacity, 0.2, 1);
+        b.uClarity.value = THREE.MathUtils.clamp(wb.clarity ?? 0.76, 0, 1);
+        b.uMurkiness.value = THREE.MathUtils.clamp(wb.murkiness ?? 0.22, 0, 1);
         b.uDepth.value = Math.max(0.25, wb.depth);
         b.uFoam.value = Math.max(0, wb.foamAmount);
         b.uWaveSpeed.value = Math.max(0, wb.waveSpeed);

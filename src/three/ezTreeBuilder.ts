@@ -374,7 +374,10 @@ function patchEzTreeNodeMaterial(
       // `nodeMat.map = mapTex` already folds map texture RGBA into `materialColor` (vec4)
       const baseRgb = materialColor.rgb.mul(vertexColor().rgb);
       const shiftedRgb = applyHsvShiftLinearTsl(baseRgb, vPaintHsv);
-      const snowedRgb = applyWorldSnowRgbTsl(shiftedRgb.rgb, { isFoliage: opts.isLeaves });
+      const snowedRgb = applyWorldSnowRgbTsl(shiftedRgb.rgb, {
+        isFoliage: opts.isLeaves,
+        isLeafCard: opts.isLeaves,
+      });
       if (opts.isLeaves) {
         const texSample = texture(mapTex, uv());
         _ezOpacityNodeCache.set(colKey, texSample.a);
@@ -399,7 +402,10 @@ function patchEzTreeNodeMaterial(
     if (!cachedCol) {
       const baseRgb = materialColor.rgb.mul(vertexColor().rgb);
       const shiftedRgb = applyHsvShiftLinearTsl(baseRgb, vPaintHsv);
-      const snowedRgb = applyWorldSnowRgbTsl(shiftedRgb.rgb, { isFoliage: opts.isLeaves });
+      const snowedRgb = applyWorldSnowRgbTsl(shiftedRgb.rgb, {
+        isFoliage: opts.isLeaves,
+        isLeafCard: opts.isLeaves,
+      });
       cachedCol = vec4(snowedRgb, float(1.0)) as unknown as ReturnType<typeof vec4>;
       _ezColNodeCache.set(colKey, cachedCol);
     }

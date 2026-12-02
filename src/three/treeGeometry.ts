@@ -201,10 +201,12 @@ export function createSculptedCanopyLobeGeometry(
   widthSegs = 20,
   heightSegs = 14,
   uvScaleU = 2.6,
-  uvScaleV = 1.85
+  uvScaleV = 1.85,
+  noiseStrength = 1.0
 ): THREE.BufferGeometry {
   const geo = new THREE.SphereGeometry(radius, widthSegs, heightSegs);
   const pos = geo.attributes.position as THREE.BufferAttribute;
+  const nScale = THREE.MathUtils.clamp(noiseStrength, 0, 1.8);
 
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
@@ -215,26 +217,35 @@ export function createSculptedCanopyLobeGeometry(
     const ny = y / len;
     const nz = z / len;
 
-    // Multi-octave leafy bough bumps keyed solely on unit direction (seamless wrap!)
+    // Multi-octave storybook oak billowing bough pillows keyed solely on unit direction (100% seamless!)
     const bump1 =
-      Math.sin(nx * 3.8 + seed * 1.7) *
-      Math.cos(nz * 3.5 - seed * 1.1) *
-      Math.cos(ny * 2.9 + seed * 0.5);
+      Math.sin(nx * 3.6 + seed * 1.7) *
+      Math.cos(nz * 3.4 - seed * 1.1) *
+      Math.cos(ny * 2.7 + seed * 0.5);
     const bump2 =
-      Math.sin((nx * 6.4 - nz * 5.8) + seed * 2.3) *
-      Math.sin((ny * 6.1 + nx * 4.2) - seed);
-    const bump3 = Math.cos((nx + ny + nz) * 8.2 + seed * 3.1);
+      Math.sin(nx * 6.2 - nz * 5.6 + seed * 2.3) *
+      Math.sin(ny * 5.9 + nx * 4.4 - seed);
+    // Fine bushy leaf-tuft scallops along the outer crown silhouette
+    const bump3 =
+      Math.cos((nx * 9.5 + ny * 8.2 - nz * 8.8) + seed * 3.1) *
+      Math.sin((nz * 7.8 - ny * 7.4) - seed * 1.9);
+    // Subtle organic cloud pillow ridge (smooth abs curve softens facets into plush rounded tufts)
+    const pillow = 1.0 - Math.abs(Math.sin(nx * 4.8 + nz * 4.2 + seed * 0.9)) * 0.65;
 
-    const disp = 1.0 + bump1 * 0.16 + bump2 * 0.075 + bump3 * 0.032;
+    const disp =
+      1.0 +
+      (bump1 * 0.165 + bump2 * 0.088 + bump3 * 0.048 + (pillow - 0.65) * 0.08) * nScale;
 
-    // Softly flatten underside of foliage puffs so they rest naturally over branches
-    const underFlatten = ny < -0.2 ? 1.0 + (ny + 0.2) * 0.22 : 1.0;
+    // Softly flatten & tuck underside of foliage puffs so they cradle gracefully over branches
+    const underFlatten = ny < -0.18 ? 1.0 + (ny + 0.18) * 0.26 : 1.0;
+    // Gentle billowing breadth around the lower-mid crown skirt like classic fantasy oaks
+    const skirtFullness = 1.0 + Math.exp(-Math.pow((ny + 0.08) * 2.4, 2)) * 0.075 * Math.min(1.2, nScale);
 
     pos.setXYZ(
       i,
-      x * sx * disp,
+      x * sx * disp * skirtFullness,
       y * sy * disp * underFlatten,
-      z * sz * disp
+      z * sz * disp * skirtFullness
     );
   }
 

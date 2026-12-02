@@ -610,6 +610,10 @@ export interface WaterBodyConfig {
   waterColor: string;
   deepMurkColor: string;
   opacity: number; // 0.2..1.0
+  /** Underwater optical clarity / transparency so riverbed pebbles, greenery & fish show through (0..1) */
+  clarity?: number;
+  /** Suspended silt / murky depth haze (0..1) */
+  murkiness?: number;
   depth: number; // 0.3..5.0m
   foamAmount: number; // 0..1.5
   waveSpeed: number; // 0..2.5
@@ -1278,6 +1282,7 @@ export interface GameLevel {
   snowAccumulation?: number; // 0..1 target snow blanket depth on terrain, trees, rocks, bushes, roads & grass
   snowAutoAccumulate?: boolean; // when true (default), snow builds up gradually while snowing
   snowDriftIntensity?: number; // 0..1 intermittent wind-blown sky snow drift sessions
+  fallLeafAmount?: number; // 0..1 amount of falling autumn leaves from None (0) to Lots (1) (default 0.65)
   vistaPreset?: VistaPresetId;
   vistaDensity?: number;
   vistaTreeDensity?: number;

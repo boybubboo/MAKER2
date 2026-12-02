@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import * as THREE from 'three';
 import type { WebGPURenderer } from 'three/webgpu';
 import { ClusteredLighting } from 'three/addons/lighting/ClusteredLighting.js';
@@ -8,8 +9,10 @@ import { PlayNavMeshEngine } from '../../three/navMeshEngine';
 import { HybridRapierPhysicsWorld } from '../../three/rapierPhysicsWorld';
 import { WildlifeFlockingSystem } from '../../three/wildlifeFlockingSystem';
 import {
+  FallLeafDriftSystem,
   SnowAccumulationController,
   SnowDriftGustSystem,
+  syncWorldFallFoliage,
   syncWorldSnowCoverage,
 } from '../../three/snowWeatherSystem';
 import {
@@ -257,6 +260,7 @@ import {
   ensureSkyDome,
   initMakerRenderer,
   setupSceneEnvironment,
+  syncSkyCelestialPositions,
   syncSkyDomeToCamera,
   updateCaveInteractiveAnimations,
   updateRiverFishAnimations,
@@ -733,12 +737,13 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
     seasonDurationSec: number;
     seasonElapsed: number;
     seasonOrder: SeasonId[];
+    fallLeafAmount: number;
   }>({
     hour: initialClockHour,
     setHourRequested: null,
     season: initialSeasonId,
     autoCycleTime: currentLevel?.autoCycleTime ?? true,
-    dayCycleSpeed: currentLevel?.dayCycleSpeed ?? 0.28,
+    dayCycleSpeed: currentLevel?.dayCycleSpeed ?? 0.14,
     autoCycleSeasons: currentLevel?.autoCycleSeasons ?? true,
     seasonDurationSec: initialSeasonDur,
     seasonElapsed: 0,
@@ -746,6 +751,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       currentLevel?.seasonOrder && currentLevel.seasonOrder.length > 0
         ? currentLevel.seasonOrder
         : ['winter', 'spring', 'summer', 'fall'],
+    fallLeafAmount: currentLevel?.fallLeafAmount ?? 0.65,
   });
   const [seasonHud, setSeasonHud] = useState<{
     hour: number;
@@ -755,14 +761,16 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
     autoCycleSeasons: boolean;
     seasonDurationSec: number;
     seasonSecLeft: number;
+    fallLeafAmount: number;
   }>({
     hour: initialClockHour,
     season: initialSeasonId,
     autoCycleTime: currentLevel?.autoCycleTime ?? true,
-    dayCycleSpeed: currentLevel?.dayCycleSpeed ?? 0.28,
+    dayCycleSpeed: currentLevel?.dayCycleSpeed ?? 0.14,
     autoCycleSeasons: currentLevel?.autoCycleSeasons ?? true,
     seasonDurationSec: initialSeasonDur,
     seasonSecLeft: initialSeasonDur,
+    fallLeafAmount: currentLevel?.fallLeafAmount ?? 0.65,
   });
   useEffect(() => {
     const ctrl = liveEnvControlRef.current;
@@ -770,7 +778,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
     ctrl.setHourRequested = ctrl.hour;
     ctrl.season = currentLevel?.season ?? 'winter';
     ctrl.autoCycleTime = currentLevel?.autoCycleTime ?? true;
-    ctrl.dayCycleSpeed = currentLevel?.dayCycleSpeed ?? 0.28;
+    ctrl.dayCycleSpeed = currentLevel?.dayCycleSpeed ?? 0.14;
     ctrl.autoCycleSeasons = currentLevel?.autoCycleSeasons ?? true;
     ctrl.seasonDurationSec = currentLevel?.seasonDurationSec ?? 90;
     ctrl.seasonElapsed = 0;
@@ -778,6 +786,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       currentLevel?.seasonOrder && currentLevel.seasonOrder.length > 0
         ? currentLevel.seasonOrder
         : ['winter', 'spring', 'summer', 'fall'];
+    ctrl.fallLeafAmount = currentLevel?.fallLeafAmount ?? 0.65;
     setSeasonHud({
       hour: ctrl.hour,
       season: ctrl.season,
@@ -786,6 +795,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       autoCycleSeasons: ctrl.autoCycleSeasons,
       seasonDurationSec: ctrl.seasonDurationSec,
       seasonSecLeft: ctrl.seasonDurationSec,
+      fallLeafAmount: ctrl.fallLeafAmount,
     });
   }, [currentLevel?.id, resetTick]);
 
@@ -2568,6 +2578,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
     let postPipeline: PostProcessingPipeline | null = null;
     let wildlifeSystem: WildlifeFlockingSystem | null = null;
     let snowDriftSystem: SnowDriftGustSystem | null = null;
+    let fallLeafDriftSystem: FallLeafDriftSystem | null = null;
     let weatherPts: THREE.Points | null = null;
     const snowAccum = new SnowAccumulationController();
     let worldInteract: WorldInteractivitySystem | null = null;
@@ -3200,11 +3211,20 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       };
       let liveSeason: SeasonId = liveEnvControlRef.current.season;
       let activeWeatherKind: WeatherKind = resolveSeasonWeather(liveSeason, activeLevel.weather);
+      let fallFoliageBlend = liveSeason === 'fall' || activeWeatherKind === 'leaves' ? 1.0 : 0.0;
+      syncWorldFallFoliage(fallFoliageBlend);
+      const fallGroundLeavesObj = islandHandles.group.getObjectByName('FallGroundLeaves');
+      if (fallGroundLeavesObj) {
+        fallGroundLeavesObj.visible = fallFoliageBlend > 0.15;
+      }
       weatherPts = buildWeatherParticles(activeWeatherKind);
       if (weatherPts) scene.add(weatherPts);
       if (activeWeatherKind === 'snow') {
         snowDriftSystem = new SnowDriftGustSystem();
         scene.add(snowDriftSystem.group);
+      } else if (activeWeatherKind === 'leaves') {
+        fallLeafDriftSystem = new FallLeafDriftSystem();
+        scene.add(fallLeafDriftSystem.group);
       }
 
       // Hero (custom rigged GLB or native procedural rig)
@@ -6473,8 +6493,11 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             [heroX, heroY, heroZ]
           );
 
-          // Day-Night Atmosphere sync (smooth ~2.5Hz cadence without 5Hz churn or shadow thrashing)
+          // Day-Night Atmosphere sync: silky 60Hz celestial disc glide + ~2.5Hz full palette/lighting sync
           if (_diag.clockAndAtmo && env !== 'dungeon') {
+            if (_diag.skyAndClouds) {
+              syncSkyCelestialPositions(scene, activeLevel, liveHour);
+            }
             atmoSyncTimer += dt;
             if (
               manualHourSnapPending ||
@@ -17607,6 +17630,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             lastDiagWeatherOn = _diag.weatherAndSnow;
             if (weatherPts) weatherPts.visible = _diag.weatherAndSnow;
             if (snowDriftSystem) snowDriftSystem.group.visible = _diag.weatherAndSnow;
+            if (fallLeafDriftSystem) fallLeafDriftSystem.group.visible = _diag.weatherAndSnow;
           }
 
           // Dynamic seasonal weather particles & live snow accumulation/melt
@@ -17630,6 +17654,14 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 snowDriftSystem.dispose();
                 snowDriftSystem = null;
               }
+              if (activeWeatherKind === 'leaves' && !fallLeafDriftSystem) {
+                fallLeafDriftSystem = new FallLeafDriftSystem();
+                scene.add(fallLeafDriftSystem.group);
+              } else if (activeWeatherKind !== 'leaves' && fallLeafDriftSystem) {
+                scene.remove(fallLeafDriftSystem.group);
+                fallLeafDriftSystem.dispose();
+                fallLeafDriftSystem = null;
+              }
             }
             const levelWind = activeLevel.wind ?? 0.45;
             const seasonalSnowTarget =
@@ -17642,6 +17674,13 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               levelWind
             );
             syncWorldSnowCoverage(playSnowCov);
+            const targetFallFoliage =
+              liveSeason === 'fall' || activeWeatherKind === 'leaves' ? 1.0 : 0.0;
+            fallFoliageBlend = THREE.MathUtils.damp(fallFoliageBlend, targetFallFoliage, 2.6, dt);
+            syncWorldFallFoliage(fallFoliageBlend);
+            if (fallGroundLeavesObj) {
+              fallGroundLeavesObj.visible = fallFoliageBlend > 0.12;
+            }
             if (snowDriftSystem) {
               snowDriftSystem.update(
                 dt,
@@ -17649,6 +17688,17 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 levelWind,
                 activeLevel.snowDriftIntensity ?? 0.68,
                 camera,
+                heroX,
+                heroY,
+                heroZ
+              );
+            }
+            if (fallLeafDriftSystem) {
+              fallLeafDriftSystem.update(
+                dt,
+                gameElapsed,
+                levelWind,
+                liveEnvControlRef.current.fallLeafAmount,
                 heroX,
                 heroY,
                 heroZ
@@ -17677,10 +17727,17 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                     if (py < 0.4) py = 0.6;
                     if (py > 7.5) py = 6.5;
                   } else if (kind === 'leaves') {
-                    py -= wDt * 2.1;
-                    px += Math.sin(gameElapsed * 1.5 + i) * wDt * 1.3;
-                    if (py < -1) {
-                      py = 24;
+                    const flutterRate = 0.85 + (i % 5) * 0.14;
+                    py -= wDt * (0.92 + (i % 4) * 0.14);
+                    px +=
+                      (Math.sin(gameElapsed * flutterRate + i * 1.37) * 0.85 + levelWind * 0.55) *
+                      wDt;
+                    pz +=
+                      (Math.cos(gameElapsed * (flutterRate * 0.82) + i * 0.91) * 0.68 +
+                        levelWind * 0.28) *
+                      wDt;
+                    if (py < -0.5) {
+                      py = 18 + (i % 5) * 1.4;
                       px = heroX + (Math.random() - 0.5) * 120;
                       pz = heroZ + (Math.random() - 0.5) * 120;
                     }
@@ -17900,7 +17957,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             const isDayIcon = normHour >= 6 && normHour < 18.25 ? 1 : 0;
             const popoverOpenNow = seasonClockPopoverOpenRef.current;
             const sKey = popoverOpenNow
-              ? `open|${Math.floor(totalMin / 4)}|${curEnv.season}|${curEnv.autoCycleTime ? 1 : 0}|${curEnv.autoCycleSeasons ? 1 : 0}|${secLeft}|${curEnv.dayCycleSpeed.toFixed(2)}|${Math.round(curEnv.seasonDurationSec)}`
+              ? `open|${Math.floor(totalMin / 4)}|${curEnv.season}|${curEnv.autoCycleTime ? 1 : 0}|${curEnv.autoCycleSeasons ? 1 : 0}|${secLeft}|${curEnv.dayCycleSpeed.toFixed(2)}|${Math.round(curEnv.seasonDurationSec)}|${curEnv.fallLeafAmount.toFixed(2)}`
               : `closed|${isDayIcon}|${curEnv.season}|${curEnv.autoCycleTime ? 1 : 0}|${curEnv.autoCycleSeasons ? 1 : 0}`;
             if (sKey !== lastSeasonHudKey) {
               lastSeasonHudKey = sKey;
@@ -17912,6 +17969,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 autoCycleSeasons: curEnv.autoCycleSeasons,
                 seasonDurationSec: curEnv.seasonDurationSec,
                 seasonSecLeft: secLeft,
+                fallLeafAmount: curEnv.fallLeafAmount,
               });
             }
           }
@@ -19077,7 +19135,10 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       }
       snowDriftSystem?.dispose();
       snowDriftSystem = null;
+      fallLeafDriftSystem?.dispose();
+      fallLeafDriftSystem = null;
       syncWorldSnowCoverage(0);
+      syncWorldFallFoliage(0);
       worldInteract?.dispose();
       worldInteract = null;
       playerBuilder?.dispose();
@@ -19775,9 +19836,11 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         </div>
       )}
 
-      {/* Top-right 24-Hour Clock & Seasons + Framerate Viewer (z-[60]) */}
-      {!showTitle && (
-        <div className="fixed top-4 right-4 z-[60] flex flex-col items-end gap-1.5">
+      {/* Top-right 24-Hour Clock & Seasons + Framerate Viewer (portaled at z-[60] above PersistentMinimapHUD z-[55]) */}
+      {!showTitle &&
+        !store.playModalOpen &&
+        createPortal(
+          <div className="fixed top-4 right-4 z-[60] flex flex-col items-end gap-1.5 select-none">
           <div className="flex items-center gap-1.5">
             {envType !== 'dungeon' && (
               <button
@@ -19933,9 +19996,9 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   <span className="text-[10px] text-slate-400">Clock Speed</span>
                   <input
                     type="range"
-                    min={0.05}
-                    max={1.5}
-                    step={0.05}
+                    min={0.02}
+                    max={1.2}
+                    step={0.02}
                     value={seasonHud.dayCycleSpeed}
                     onChange={(e) => {
                       const v = Number(e.target.value);
@@ -20019,6 +20082,36 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                     {Math.round(seasonHud.seasonDurationSec)}s
                   </span>
                 </div>
+                {(seasonHud.season === 'fall' || activePlayLevel?.weather === 'leaves') && (
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    <span className="text-[10px] text-amber-300/90 font-semibold">Falling Leaves</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.02}
+                      value={seasonHud.fallLeafAmount}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        liveEnvControlRef.current.fallLeafAmount = v;
+                        setSeasonHud((s) => ({ ...s, fallLeafAmount: v }));
+                        store.updateLevel(
+                          'adjust falling leaves amount',
+                          (lvl) => ({ ...lvl, fallLeafAmount: v }),
+                          false
+                        );
+                      }}
+                      className="w-28 accent-amber-400"
+                    />
+                    <span className="font-mono text-[10px] text-amber-200 tabular-nums w-12 text-right">
+                      {seasonHud.fallLeafAmount <= 0.01
+                        ? 'None'
+                        : seasonHud.fallLeafAmount >= 0.92
+                        ? 'Lots'
+                        : `${Math.round(seasonHud.fallLeafAmount * 100)}%`}
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -20031,8 +20124,9 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               reactRenderCountRef={playViewRenderCountRef}
             />
           )}
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
 
       {/* Roguelike Run HUD Strip (Floor, Boss Countdown, Foes / Portal, Active Relics) */}
       {controlsActive && isRoguelike && (() => {

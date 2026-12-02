@@ -2065,13 +2065,24 @@ export const CanopyEngineModal: React.FC<CanopyEngineModalProps> = ({
 
                   {/* Trunk Sculpting */}
                   <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#1B202C] border border-slate-200/70 dark:border-white/[0.07] space-y-3">
-                    <span className="text-xs font-extrabold block">Trunk Shape &amp; Variety</span>
+                    <span className="text-xs font-extrabold block">Trunk Shape, Scale &amp; Variety</span>
+                    <SliderRow
+                      label="Monument / Overall Tree Scale"
+                      value={cfg.treeScale ?? 1.0}
+                      min={0.5}
+                      max={5.5}
+                      step={0.05}
+                      accent="#D97706"
+                      display={`${(cfg.treeScale ?? 1.0).toFixed(2)}×`}
+                      hint="Scale up to 5.5× to craft a grand hill-top Giant Owl Oak landmark."
+                      onChange={(v) => updateConfig({ treeScale: v })}
+                    />
                     <div className="grid grid-cols-2 gap-3">
                       <SliderRow
                         label="Trunk Length"
                         value={cfg.trunkHeight ?? 2.85}
                         min={1.4}
-                        max={6.5}
+                        max={12.0}
                         step={0.05}
                         display={`${(cfg.trunkHeight ?? 2.85).toFixed(2)}m`}
                         onChange={(v) => updateConfig({ trunkHeight: v })}
@@ -2080,7 +2091,7 @@ export const CanopyEngineModal: React.FC<CanopyEngineModalProps> = ({
                         label="Trunk Thickness"
                         value={cfg.trunkThickness ?? 1.05}
                         min={0.4}
-                        max={2.1}
+                        max={3.8}
                         step={0.05}
                         display={`${(cfg.trunkThickness ?? 1.05).toFixed(2)}×`}
                         onChange={(v) => updateConfig({ trunkThickness: v })}
@@ -2299,6 +2310,17 @@ export const CanopyEngineModal: React.FC<CanopyEngineModalProps> = ({
                       hint="Adds twisted organic wood fluting, knotted burls, and sculpted curvature."
                       onChange={(v) => updateConfig({ gnarlAmount: v })}
                     />
+                    <SliderRow
+                      label="Organic Bark Dents &amp; Twist Noise"
+                      value={cfg.trunkNoise ?? 0.34}
+                      min={0}
+                      max={1}
+                      step={0.02}
+                      accent="#D97706"
+                      display={`${Math.round((cfg.trunkNoise ?? 0.34) * 100)}%`}
+                      hint="Sculpts weathered dents, irregular ridges &amp; crooked bends across trunk, branches, and roots."
+                      onChange={(v) => updateConfig({ trunkNoise: v })}
+                    />
                   </div>
 
                   {/* Owl Hollow Hole */}
@@ -2328,28 +2350,55 @@ export const CanopyEngineModal: React.FC<CanopyEngineModalProps> = ({
                     </div>
 
                     {(cfg.hollowMode ?? 'none') !== 'none' && (
-                      <div className="grid grid-cols-2 gap-3 pt-1">
-                        <SliderRow
-                          label="Hollow Height"
-                          value={cfg.hollowHeight ?? 0.48}
-                          min={0.22}
-                          max={0.78}
-                          step={0.02}
-                          accent="#D97706"
-                          display={`${Math.round((cfg.hollowHeight ?? 0.48) * 100)}%`}
-                          onChange={(v) => updateConfig({ hollowHeight: v })}
-                        />
-                        <SliderRow
-                          label="Hollow Opening"
-                          value={cfg.hollowSize ?? 0.95}
-                          min={0.55}
-                          max={1.65}
-                          step={0.05}
-                          accent="#D97706"
-                          display={`${(cfg.hollowSize ?? 0.95).toFixed(2)}×`}
-                          onChange={(v) => updateConfig({ hollowSize: v })}
-                        />
-                      </div>
+                      <>
+                        <div className="grid grid-cols-2 gap-3 pt-1">
+                          <SliderRow
+                            label="Hollow Height"
+                            value={cfg.hollowHeight ?? 0.42}
+                            min={0.16}
+                            max={0.78}
+                            step={0.02}
+                            accent="#D97706"
+                            display={`${Math.round((cfg.hollowHeight ?? 0.42) * 100)}%`}
+                            onChange={(v) => updateConfig({ hollowHeight: v })}
+                          />
+                          <SliderRow
+                            label="Hollow Opening"
+                            value={cfg.hollowSize ?? 0.95}
+                            min={0.55}
+                            max={2.8}
+                            step={0.05}
+                            accent="#D97706"
+                            display={`${(cfg.hollowSize ?? 0.95).toFixed(2)}×`}
+                            onChange={(v) => updateConfig({ hollowSize: v })}
+                          />
+                        </div>
+
+                        <label className="flex items-start justify-between gap-3 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 cursor-pointer">
+                          <div className="space-y-0.5">
+                            <span className="text-[11px] font-extrabold text-amber-900 dark:text-amber-200 block">
+                              Enterable Hollow Cavity (Wise Owl Den)
+                            </span>
+                            <span className="text-[10px] leading-snug text-amber-800/80 dark:text-amber-200/75 block">
+                              Opt-in for special landmark trees: carves an open knotted doorway &amp; meshes a walk-in / fly-in hollow chamber with wood floor, owl perch &amp; warm glow.
+                            </span>
+                          </div>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(cfg.hollowEnterable)}
+                            onChange={(e) =>
+                              updateConfig(
+                                { hollowEnterable: e.target.checked },
+                                e.target.checked
+                                  ? 'enable enterable hollow owl den'
+                                  : 'disable enterable hollow owl den',
+                                true
+                              )
+                            }
+                            className="mt-0.5 w-4 h-4 accent-[#D97706] shrink-0"
+                          />
+                        </label>
+                      </>
                     )}
                   </div>
 
@@ -3071,16 +3120,28 @@ export const CanopyEngineModal: React.FC<CanopyEngineModalProps> = ({
                             </div>
                           )}
 
-                        <SliderRow
-                          label="Surface Bump Relief"
-                          value={cfg.foliageBumpStrength ?? 0.42}
-                          min={0}
-                          max={1}
-                          step={0.02}
-                          display={`${Math.round((cfg.foliageBumpStrength ?? 0.42) * 100)}%`}
-                          hint="Drives tactile normal-map relief from the grain/noise pattern or custom texture."
-                          onChange={(v) => updateConfig({ foliageBumpStrength: v })}
-                        />
+                        <div className="grid grid-cols-2 gap-3">
+                          <SliderRow
+                            label="Canopy Organic Sculpt Noise"
+                            value={cfg.canopyNoise ?? 0.68}
+                            min={0}
+                            max={1}
+                            step={0.02}
+                            display={`${Math.round((cfg.canopyNoise ?? 0.68) * 100)}%`}
+                            hint="Breaks up sphere silhouettes into organic storybook oak billows and tufts."
+                            onChange={(v) => updateConfig({ canopyNoise: v })}
+                          />
+                          <SliderRow
+                            label="Bushy Normal / Bump Relief"
+                            value={cfg.foliageBumpStrength ?? 0.56}
+                            min={0}
+                            max={1}
+                            step={0.02}
+                            display={`${Math.round((cfg.foliageBumpStrength ?? 0.56) * 100)}%`}
+                            hint="Cached normal-map relief for a lush treetop feel at full 60 FPS."
+                            onChange={(v) => updateConfig({ foliageBumpStrength: v })}
+                          />
+                        </div>
 
                         {/* Canopy Base Top-to-Bottom Vertical Gradient (like Conifer) */}
                         <div className="pt-2.5 border-t border-slate-200/70 dark:border-white/[0.07] space-y-2.5">

@@ -1,9 +1,10 @@
-import React, { useEffect, useId, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   Compass,
   Flag,
   Flame,
+  GripVertical,
   Map as MapIcon,
   Maximize2,
   Minimize2,
@@ -907,6 +908,42 @@ export const TemplateMinimapSVG: React.FC<{
   );
 });
 
+const MINIMAP_POS_STORAGE_KEY = 'maker_minimap_pos_v1';
+const MINIMAP_VIEWPORT_MARGIN = 8;
+
+function loadSavedMinimapPos(): { x: number; y: number } | null {
+  try {
+    const raw = window.localStorage.getItem(MINIMAP_POS_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { x?: unknown; y?: unknown };
+    if (
+      typeof parsed?.x === 'number' &&
+      Number.isFinite(parsed.x) &&
+      typeof parsed?.y === 'number' &&
+      Number.isFinite(parsed.y)
+    ) {
+      return { x: parsed.x, y: parsed.y };
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return null;
+}
+
+function clampMinimapPos(
+  x: number,
+  y: number,
+  width: number,
+  height: number
+): { x: number; y: number } {
+  const maxX = Math.max(MINIMAP_VIEWPORT_MARGIN, window.innerWidth - width - MINIMAP_VIEWPORT_MARGIN);
+  const maxY = Math.max(MINIMAP_VIEWPORT_MARGIN, window.innerHeight - height - MINIMAP_VIEWPORT_MARGIN);
+  return {
+    x: Math.round(Math.min(Math.max(MINIMAP_VIEWPORT_MARGIN, x), maxX)),
+    y: Math.round(Math.min(Math.max(MINIMAP_VIEWPORT_MARGIN, y), maxY)),
+  };
+}
+
 export const PersistentMinimapHUD: React.FC<{ store: MakerStore }> = React.memo(({ store }) => {
   const { currentProject, currentLevel, isPlaying, playModalOpen, playFromPoint, playerTelemetry } = store;
   const [liveTelemetry, setLiveTelemetry] = useState<PlayerTelemetry | null>(() =>
@@ -915,6 +952,124 @@ export const PersistentMinimapHUD: React.FC<{ store: MakerStore }> = React.memo(
   const [collapsed, setCollapsed] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [fogRevision, setFogRevision] = useState(0);
+  const [customPos, setCustomPos] = useState<{ x: number; y: number } | null>(() =>
+    loadSavedMinimapPos()
+  );
+  const [isDragging, setIsDragging] = useState(false);
+  const containerRef = useRef<HTMLElement | null>(null);
+  const dragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+    width: number;
+    height: number;
+    moved: boolean;
+    lastX: number;
+    lastY: number;
+  } | null>(null);
+  const suppressNextClickRef = useRef(false);
+
+  const resetMinimapPosition = useCallback(() => {
+    setCustomPos(null);
+    try {
+      window.localStorage.removeItem(MINIMAP_POS_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  const handleDragPointerDown = useCallback((e: React.PointerEvent<HTMLElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('button[data-minimap-action="true"]')) return;
+    const el = containerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    dragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      originX: rect.left,
+      originY: rect.top,
+      width: rect.width,
+      height: rect.height,
+      moved: false,
+      lastX: rect.left,
+      lastY: rect.top,
+    };
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore capture failures
+    }
+  }, []);
+
+  const handleDragPointerMove = useCallback((e: React.PointerEvent<HTMLElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const dx = e.clientX - drag.startX;
+    const dy = e.clientY - drag.startY;
+    if (!drag.moved) {
+      if (Math.hypot(dx, dy) < 4) return;
+      drag.moved = true;
+      setIsDragging(true);
+    }
+    const clamped = clampMinimapPos(drag.originX + dx, drag.originY + dy, drag.width, drag.height);
+    drag.lastX = clamped.x;
+    drag.lastY = clamped.y;
+    setCustomPos(clamped);
+  }, []);
+
+  const finishDrag = useCallback((e: React.PointerEvent<HTMLElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore release failures
+    }
+    if (drag.moved) {
+      suppressNextClickRef.current = true;
+      window.setTimeout(() => {
+        suppressNextClickRef.current = false;
+      }, 0);
+      try {
+        window.localStorage.setItem(
+          MINIMAP_POS_STORAGE_KEY,
+          JSON.stringify({ x: drag.lastX, y: drag.lastY })
+        );
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    dragRef.current = null;
+    setIsDragging(false);
+  }, []);
+
+  // Re-clamp saved/custom position whenever viewport resizes or minimap changes size
+  useEffect(() => {
+    if (!customPos || !isPlaying || playModalOpen) return;
+    const reclamp = () => {
+      const el = containerRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      setCustomPos((prev) => {
+        if (!prev) return prev;
+        const next = clampMinimapPos(prev.x, prev.y, rect.width || 160, rect.height || 180);
+        if (next.x === prev.x && next.y === prev.y) return prev;
+        return next;
+      });
+    };
+    const rafId = window.requestAnimationFrame(reclamp);
+    window.addEventListener('resize', reclamp);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', reclamp);
+    };
+  }, [customPos !== null, expanded, collapsed, isPlaying, playModalOpen]);
 
   useEffect(() => {
     setLiveTelemetry(getLivePlayerTelemetry());
@@ -1028,20 +1183,41 @@ export const PersistentMinimapHUD: React.FC<{ store: MakerStore }> = React.memo(
       : 'World';
 
   // Position cleanly in Editor (above bottom nav) vs RPG Play Mode (below top-right FPS badge, above Chronicle Objectives) vs standard Play Mode (below topTrailing Coins/Pause & FPS badge)
-  const dockClass = isPlaying
+  const defaultDockClass = isPlaying
     ? displayLevel.gameplayMode === 'rpg'
       ? 'fixed top-[56px] right-4 z-[55]'
       : 'fixed top-[68px] right-4 z-[55]'
     : 'fixed bottom-[64px] right-4 z-30';
+  const dockClass = customPos ? (isPlaying ? 'fixed z-[55]' : 'fixed z-30') : defaultDockClass;
+  const customPosStyle: React.CSSProperties | undefined = customPos
+    ? { left: customPos.x, top: customPos.y }
+    : undefined;
 
   if (collapsed) {
     return (
       <button
+        ref={(el) => {
+          containerRef.current = el;
+        }}
         type="button"
-        onClick={() => setCollapsed(false)}
-        title="Expand Minimap HUD"
-        className={`${dockClass} inline-flex items-center gap-2 px-3 py-2 rounded-2xl bg-[#11141D]/56 text-white border border-white/15 shadow-lg hover:bg-[#191E2B]/75 text-xs font-extrabold`}
+        onPointerDown={handleDragPointerDown}
+        onPointerMove={handleDragPointerMove}
+        onPointerUp={finishDrag}
+        onPointerCancel={finishDrag}
+        onClick={() => {
+          if (suppressNextClickRef.current) {
+            suppressNextClickRef.current = false;
+            return;
+          }
+          setCollapsed(false);
+        }}
+        title="Click to expand Minimap · Drag to move"
+        style={customPosStyle}
+        className={`${dockClass} inline-flex items-center gap-2 px-3 py-2 rounded-2xl bg-[#11141D]/56 text-white border border-white/15 shadow-lg hover:bg-[#191E2B]/75 text-xs font-extrabold select-none touch-none ${
+          isDragging ? 'cursor-grabbing ring-2 ring-[#38BDF8]/60' : 'cursor-grab'
+        }`}
       >
+        <GripVertical size={12} className="text-white/45 -ml-1 shrink-0" />
         <MapIcon size={14} className="text-[#38BDF8]" />
         <span>Minimap</span>
         <span className="text-[11px] font-semibold text-white/70 max-w-[140px] truncate">
@@ -1061,13 +1237,31 @@ export const PersistentMinimapHUD: React.FC<{ store: MakerStore }> = React.memo(
 
   return (
     <aside
+      ref={(el) => {
+        containerRef.current = el;
+      }}
       aria-label="Persistent Level Minimap HUD"
-      className={`${dockClass} rounded-2xl bg-[#11141D]/56 text-white border border-white/15 shadow-xl overflow-hidden transition-all`}
-      style={{ width: mapBoxSize + 18 }}
+      className={`${dockClass} rounded-2xl bg-[#11141D]/56 text-white border shadow-xl overflow-hidden ${
+        isDragging
+          ? 'border-[#38BDF8]/65 ring-2 ring-[#38BDF8]/30 shadow-2xl'
+          : 'border-white/15 transition-[width,box-shadow]'
+      }`}
+      style={{ ...customPosStyle, width: mapBoxSize + 18 }}
     >
-      {/* Header Bar */}
-      <div className="px-2.5 py-1.5 bg-white/[0.04] border-b border-white/[0.08] flex items-center justify-between gap-1.5">
-        <div className="flex items-center gap-1.5 min-w-0">
+      {/* Draggable Header Bar */}
+      <div
+        onPointerDown={handleDragPointerDown}
+        onPointerMove={handleDragPointerMove}
+        onPointerUp={finishDrag}
+        onPointerCancel={finishDrag}
+        onDoubleClick={resetMinimapPosition}
+        title="Drag to move minimap · Double-click to reset position"
+        className={`px-2 py-1.5 bg-white/[0.04] border-b border-white/[0.08] flex items-center justify-between gap-1 select-none touch-none ${
+          isDragging ? 'cursor-grabbing bg-white/[0.09]' : 'cursor-grab hover:bg-white/[0.07]'
+        }`}
+      >
+        <div className="flex items-center gap-1 min-w-0">
+          <GripVertical size={12} className="text-white/40 shrink-0" />
           {displayLevel.gameplayMode === 'roguelike' ? (
             <Flame size={12} className="text-[#E11D48] shrink-0" />
           ) : displayLevel.gameplayMode === 'buddies' ? (
@@ -1080,8 +1274,20 @@ export const PersistentMinimapHUD: React.FC<{ store: MakerStore }> = React.memo(
           <span className="text-[11px] font-extrabold truncate">{modeLabel} Map</span>
         </div>
         <div className="flex items-center gap-0.5 shrink-0">
+          {customPos && (
+            <button
+              type="button"
+              data-minimap-action="true"
+              onClick={resetMinimapPosition}
+              title="Reset minimap position"
+              className="w-6 h-6 rounded-lg hover:bg-white/10 flex items-center justify-center text-white/65 hover:text-white"
+            >
+              <RotateCcw size={11} />
+            </button>
+          )}
           <button
             type="button"
+            data-minimap-action="true"
             onClick={() => setExpanded((e) => !e)}
             title={expanded ? 'Compact minimap' : 'Expand minimap'}
             className="w-6 h-6 rounded-lg hover:bg-white/10 flex items-center justify-center text-white/75 hover:text-white"
@@ -1090,6 +1296,7 @@ export const PersistentMinimapHUD: React.FC<{ store: MakerStore }> = React.memo(
           </button>
           <button
             type="button"
+            data-minimap-action="true"
             onClick={() => setCollapsed(true)}
             title="Minimize minimap"
             className="w-6 h-6 rounded-lg hover:bg-white/10 flex items-center justify-center text-white/75 hover:text-white"

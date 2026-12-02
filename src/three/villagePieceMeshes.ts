@@ -13,6 +13,9 @@ import {
   createSoftVolumetricLightPoolMesh,
   createStylizedLanternHaloMesh,
 } from './stylizedVfxMaterials';
+import { createSculptedCanopyLobeGeometry } from './treeGeometry';
+import { getProceduralCanopyBaseTextures } from './treeBarkTextures';
+import { adaptMaterialForVisualStyle } from './botwStyleUtils';
 
 export interface VillageMeshHelpers {
   mulberry32: (seed: number) => () => number;
@@ -804,20 +807,31 @@ export function buildVillagePieceMesh(
       const swayGrp = new THREE.Group();
       swayGrp.userData.breezeSway = true;
       swayGrp.userData.swayPhase = seed * 0.1;
+      const oakLeafTex = getProceduralCanopyBaseTextures('noise', 0.56, 1.35);
       for (let c = 0; c < crownSpecs.length; c++) {
         const [cx, cy, cz, rad] = crownSpecs[c];
-        const bough = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.24, 1.85, 6), barkMat);
+        const bough = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.24, 1.85, 7), barkMat);
         bough.position.set(cx * 0.45, cy - 1.05, cz * 0.45);
         bough.rotation.z = -cx * 0.35;
         bough.rotation.x = cz * 0.35;
         group.add(bough);
 
+        const clusterMat = adaptMaterialForVisualStyle(
+          new THREE.MeshStandardMaterial({
+            color: canopyPalette[c % canopyPalette.length],
+            map: oakLeafTex.map,
+            normalMap: oakLeafTex.normalMap,
+            normalScale: new THREE.Vector2(0.72, 0.72),
+            roughness: 0.88,
+          }),
+          'softFantasy',
+          { isFoliage: true, rimStrengthScale: 0.85, shadowLiftScale: 0.85 }
+        );
         const cluster = new THREE.Mesh(
-          new THREE.DodecahedronGeometry(rad, 1),
-          new THREE.MeshStandardMaterial({ color: canopyPalette[c % canopyPalette.length], roughness: 0.9 })
+          createSculptedCanopyLobeGeometry(rad, 1.12, 0.82, 1.08, seed + c * 3.17, 14, 10, 2.2, 1.7, 1.15),
+          clusterMat
         );
         cluster.position.set(cx, cy, cz);
-        cluster.scale.set(1.08, 0.78, 1.04);
         cluster.userData.noUvNormalize = true;
         swayGrp.add(cluster);
       }

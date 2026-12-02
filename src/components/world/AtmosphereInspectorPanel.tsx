@@ -395,15 +395,15 @@ export const AtmosphereInspectorPanel: React.FC<AtmosphereInspectorPanelProps> =
                   <div className="flex justify-between text-[11px] font-semibold">
                     <span>24h Clock Speed</span>
                     <span className="tabular-nums font-mono text-[10px] text-slate-500 dark:text-[#949BB0]">
-                      {(currentLevel.dayCycleSpeed ?? 0.24).toFixed(2)} hr/s
+                      {(currentLevel.dayCycleSpeed ?? 0.12).toFixed(2)} hr/s
                     </span>
                   </div>
                   <input
                     type="range"
-                    min={0.06}
+                    min={0.02}
                     max={1.2}
                     step={0.02}
-                    value={currentLevel.dayCycleSpeed ?? 0.24}
+                    value={currentLevel.dayCycleSpeed ?? 0.12}
                     onChange={(e) =>
                       store.updateLevel(
                         'adjust day cycle speed',
@@ -499,6 +499,38 @@ export const AtmosphereInspectorPanel: React.FC<AtmosphereInspectorPanelProps> =
                   className="w-full accent-[#6D4AFF]"
                 />
               </div>
+
+              {(currentLevel.season === 'fall' || currentLevel.weather === 'leaves') && (
+                <div className="space-y-1 pt-1 border-t border-slate-200/70 dark:border-white/[0.06]">
+                  <div className="flex justify-between text-[11px] font-semibold">
+                    <span>Falling Leaves Amount</span>
+                    <span className="tabular-nums font-mono text-[10px] text-amber-600 dark:text-amber-300">
+                      {(currentLevel.fallLeafAmount ?? 0.65) <= 0.01
+                        ? 'None'
+                        : (currentLevel.fallLeafAmount ?? 0.65) <= 0.35
+                        ? `Light (${Math.round((currentLevel.fallLeafAmount ?? 0.65) * 100)}%)`
+                        : (currentLevel.fallLeafAmount ?? 0.65) >= 0.92
+                        ? 'Lots'
+                        : `${Math.round((currentLevel.fallLeafAmount ?? 0.65) * 100)}%`}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    value={currentLevel.fallLeafAmount ?? 0.65}
+                    onChange={(e) =>
+                      store.updateLevel(
+                        'adjust falling leaves amount',
+                        (lvl) => ({ ...lvl, fallLeafAmount: Number(e.target.value) }),
+                        false
+                      )
+                    }
+                    className="w-full accent-amber-500"
+                  />
+                </div>
+              )}
             </div>
 
             {/* Sun Appearance & Position */}
@@ -2183,6 +2215,41 @@ export const AtmosphereInspectorPanel: React.FC<AtmosphereInspectorPanelProps> =
                 Localized pockets of blowing snow sweep across the sky in intermittent bursts driven by Wind Strength.
               </p>
             </div>
+          </div>
+        )}
+
+        {(currentLevel.weather === 'leaves' || currentLevel.season === 'fall') && (
+          <div className="p-3 rounded-2xl bg-amber-500/10 dark:bg-amber-500/12 border border-amber-500/25 space-y-2">
+            <div className="flex justify-between text-xs font-extrabold text-amber-700 dark:text-amber-300">
+              <span>Falling Autumn Leaves</span>
+              <span className="tabular-nums font-mono text-[10px]">
+                {(currentLevel.fallLeafAmount ?? 0.65) <= 0.01
+                  ? 'None'
+                  : (currentLevel.fallLeafAmount ?? 0.65) <= 0.35
+                  ? `Light (${Math.round((currentLevel.fallLeafAmount ?? 0.65) * 100)}%)`
+                  : (currentLevel.fallLeafAmount ?? 0.65) >= 0.92
+                  ? 'Lots'
+                  : `${Math.round((currentLevel.fallLeafAmount ?? 0.65) * 100)}%`}
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.02}
+              value={currentLevel.fallLeafAmount ?? 0.65}
+              onChange={(e) =>
+                store.updateLevel(
+                  'adjust falling leaves amount',
+                  (lvl) => ({ ...lvl, fallLeafAmount: Number(e.target.value) }),
+                  false
+                )
+              }
+              className="w-full accent-amber-500"
+            />
+            <p className="text-[10px] text-slate-500 dark:text-[#94A3B8]">
+              Controls how many 3D yellow, orange, and red autumn leaves drift and tumble through the air from None to Lots.
+            </p>
           </div>
         )}
 

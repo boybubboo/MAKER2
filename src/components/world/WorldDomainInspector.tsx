@@ -1288,15 +1288,18 @@ export const WorldDomainInspector: React.FC<WorldDomainInspectorProps> = ({
             </div>
 
             {[
-              { key: 'opacity', label: 'Opacity', min: 0.25, max: 1, step: 0.02, fmt: (v: number) => `${Math.round(v * 100)}%` },
-              { key: 'depth', label: 'Depth Murk', min: 0.3, max: 5, step: 0.1, fmt: (v: number) => `${v.toFixed(1)}m` },
-              { key: 'foamAmount', label: 'Edge Foam', min: 0, max: 1.5, step: 0.05, fmt: (v: number) => `${Math.round(v * 100)}%` },
-              { key: 'waveSpeed', label: 'Wave Speed', min: 0, max: 2.5, step: 0.05, fmt: (v: number) => `${v.toFixed(2)}×` },
-              { key: 'windRipple', label: 'Wind Ripple', min: 0, max: 2.0, step: 0.05, fmt: (v: number) => `${Math.round(v * 100)}%` },
-              { key: 'flowSpeed', label: 'Current Flow', min: 0, max: 3.0, step: 0.05, fmt: (v: number) => `${v.toFixed(1)}×` },
-              { key: 'flowAngleDeg', label: 'Flow Heading', min: 0, max: 360, step: 5, fmt: (v: number) => `${Math.round(v)}°` },
+              { key: 'clarity', label: 'Water Clarity', min: 0, max: 1, step: 0.02, def: 0.76, fmt: (v: number) => `${Math.round(v * 100)}%` },
+              { key: 'murkiness', label: 'Murkiness / Silt', min: 0, max: 1, step: 0.02, def: 0.22, fmt: (v: number) => `${Math.round(v * 100)}%` },
+              { key: 'opacity', label: 'Surface Opacity', min: 0.2, max: 1, step: 0.02, def: 0.78, fmt: (v: number) => `${Math.round(v * 100)}%` },
+              { key: 'depth', label: 'Depth Falloff', min: 0.3, max: 5, step: 0.1, def: 1.8, fmt: (v: number) => `${v.toFixed(1)}m` },
+              { key: 'foamAmount', label: 'Shoreline Foam', min: 0, max: 1.5, step: 0.05, def: 1.0, fmt: (v: number) => `${Math.round(v * 100)}%` },
+              { key: 'waveSpeed', label: 'Wave Speed', min: 0, max: 2.5, step: 0.05, def: 1.0, fmt: (v: number) => `${v.toFixed(2)}×` },
+              { key: 'windRipple', label: 'Wind Ripple', min: 0, max: 2.0, step: 0.05, def: 0.85, fmt: (v: number) => `${Math.round(v * 100)}%` },
+              { key: 'flowSpeed', label: 'Current Flow', min: 0, max: 3.0, step: 0.05, def: 0.9, fmt: (v: number) => `${v.toFixed(1)}×` },
+              { key: 'flowAngleDeg', label: 'Flow Heading', min: 0, max: 360, step: 5, def: 0, fmt: (v: number) => `${Math.round(v)}°` },
             ].map((s) => {
-              const val = Number((selectedWb as unknown as Record<string, number>)[s.key] ?? 0);
+              const rawVal = (selectedWb as unknown as Record<string, number | undefined>)[s.key];
+              const val = typeof rawVal === 'number' && Number.isFinite(rawVal) ? rawVal : s.def;
               return (
                 <label key={s.key} className="block space-y-0.5">
                   <div className="flex justify-between text-[11px] font-semibold">

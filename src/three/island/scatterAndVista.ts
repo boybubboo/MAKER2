@@ -12,7 +12,11 @@ import {
   applyBotwStyleToObject,
   getSharedBotwUniforms,
 } from '../botwStyleUtils';
-import { getSnowflakeSpriteTexture } from '../snowWeatherSystem';
+import {
+  createCurvedLeafGeometry,
+  getFallingLeafSpriteTexture,
+  getSnowflakeSpriteTexture,
+} from '../snowWeatherSystem';
 import {
   buildBatchedGeometryInstances,
   createScatterBatchMaterialInstance,
@@ -2816,26 +2820,54 @@ export function buildDistantVista(
 }
 
 export function buildWeatherParticles(weather: GameLevel['weather']): THREE.Points | null {
-  if (weather === 'none') return null;
+  // Note: 'leaves' weather is rendered by 3D FallLeafDriftSystem (InstancedMesh of curved 3D leaves)
+  if (weather === 'none' || weather === 'leaves') return null;
   const atlas = getTerrainTextureAtlas();
   const isFireflies = weather === 'fireflies';
-  const isLeaves = weather === 'leaves';
+  const isLeaves = false;
   const isStorm = weather === 'storm';
   const isRain = weather === 'rain' || isStorm;
   const isSnow = weather === 'snow';
 
-  const count = isStorm ? 640 : isRain ? 420 : isSnow ? 520 : isFireflies ? 140 : isLeaves ? 160 : 280;
+  // Light, gentle leaf count (82 across 120m box) so autumn feels serene rather than crowded
+  const count = isStorm ? 640 : isRain ? 420 : isSnow ? 520 : isFireflies ? 140 : isLeaves ? 82 : 280;
   const spread = 120;
   const positions = new Float32Array(count * 3);
   for (let i = 0; i < count; i++) {
     positions[i * 3] = (Math.random() - 0.5) * spread;
-    positions[i * 3 + 1] = isFireflies ? 0.5 + Math.random() * 6.5 : Math.random() * 24;
+    positions[i * 3 + 1] = isFireflies
+      ? 0.5 + Math.random() * 6.5
+      : isLeaves
+      ? 0.6 + Math.random() * 19.5
+      : Math.random() * 24;
     positions[i * 3 + 2] = (Math.random() - 0.5) * spread;
   }
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
+
+  if (isLeaves) {
+    const leafPalette = [
+      new THREE.Color('#FACC15'), // golden yellow
+      new THREE.Color('#F59E0B'), // warm amber
+      new THREE.Color('#EA580C'), // vibrant orange
+      new THREE.Color('#D97706'), // deep copper orange
+      new THREE.Color('#DC2626'), // autumn crimson red
+      new THREE.Color('#B91C1C'), // deep maple red
+    ];
+    const colors = new Float32Array(count * 3);
+    const cTmp = new THREE.Color();
+    for (let i = 0; i < count; i++) {
+      cTmp
+        .copy(leafPalette[i % leafPalette.length])
+        .offsetHSL((Math.random() - 0.5) * 0.03, (Math.random() - 0.5) * 0.1, (Math.random() - 0.5) * 0.08);
+      colors[i * 3] = cTmp.r;
+      colors[i * 3 + 1] = cTmp.g;
+      colors[i * 3 + 2] = cTmp.b;
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  }
 
   const mat = new THREE.PointsMaterial({
     color: isStorm
@@ -2844,14 +2876,19 @@ export function buildWeatherParticles(weather: GameLevel['weather']): THREE.Poin
       ? '#BAE6FD'
       : isFireflies
       ? '#FFE77A'
-      : isLeaves
-      ? '#F59E0B'
       : '#FFFFFF',
-    map: isFireflies ? atlas.glowSprite : isSnow ? getSnowflakeSpriteTexture() : null,
-    size: isStorm ? 0.28 : isRain ? 0.24 : isFireflies ? 0.72 : isLeaves ? 0.48 : 0.29,
+    vertexColors: isLeaves,
+    map: isFireflies
+      ? atlas.glowSprite
+      : isSnow
+      ? getSnowflakeSpriteTexture()
+      : isLeaves
+      ? getFallingLeafSpriteTexture()
+      : null,
+    size: isStorm ? 0.28 : isRain ? 0.24 : isFireflies ? 0.72 : isLeaves ? 0.28 : 0.155,
     transparent: true,
-    opacity: isStorm ? 0.74 : isRain ? 0.6 : isFireflies ? 0.92 : isSnow ? 0.98 : 0.85,
-    alphaTest: isSnow ? 0.08 : 0,
+    opacity: isStorm ? 0.74 : isRain ? 0.6 : isFireflies ? 0.92 : isSnow ? 1.0 : isLeaves ? 0.94 : 0.85,
+    alphaTest: isSnow || isLeaves ? 0.24 : 0,
     blending: isFireflies ? THREE.AdditiveBlending : THREE.NormalBlending,
     depthWrite: false,
   });
@@ -2859,6 +2896,137 @@ export function buildWeatherParticles(weather: GameLevel['weather']): THREE.Poin
   const pts = new THREE.Points(geo, mat);
   pts.userData.weather = weather;
   return pts;
+}
+
+/**
+ * Builds a single-draw-call `THREE.InstancedMesh` of scattered autumn leaves (yellow, orange, red)
+ * resting naturally across the ground under trees and along meadows & paths during the Fall season.
+ */
+export function buildFallGroundLeavesGroup(terrain: TerrainData): THREE.InstancedMesh | null {
+  const treeAnchors: { x: number; z: number; r: number }[] = [];
+  for (const item of terrain.scatter ?? []) {
+    if (
+      item.kind === 'oak' ||
+      item.kind === 'birch' ||
+      item.kind === 'tree' ||
+      item.kind === 'pine'
+    ) {
+      treeAnchors.push({
+        x: item.x,
+        z: item.z,
+        r: Math.max(2.6, (item.size ?? 1) * 3.8),
+      });
+    }
+  }
+
+  const terrainRadius = Math.max(24, IslandTerrain.radius);
+  // Rich carpet of 2,800–4,200 instanced curved leaves painting the landscape in 1 draw call
+  const totalLeaves = Math.min(4200, Math.max(2600, treeAnchors.length * 42 + 1800));
+
+  // Classic two-curve pointed botanical leaf geometry (two smooth curves joining at stem and tip)
+  const leafGeo = createCurvedLeafGeometry(0.25, 0.44, 0.024);
+
+  const leafMat = new THREE.MeshStandardMaterial({
+    color: '#FFFFFF',
+    roughness: 0.82,
+    metalness: 0.02,
+    side: THREE.DoubleSide,
+  });
+
+  const instMesh = new THREE.InstancedMesh(leafGeo, leafMat, totalLeaves);
+  instMesh.name = 'FallGroundLeaves';
+  instMesh.castShadow = false;
+  instMesh.receiveShadow = true;
+
+  const palette = [
+    new THREE.Color('#FACC15'), // golden yellow
+    new THREE.Color('#EAB308'), // warm ochre yellow
+    new THREE.Color('#F59E0B'), // amber gold
+    new THREE.Color('#FB923C'), // bright tangerine
+    new THREE.Color('#EA580C'), // deep autumn orange
+    new THREE.Color('#C2410C'), // burnt sienna orange
+    new THREE.Color('#EF4444'), // bright scarlet red
+    new THREE.Color('#DC2626'), // crimson maple red
+    new THREE.Color('#991B1B'), // deep burgundy red
+    new THREE.Color('#78350F'), // russet brown-orange accent
+  ];
+
+  const dummy = new THREE.Object3D();
+  const cTmp = new THREE.Color();
+  const upVec = new THREE.Vector3(0, 1, 0);
+  const surfNorm = new THREE.Vector3();
+  const alignQuat = new THREE.Quaternion();
+  const spinQuat = new THREE.Quaternion();
+  const tiltQuat = new THREE.Quaternion();
+  const tiltEuler = new THREE.Euler();
+
+  let placed = 0;
+  for (let i = 0; i < totalLeaves * 2 && placed < totalLeaves; i++) {
+    const h1 = Math.sin(i * 12.9898 + 4.123) * 43758.5453;
+    const r1 = h1 - Math.floor(h1);
+    const h2 = Math.sin(i * 78.233 + 9.871) * 29432.173;
+    const r2 = h2 - Math.floor(h2);
+    const h3 = Math.sin(i * 45.164 + 2.718) * 19341.732;
+    const r3 = h3 - Math.floor(h3);
+
+    let lx = 0;
+    let lz = 0;
+    // 64% clustered around tree canopies in drifts, 36% scattered across meadows, hills & trails
+    if (treeAnchors.length > 0 && r3 < 0.64) {
+      const anchor = treeAnchors[(i * 17) % treeAnchors.length];
+      const ang = r1 * Math.PI * 2;
+      const dist = (0.18 + Math.pow(r2, 0.72) * 1.45) * anchor.r;
+      lx = anchor.x + Math.cos(ang) * dist;
+      lz = anchor.z + Math.sin(ang) * dist;
+    } else {
+      const ang = r1 * Math.PI * 2;
+      const dist = Math.sqrt(r2) * (terrainRadius * 0.84);
+      lx = Math.cos(ang) * dist;
+      lz = Math.sin(ang) * dist;
+    }
+
+    const ly = sampleTerrainHeight(terrain, lx, lz);
+    if (ly < IslandTerrain.waterLevel + 0.2) continue;
+
+    // Align leaf to local terrain slope with slight natural curl/tilt
+    const eps = 0.45;
+    const hx = sampleTerrainHeight(terrain, lx + eps, lz) - ly;
+    const hz = sampleTerrainHeight(terrain, lx, lz + eps) - ly;
+    surfNorm.set(-hx, eps, -hz).normalize();
+    if (surfNorm.y < 0.68) continue; // skip steep cliff walls
+
+    alignQuat.setFromUnitVectors(upVec, surfNorm);
+    spinQuat.setFromAxisAngle(surfNorm, r1 * Math.PI * 2);
+    alignQuat.premultiply(spinQuat);
+    tiltEuler.set((r2 - 0.5) * 0.22, 0, (r3 - 0.5) * 0.24);
+    tiltQuat.setFromEuler(tiltEuler);
+    alignQuat.multiply(tiltQuat);
+
+    const scale = 0.82 + r2 * 0.95;
+    dummy.position.set(lx, ly + 0.025 + (i % 5) * 0.004, lz);
+    dummy.quaternion.copy(alignQuat);
+    dummy.scale.set(scale * (0.86 + r3 * 0.34), 1.0, scale * (0.86 + r1 * 0.36));
+    dummy.updateMatrix();
+    instMesh.setMatrixAt(placed, dummy.matrix);
+
+    cTmp
+      .copy(palette[(i * 5 + Math.floor(r1 * 9)) % palette.length])
+      .offsetHSL((r2 - 0.5) * 0.03, (r3 - 0.5) * 0.1, (r1 - 0.5) * 0.08);
+    instMesh.setColorAt(placed, cTmp);
+    placed++;
+  }
+
+  if (placed === 0) {
+    leafGeo.dispose();
+    leafMat.dispose();
+    return null;
+  }
+
+  instMesh.count = placed;
+  instMesh.instanceMatrix.needsUpdate = true;
+  if (instMesh.instanceColor) instMesh.instanceColor.needsUpdate = true;
+  instMesh.computeBoundingSphere();
+  return instMesh;
 }
 
 const OWNED_TEXTURE_KEYS = [

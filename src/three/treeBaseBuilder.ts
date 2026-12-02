@@ -29,6 +29,19 @@ export interface BranchAnchor {
   yaw: number;
 }
 
+export interface EnterableHollowSpec {
+  centerX: number;
+  centerY: number;
+  centerZ: number;
+  floorY: number;
+  ceilingY: number;
+  chamberRadius: number;
+  doorHalfW: number;
+  doorHalfH: number;
+  doorYaw: number;
+  trunkRadius: number;
+}
+
 export interface BuiltTreeBase {
   group: THREE.Group;
   trunkTopY: number;
@@ -40,6 +53,8 @@ export interface BuiltTreeBase {
   hasRoots: boolean;
   /** Local-space vertical sink offset so root undersides closest to the trunk sit below ground while top arches show above. */
   rootSinkLocal: number;
+  /** Present only on opt-in hero trees with hollowEnterable enabled. */
+  hollowChamberSpec?: EnterableHollowSpec;
 }
 
 export function hashTreeSeed(input: string, masterSeed: number): number {
@@ -141,6 +156,7 @@ export function buildTaperedCurveTube(opts: {
   uvOffsetV?: number;
   capEnd?: boolean;
   radiusMod?: (t: number, angle: number) => number;
+  skipQuad?: (cx: number, cy: number, cz: number) => boolean;
 }): THREE.BufferGeometry {
   const {
     curve,
@@ -153,6 +169,7 @@ export function buildTaperedCurveTube(opts: {
     uvOffsetV = 0,
     capEnd = true,
     radiusMod,
+    skipQuad,
   } = opts;
 
   const frames = computeParallelTransportFrames(curve, tubularSegs);
@@ -201,6 +218,23 @@ export function buildTaperedCurveTube(opts: {
       const b = (i + 1) * ringStride + j;
       const c = (i + 1) * ringStride + (j + 1);
       const d = i * ringStride + (j + 1);
+      if (skipQuad) {
+        const cx =
+          (positions[a * 3] + positions[b * 3] + positions[c * 3] + positions[d * 3]) * 0.25;
+        const cy =
+          (positions[a * 3 + 1] +
+            positions[b * 3 + 1] +
+            positions[c * 3 + 1] +
+            positions[d * 3 + 1]) *
+          0.25;
+        const cz =
+          (positions[a * 3 + 2] +
+            positions[b * 3 + 2] +
+            positions[c * 3 + 2] +
+            positions[d * 3 + 2]) *
+          0.25;
+        if (skipQuad(cx, cy, cz)) continue;
+      }
       indices.push(a, d, b, b, d, c);
     }
   }
@@ -342,6 +376,11 @@ export function buildProceduralTreeBase(
   const taper = THREE.MathUtils.clamp(config.trunkTaper ?? 0.45, 0.14, 0.88);
   const leanAmt = config.trunkLean ?? 0.28;
   const gnarl = config.gnarlAmount ?? (species === 'fantasy' ? 0.72 : species === 'oak' ? 0.35 : 0.12);
+  const trunkNoise = THREE.MathUtils.clamp(
+    config.trunkNoise ?? (species === 'fantasy' ? 0.55 : species === 'oak' ? 0.34 : 0.12),
+    0,
+    1
+  );
 
   const rBottom = 0.34 * thick;
   const rTop = Math.max(0.045, rBottom * taper);
@@ -350,7 +389,7 @@ export function buildProceduralTreeBase(
   const leanDir = rand() * Math.PI * 2;
   const leanMag = leanAmt * (0.28 + rand() * 0.72) * trunkHeight * 0.22;
   const midWiggleDir = leanDir + (rand() - 0.5) * 2.2;
-  const midWiggle = (0.04 + gnarl * 0.24 + variety * 0.08) * trunkHeight * 0.18;
+  const midWiggle = (0.04 + gnarl * 0.24 + trunkNoise * 0.14 + variety * 0.08) * trunkHeight * 0.18;
 
   const p0 = new THREE.Vector3(0, -0.32, 0);
   const p1 = new THREE.Vector3(
@@ -370,6 +409,29 @@ export function buildProceduralTreeBase(
   );
 
   const trunkCurve = new THREE.CatmullRomCurve3([p0, p1, p2, p3]);
+
+  // Pre-resolve hollow trigger so enterable hero oaks can carve the open doorway right out of the trunk mesh!
+  const supportsHollow = species === 'oak' || species === 'fantasy' || species === 'custom';
+  const hollowRoll = rand();
+  const hasHollow =
+    supportsHollow && shouldTriggerFrequency(config.hollowMode, hollowRoll, previewIndex);
+  const isEnterableHollow = hasHollow && Boolean(config.hollowEnterable) && !isForest;
+  const hFracPre = THREE.MathUtils.clamp(config.hollowHeight ?? 0.42, 0.16, 0.78);
+  const hSizePre = THREE.MathUtils.clamp(config.hollowSize ?? 0.95, 0.4, 2.8);
+  const hollowCenterPt = hasHollow ? trunkCurve.getPointAt(hFracPre) : null;
+  const hollowTrunkR = hasHollow
+    ? THREE.MathUtils.lerp(rBottom, rTop, Math.pow(hFracPre, 0.88))
+    : rBottom;
+  // Enterable hollows face cleanly forward (+Z) so the player can orient the oak doorway down a hill trail!
+  const hollowYawAngle = isEnterableHollow
+    ? 0
+    : previewIndex !== undefined
+    ? 0.15 + (rand() - 0.5) * 0.65
+    : rand() * Math.PI * 2;
+  const enterCavityW = isEnterableHollow
+    ? Math.min(hollowTrunkR * 0.82, Math.max(0.28, 0.22 * hSizePre * Math.max(0.85, thick)))
+    : Math.min(hollowTrunkR * 0.68, 0.14 * hSizePre * Math.max(0.8, thick));
+  const enterCavityH = enterCavityW * 1.42;
 
   // Check if user bound a custom trunk GLB
   if (config.trunkAssetId) {
@@ -422,52 +484,99 @@ export function buildProceduralTreeBase(
   const barkMat = createTreeBarkMaterial(config, style, sceneryTextures);
   const barkParts: THREE.BufferGeometry[] = [];
 
-  // 1. Sculpted gnarled main trunk with root collar flare, helical flutes & organic knots/burls
+  // 1. Sculpted gnarled main trunk with root collar flare, helical flutes, organic noise dents & knots/burls
   const rootLobeCount = 4 + Math.floor(rand() * 3);
   const burlT1 = 0.28 + rand() * 0.24;
   const burlA1 = rand() * Math.PI * 2;
   const burlT2 = 0.54 + rand() * 0.24;
   const burlA2 = burlA1 + 1.8 + rand() * 2.2;
+  const dentT1 = 0.22 + rand() * 0.5;
+  const dentA1 = burlA1 + 2.4;
   const flutePhase = rand() * Math.PI * 2;
-  const twistRate = (species === 'fantasy' ? 4.2 : 1.6) * gnarl * (rand() > 0.5 ? 1 : -1);
+  const noisePhase = rand() * Math.PI * 2;
+  const twistRate = (species === 'fantasy' ? 4.2 : 1.6) * (gnarl + trunkNoise * 0.45) * (rand() > 0.5 ? 1 : -1);
 
   const trunkGeo = buildTaperedCurveTube({
     curve: trunkCurve,
-    tubularSegs: isForest ? (gnarl > 0.45 ? 11 : 9) : gnarl > 0.45 ? 16 : 12,
-    radialSegs: isForest ? (gnarl > 0.45 ? 10 : 8) : gnarl > 0.45 ? 14 : 12,
+    tubularSegs: isEnterableHollow
+      ? 24
+      : isForest
+      ? gnarl > 0.45 || trunkNoise > 0.45
+        ? 11
+        : 9
+      : gnarl > 0.45 || trunkNoise > 0.45
+      ? 18
+      : 13,
+    radialSegs: isEnterableHollow
+      ? 22
+      : isForest
+      ? gnarl > 0.45 || trunkNoise > 0.45
+        ? 10
+        : 8
+      : gnarl > 0.45 || trunkNoise > 0.45
+      ? 16
+      : 12,
     rStart: rBottom,
     rEnd: rTop,
     uvScaleU: 2.0,
     uvScaleV: 0.72,
     capEnd: true,
+    skipQuad:
+      isEnterableHollow && hollowCenterPt
+        ? (cx, cy, cz) => {
+            const dx = cx - hollowCenterPt.x;
+            const dy = cy - hollowCenterPt.y;
+            const dz = cz - hollowCenterPt.z;
+            if (dz <= 0) return false;
+            const nx = dx / Math.max(0.08, enterCavityW * 0.94);
+            const ny = dy / Math.max(0.08, enterCavityH * 0.94);
+            return nx * nx + ny * ny < 1.0;
+          }
+        : undefined,
     radiusMod: (t, angle) => {
       // Base buttress flare
       const flareT = Math.pow(Math.max(0, 1 - t / 0.34), 2.0);
       const flareWave = 0.55 + 0.45 * Math.cos(angle * rootLobeCount + flutePhase);
-      const flare = 1 + flareT * (0.34 + gnarl * 0.26) * flareWave;
+      const flare = 1 + flareT * (0.34 + gnarl * 0.28 + trunkNoise * 0.16) * flareWave;
 
       // Helical gnarly flutes & bark swelling
       const twistedAngle = angle + t * twistRate;
       const flute =
         1 +
-        Math.sin(twistedAngle * 5 + flutePhase) * (0.04 + gnarl * 0.12) +
-        Math.cos(twistedAngle * 3 - t * 6.0) * (0.02 + gnarl * 0.08);
+        Math.sin(twistedAngle * 5 + flutePhase) * (0.04 + gnarl * 0.12 + trunkNoise * 0.06) +
+        Math.cos(twistedAngle * 3 - t * 6.0) * (0.02 + gnarl * 0.08 + trunkNoise * 0.05);
 
-      // Raised organic wood burls / knots when gnarl is elevated
+      // Multi-frequency organic bark dents, crevices & weathered imperfections from trunkNoise
+      let dentNoise = 0;
+      if (trunkNoise > 0.01) {
+        const roughWave =
+          Math.sin(angle * 7 + t * 11.5 + noisePhase) * 0.045 +
+          Math.cos(angle * 4 - t * 16.0 + noisePhase * 1.7) * 0.038 +
+          Math.sin(angle * 9 + t * 22.0 - noisePhase * 0.8) * 0.022;
+        // Localized weathered hollow/dent indentation
+        const ddt = (t - dentT1) / 0.11;
+        const dda = Math.atan2(Math.sin(angle - dentA1), Math.cos(angle - dentA1)) / 0.58;
+        const dd2 = ddt * ddt + dda * dda;
+        const localDent = dd2 < 3.2 ? -Math.exp(-dd2 * 1.6) * 0.16 : 0;
+        dentNoise = (roughWave + localDent) * trunkNoise;
+      }
+
+      // Raised organic wood burls / knots when gnarl or trunkNoise is elevated
       let burl = 0;
-      if (gnarl > 0.15) {
+      const burlAmt = Math.max(gnarl, trunkNoise * 0.85);
+      if (burlAmt > 0.15) {
         const dt1 = (t - burlT1) / 0.095;
         const da1 = Math.atan2(Math.sin(angle - burlA1), Math.cos(angle - burlA1)) / 0.65;
         const d1 = dt1 * dt1 + da1 * da1;
-        if (d1 < 3.5) burl += Math.exp(-d1 * 1.4) * gnarl * 0.36;
+        if (d1 < 3.5) burl += Math.exp(-d1 * 1.4) * burlAmt * 0.36;
 
         const dt2 = (t - burlT2) / 0.085;
         const da2 = Math.atan2(Math.sin(angle - burlA2), Math.cos(angle - burlA2)) / 0.62;
         const d2 = dt2 * dt2 + da2 * da2;
-        if (d2 < 3.5) burl += Math.exp(-d2 * 1.4) * gnarl * 0.3;
+        if (d2 < 3.5) burl += Math.exp(-d2 * 1.4) * burlAmt * 0.3;
       }
 
-      return flare * flute + burl;
+      return Math.max(0.55, flare * flute + dentNoise + burl);
     },
   });
   barkParts.push(trunkGeo);
@@ -517,9 +626,10 @@ export function buildProceduralTreeBase(
     const effDroop = species === 'birch' ? majorDroop + birchDroop * 0.32 : majorDroop;
     const droopMag = len * effDroop * 0.78;
 
-    const midBow = (rand() - 0.5) * len * (0.14 + gnarl * 0.24);
+    const midBow = (rand() - 0.5) * len * (0.14 + gnarl * 0.26 + trunkNoise * 0.2);
     const sideX = -dirZ;
     const sideZ = dirX;
+    const branchKinkY = (rand() - 0.5) * len * 0.22 * (gnarl * 0.5 + trunkNoise * 0.8);
 
     const trunkRAtAnchor = THREE.MathUtils.lerp(rBottom, rTop, Math.pow(startFrac, 0.88));
     // Start slightly embedded inside trunk core so junction has zero cracks/seams
@@ -527,15 +637,15 @@ export function buildProceduralTreeBase(
     const bp1 = origin.clone().add(
       new THREE.Vector3(
         dirX * outDist * 0.38 + sideX * midBow,
-        upDist * 0.48 - droopMag * 0.14,
+        upDist * 0.48 - droopMag * 0.14 + branchKinkY,
         dirZ * outDist * 0.38 + sideZ * midBow
       )
     );
     const bp2 = origin.clone().add(
       new THREE.Vector3(
-        dirX * outDist * 0.76 + sideX * midBow * 0.45,
-        upDist * 0.86 - droopMag * 0.46,
-        dirZ * outDist * 0.76 + sideZ * midBow * 0.45
+        dirX * outDist * 0.76 + sideX * midBow * 0.45 - sideX * midBow * 0.35 * trunkNoise,
+        upDist * 0.86 - droopMag * 0.46 - branchKinkY * 0.6,
+        dirZ * outDist * 0.76 + sideZ * midBow * 0.45 - sideZ * midBow * 0.35 * trunkNoise
       )
     );
     const bp3 = origin.clone().add(
@@ -553,11 +663,12 @@ export function buildProceduralTreeBase(
     // Match bark texel scale & V-continuity with the trunk where the limb emerges!
     const branchUvU = Math.max(0.55, 2.0 * (brStart / Math.max(0.08, rBottom)));
     const branchUvVOffset = startFrac * trunkLength * 0.72;
+    const brPhase = b * 1.7 + noisePhase;
 
     barkParts.push(
       buildTaperedCurveTube({
         curve: branchCurve,
-        tubularSegs: isForest ? 7 : 10,
+        tubularSegs: isForest ? 7 : 11,
         radialSegs: isForest ? 6 : 8,
         rStart: brStart,
         rEnd: brEnd,
@@ -565,8 +676,18 @@ export function buildProceduralTreeBase(
         uvScaleV: 0.72,
         uvOffsetV: branchUvVOffset,
         capEnd: true,
-        // Gentle organic shoulder collar flare where the branch joins the trunk
-        radiusMod: (t) => (t < 0.28 ? 1 + Math.pow(1 - t / 0.28, 2.0) * 0.38 : 1.0),
+        // Gentle organic shoulder collar flare + gnarled bark knots & dents along each bough
+        radiusMod: (t, angle) => {
+          const collar = t < 0.28 ? 1 + Math.pow(1 - t / 0.28, 2.0) * 0.38 : 1.0;
+          const bNoise =
+            trunkNoise > 0.01 || gnarl > 0.2
+              ? 1 +
+                (Math.sin(t * 14.0 + angle * 3 + brPhase) * 0.085 +
+                  Math.cos(t * 9.0 - angle * 4 + brPhase) * 0.06) *
+                  Math.max(trunkNoise, gnarl * 0.6)
+              : 1.0;
+          return collar * bNoise;
+        },
       })
     );
 
@@ -765,17 +886,28 @@ export function buildProceduralTreeBase(
       archTopSum += rp1.y + archRad;
       rootGeomCount++;
 
+      const rtPhase = r * 2.1 + noisePhase;
       barkParts.push(
         buildTaperedCurveTube({
           curve: rootCurve,
-          tubularSegs: isForest ? 7 : 10,
+          tubularSegs: isForest ? 7 : 11,
           radialSegs: isForest ? 6 : 8,
           rStart: rrStart,
           rEnd: rrEnd,
           uvScaleU: rootUvU,
           uvScaleV: 0.72,
           capEnd: true,
-          radiusMod: (t) => (t < 0.26 ? 1 + Math.pow(1 - t / 0.26, 2.0) * 0.34 : 1.0),
+          radiusMod: (t, angle) => {
+            const collar = t < 0.26 ? 1 + Math.pow(1 - t / 0.26, 2.0) * 0.34 : 1.0;
+            const rNoise =
+              trunkNoise > 0.01 || gnarl > 0.2
+                ? 1 +
+                  (Math.sin(t * 13.0 + angle * 3 + rtPhase) * 0.11 +
+                    Math.cos(t * 8.0 - angle * 4 + rtPhase) * 0.07) *
+                    Math.max(trunkNoise, gnarl * 0.55)
+                : 1.0;
+            return collar * rNoise;
+          },
         })
       );
 
@@ -829,71 +961,191 @@ export function buildProceduralTreeBase(
     group.add(barkMesh);
   }
 
-  // 4. OWL HOLLOW HOLE (Oak, Fantasy & Custom)
-  const supportsHollow = species === 'oak' || species === 'fantasy' || species === 'custom';
-  const hasHollow =
-    supportsHollow && shouldTriggerFrequency(config.hollowMode, rand(), previewIndex);
+  // 4. OWL HOLLOW HOLE — decorative knot hollow OR special opt-in meshed enterable Wise Owl Den chamber!
+  let hollowChamberSpec: EnterableHollowSpec | undefined;
 
-  if (hasHollow) {
-    const hFrac = THREE.MathUtils.clamp(config.hollowHeight ?? 0.48, 0.24, 0.78);
-    const hSize = THREE.MathUtils.clamp(config.hollowSize ?? 0.95, 0.4, 1.6);
-    const centerPt = trunkCurve.getPointAt(hFrac);
-    const trunkRHere = THREE.MathUtils.lerp(rBottom, rTop, Math.pow(hFrac, 0.88));
-    // In 3-tree preview face slightly toward viewer (+Z) so the hollow is unmistakably visible!
-    const hAngle = previewIndex !== undefined ? 0.15 + (rand() - 0.5) * 0.65 : rand() * Math.PI * 2;
+  if (hasHollow && hollowCenterPt) {
+    const centerPt = hollowCenterPt;
+    const trunkRHere = hollowTrunkR;
+    const hAngle = hollowYawAngle;
     const outX = Math.sin(hAngle);
     const outZ = Math.cos(hAngle);
 
+    const cavityW = enterCavityW;
+    const cavityH = enterCavityH;
+
     const hollowGroup = new THREE.Group();
     hollowGroup.position.set(
-      centerPt.x + outX * trunkRHere * 0.84,
+      centerPt.x + outX * trunkRHere * (isEnterableHollow ? 0.92 : 0.84),
       centerPt.y,
-      centerPt.z + outZ * trunkRHere * 0.84
+      centerPt.z + outZ * trunkRHere * (isEnterableHollow ? 0.92 : 0.84)
     );
     hollowGroup.rotation.y = hAngle;
 
-    const cavityW = Math.min(trunkRHere * 0.68, 0.14 * hSize * Math.max(0.8, thick));
-    const cavityH = cavityW * 1.42;
-
-    // Raised knotty healed bark lip around the owl hollow
+    // Raised knotty healed bark lip framing the owl hollow doorway
     const rimGeo = new THREE.TorusGeometry(
       cavityW,
-      cavityW * 0.36,
-      isForest ? 6 : 9,
-      isForest ? 12 : 18
+      cavityW * (isEnterableHollow ? 0.32 : 0.36),
+      isForest ? 6 : isEnterableHollow ? 12 : 9,
+      isForest ? 12 : isEnterableHollow ? 24 : 18
     );
-    rimGeo.scale(1.0, 1.38, 0.72);
+    // Sculpt organic gnarly knot waves around the doorway arch lip!
+    const rimPos = rimGeo.attributes.position as THREE.BufferAttribute;
+    for (let vi = 0; vi < rimPos.count; vi++) {
+      const rx = rimPos.getX(vi);
+      const ry = rimPos.getY(vi);
+      const rz = rimPos.getZ(vi);
+      const ang = Math.atan2(ry, rx);
+      const knot =
+        1 +
+        Math.sin(ang * 5 + 0.6) * (0.06 + trunkNoise * 0.08) +
+        Math.cos(ang * 3 - 0.9) * (0.05 + gnarl * 0.07);
+      rimPos.setXYZ(vi, rx * knot, ry * 1.38 * knot, rz * (isEnterableHollow ? 1.12 : 0.72));
+    }
+    rimGeo.computeVertexNormals();
     const rimMesh = new THREE.Mesh(rimGeo, barkMat);
     rimMesh.castShadow = !isForest;
     rimMesh.receiveShadow = true;
     rimMesh.userData.paintPart = 'branches';
+    hollowGroup.add(rimMesh);
 
-    // Deep dark wood interior cavity where an owl perches
-    const innerGeo = new THREE.SphereGeometry(cavityW * 0.92, isForest ? 8 : 12, isForest ? 6 : 10);
-    innerGeo.scale(0.95, 1.32, 0.38);
-    const innerMat = new THREE.MeshStandardMaterial({
-      color: '#120B07',
-      roughness: 0.98,
-      metalness: 0,
-    });
-    const innerMesh = new THREE.Mesh(innerGeo, innerMat);
-    innerMesh.position.z = -cavityW * 0.12;
-    innerMesh.userData.noVertexPaint = true;
+    if (isEnterableHollow) {
+      // SPECIAL OPT-IN ENTERABLE OWL DEN CHAMBER:
+      // 1) Carved hollow wooden interior vault (inward-facing sphere with front doorway cleanly cut open!)
+      const chamberR = Math.max(trunkRHere * 0.84, cavityW * 1.24);
+      const chamberSy = Math.max(1.05, (cavityH * 1.28) / Math.max(0.2, chamberR));
+      const chamberGeo = new THREE.SphereGeometry(chamberR, 20, 14);
+      chamberGeo.scale(0.94, chamberSy, 0.94);
 
-    // Subtle warm golden owl eyes glimmering inside Fantasy hollows for extra charm!
-    if (species === 'fantasy') {
-      const eyeMat = new THREE.MeshBasicMaterial({ color: '#FFE58A' });
-      const eyeGeo = new THREE.SphereGeometry(cavityW * 0.12, 6, 6);
-      const eyeL = new THREE.Mesh(eyeGeo, eyeMat);
-      const eyeR = new THREE.Mesh(eyeGeo, eyeMat);
-      eyeL.userData.noVertexPaint = true;
-      eyeR.userData.noVertexPaint = true;
-      eyeL.position.set(-cavityW * 0.26, cavityH * 0.06, cavityW * 0.12);
-      eyeR.position.set(cavityW * 0.26, cavityH * 0.06, cavityW * 0.12);
-      hollowGroup.add(eyeL, eyeR);
+      // Cut out front doorway triangles from the interior vault so there is zero wall blocking entry
+      const cPos = chamberGeo.attributes.position as THREE.BufferAttribute;
+      const cIdx = chamberGeo.index;
+      if (cIdx) {
+        const kept: number[] = [];
+        for (let k = 0; k < cIdx.count; k += 3) {
+          const ia = cIdx.getX(k);
+          const ib = cIdx.getX(k + 1);
+          const ic = cIdx.getX(k + 2);
+          const mx = (cPos.getX(ia) + cPos.getX(ib) + cPos.getX(ic)) / 3;
+          const my = (cPos.getY(ia) + cPos.getY(ib) + cPos.getY(ic)) / 3;
+          const mz = (cPos.getZ(ia) + cPos.getZ(ib) + cPos.getZ(ic)) / 3;
+          if (mz > chamberR * 0.22) {
+            const ex = mx / Math.max(0.08, cavityW * 0.96);
+            const ey = my / Math.max(0.08, cavityH * 0.96);
+            if (ex * ex + ey * ey < 1.0) continue;
+          }
+          kept.push(ia, ib, ic);
+        }
+        chamberGeo.setIndex(kept);
+      }
+
+      const chamberMat = new THREE.MeshStandardMaterial({
+        color: '#462C1B',
+        roughness: 0.95,
+        metalness: 0.0,
+        side: THREE.BackSide,
+      });
+      const chamberMesh = new THREE.Mesh(chamberGeo, chamberMat);
+      chamberMesh.position.set(centerPt.x, centerPt.y, centerPt.z);
+      chamberMesh.receiveShadow = true;
+      chamberMesh.userData.noVertexPaint = true;
+      group.add(chamberMesh);
+
+      // 2) Walkable / perchable carved hollow wooden floor slab + rustic doorway sill
+      const floorY = centerPt.y - cavityH * 0.76;
+      const floorGeo = new THREE.CylinderGeometry(chamberR * 0.92, chamberR * 0.96, 0.14, 18);
+      const floorMat = new THREE.MeshStandardMaterial({
+        color: '#5C3B24',
+        roughness: 0.92,
+        metalness: 0.0,
+      });
+      const floorMesh = new THREE.Mesh(floorGeo, floorMat);
+      floorMesh.position.set(centerPt.x, floorY - 0.07, centerPt.z);
+      floorMesh.receiveShadow = true;
+      floorMesh.userData.isWalkableFloor = true;
+      floorMesh.userData.isHollowTreeFloor = true;
+      floorMesh.userData.noVertexPaint = true;
+      group.add(floorMesh);
+
+      // Entry threshold sill extending smoothly beneath the gnarled doorway rim
+      const sillGeo = new THREE.CylinderGeometry(cavityW * 0.82, cavityW * 0.92, 0.12, 12);
+      sillGeo.scale(1.12, 1.0, 0.65);
+      const sillMesh = new THREE.Mesh(sillGeo, barkMat);
+      sillMesh.position.set(0, -cavityH * 0.82, cavityW * 0.18);
+      sillMesh.receiveShadow = true;
+      sillMesh.userData.paintPart = 'branches';
+      hollowGroup.add(sillMesh);
+
+      // 3) Cozy inner owl perch limb spanning across the rear of the hollow chamber
+      const perchGeo = new THREE.CylinderGeometry(
+        Math.max(0.035, cavityW * 0.09),
+        Math.max(0.045, cavityW * 0.11),
+        chamberR * 1.48,
+        8
+      );
+      perchGeo.rotateZ(Math.PI * 0.48);
+      const perchMesh = new THREE.Mesh(perchGeo, barkMat);
+      perchMesh.position.set(centerPt.x, floorY + cavityH * 0.42, centerPt.z - chamberR * 0.38);
+      perchMesh.userData.paintPart = 'branches';
+      group.add(perchMesh);
+
+      // 4) Soft warm glowing amber hearth-crystal inside the Wise Owl Den (zero extra GPU light!)
+      const hearthOrbGeo = new THREE.SphereGeometry(Math.max(0.07, cavityW * 0.14), 10, 8);
+      const hearthOrbMat = new THREE.MeshStandardMaterial({
+        color: '#FFE7A8',
+        emissive: new THREE.Color('#FFB84D'),
+        emissiveIntensity: 2.2,
+        roughness: 0.3,
+      });
+      const hearthOrb = new THREE.Mesh(hearthOrbGeo, hearthOrbMat);
+      hearthOrb.position.set(
+        centerPt.x + chamberR * 0.42,
+        floorY + cavityH * 0.24,
+        centerPt.z - chamberR * 0.34
+      );
+      hearthOrb.userData.noVertexPaint = true;
+      group.add(hearthOrb);
+
+      hollowChamberSpec = {
+        centerX: centerPt.x,
+        centerY: centerPt.y,
+        centerZ: centerPt.z,
+        floorY,
+        ceilingY: centerPt.y + chamberR * chamberSy * 0.9,
+        chamberRadius: chamberR,
+        doorHalfW: cavityW,
+        doorHalfH: cavityH,
+        doorYaw: hAngle,
+        trunkRadius: Math.max(rBottom, trunkRHere),
+      };
+    } else {
+      // Standard lightweight decorative owl hollow for regular forest trees
+      const innerGeo = new THREE.SphereGeometry(cavityW * 0.92, isForest ? 8 : 12, isForest ? 6 : 10);
+      innerGeo.scale(0.95, 1.32, 0.38);
+      const innerMat = new THREE.MeshStandardMaterial({
+        color: '#120B07',
+        roughness: 0.98,
+        metalness: 0,
+      });
+      const innerMesh = new THREE.Mesh(innerGeo, innerMat);
+      innerMesh.position.z = -cavityW * 0.12;
+      innerMesh.userData.noVertexPaint = true;
+      hollowGroup.add(innerMesh);
+
+      // Subtle warm golden owl eyes glimmering inside Fantasy hollows for extra charm!
+      if (species === 'fantasy') {
+        const eyeMat = new THREE.MeshBasicMaterial({ color: '#FFE58A' });
+        const eyeGeo = new THREE.SphereGeometry(cavityW * 0.12, 6, 6);
+        const eyeL = new THREE.Mesh(eyeGeo, eyeMat);
+        const eyeR = new THREE.Mesh(eyeGeo, eyeMat);
+        eyeL.userData.noVertexPaint = true;
+        eyeR.userData.noVertexPaint = true;
+        eyeL.position.set(-cavityW * 0.26, cavityH * 0.06, cavityW * 0.12);
+        eyeR.position.set(cavityW * 0.26, cavityH * 0.06, cavityW * 0.12);
+        hollowGroup.add(eyeL, eyeR);
+      }
     }
 
-    hollowGroup.add(rimMesh, innerMesh);
     group.add(hollowGroup);
   }
 
@@ -907,5 +1159,6 @@ export function buildProceduralTreeBase(
     hasHollow,
     hasRoots,
     rootSinkLocal,
+    hollowChamberSpec,
   };
 }

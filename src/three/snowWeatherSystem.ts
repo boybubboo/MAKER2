@@ -6,7 +6,9 @@ import {
   attribute,
   clamp,
   cos,
+  dot,
   float,
+  fract,
   mix,
   normalWorld,
   positionWorld,
@@ -34,6 +36,7 @@ function createSharedSnowUniforms() {
     uSnowTint: uniform(new THREE.Color('#EEF5FF')),
     uSnowShadowTint: uniform(new THREE.Color('#C8DCF2')),
     uSnowWindDir: uniform(new THREE.Vector2(0.84, 0.54)),
+    uFallAmount: uniform(0),
   };
 }
 
@@ -42,8 +45,8 @@ export type SharedSnowUniforms = ReturnType<typeof createSharedSnowUniforms>;
 let _snowUniforms: SharedSnowUniforms | null = null;
 
 /**
- * Shared global TSL snow uniforms so terrain, mountains, roads, grass, trees, rocks, bushes,
- * roofs, and distant vista mountains all accumulate snow cohesively with zero shader recompiles.
+ * Shared global TSL snow & seasonal foliage uniforms so terrain, mountains, roads, grass, trees,
+ * rocks, bushes, roofs, and distant vista mountains all respond cohesively with zero shader recompiles.
  */
 export function getSharedSnowUniforms(): SharedSnowUniforms {
   if (_snowUniforms) return _snowUniforms;
@@ -57,8 +60,14 @@ export function syncWorldSnowCoverage(coverage: number, windDirX = 0.84, windDir
   u.uSnowWindDir.value.set(windDirX, windDirZ);
 }
 
+export function syncWorldFallFoliage(amount: number): void {
+  const u = getSharedSnowUniforms();
+  u.uFallAmount.value = THREE.MathUtils.clamp(amount, 0, 1);
+}
+
 export interface WorldSnowMaskOptions {
   isFoliage?: boolean;
+  isLeafCard?: boolean;
   slopeStrength?: number;
   heightBoost?: number;
 }
@@ -119,12 +128,63 @@ export function computeWorldSnowMaskTsl(opts: WorldSnowMaskOptions = {}) {
 }
 
 /**
- * Blends crisp powdery snow albedo over any linear RGB TSL color node using top-down world snow mask.
+ * Blends seasonal autumn foliage palette (deep orange to deep brown canopies; yellow/orange/red
+ * individual leaves) and crisp powdery snow albedo over any linear RGB TSL color node.
  */
 export function applyWorldSnowRgbTsl(baseRgbNode: unknown, opts: WorldSnowMaskOptions = {}) {
+  const isFoliage = Boolean(opts.isFoliage);
+  const isLeafCard = Boolean(opts.isLeafCard);
   return Fn(() => {
     const u = getSharedSnowUniforms();
     const out = vec3(baseRgbNode as THREE.Vector3).toVar();
+
+    if (isFoliage || isLeafCard) {
+      If(u.uFallAmount.greaterThan(0.002), () => {
+        const wp = positionWorld;
+        // Preserve original lighting, veins, and vertical gradient luminance contrast
+        const lum = clamp(
+          dot(out, vec3(0.299, 0.587, 0.114)).mul(2.15),
+          0.32,
+          1.42
+        );
+        // Smooth spatial macro + micro variation across trees, lobes, and individual leaves
+        const nMacro = sin(wp.x.mul(0.085).add(cos(wp.z.mul(0.075)).mul(1.6)))
+          .mul(cos(wp.z.mul(0.095).sub(wp.x.mul(0.065))))
+          .mul(0.5)
+          .add(0.5);
+        const nLobe = sin(wp.x.mul(0.46).add(wp.y.mul(0.52)).sub(wp.z.mul(0.41)))
+          .mul(0.5)
+          .add(0.5);
+        const nLeaf = fract(
+          sin(dot(wp, vec3(12.9898, 78.233, 37.719))).mul(43758.5453)
+        );
+
+        if (isLeafCard) {
+          // Leaves hue range: Golden Yellow -> Vibrant Tangerine Orange -> Crimson Autumn Red
+          const tLeaf = clamp(
+            nMacro.mul(0.32).add(nLobe.mul(0.34)).add(nLeaf.mul(0.34)),
+            0.0,
+            1.0
+          );
+          const colYellow = vec3(0.96, 0.66, 0.05);
+          const colOrange = vec3(0.88, 0.27, 0.03);
+          const colRed = vec3(0.66, 0.07, 0.035);
+          const lowToMid = mix(colYellow, colOrange, smoothstep(0.0, 0.54, tLeaf));
+          const leafAutumn = mix(lowToMid, colRed, smoothstep(0.46, 1.0, tLeaf)).mul(lum);
+          out.assign(mix(out, leafAutumn, u.uFallAmount));
+        } else {
+          // Tree canopy mass range: Deep Burnt Orange -> Russet Amber -> Deep Warm Chestnut Brown
+          const tCanopy = clamp(nMacro.mul(0.54).add(nLobe.mul(0.46)), 0.0, 1.0);
+          const colDeepBrown = vec3(0.22, 0.08, 0.024);
+          const colRusset = vec3(0.46, 0.15, 0.032);
+          const colDeepOrange = vec3(0.74, 0.24, 0.035);
+          const lowToMid = mix(colDeepBrown, colRusset, smoothstep(0.0, 0.52, tCanopy));
+          const canopyAutumn = mix(lowToMid, colDeepOrange, smoothstep(0.44, 1.0, tCanopy)).mul(lum);
+          out.assign(mix(out, canopyAutumn, u.uFallAmount));
+        }
+      });
+    }
+
     If(u.uSnowCoverage.greaterThan(0.002), () => {
       const mask = computeWorldSnowMaskTsl(opts);
       const wp = positionWorld;
@@ -229,18 +289,76 @@ export function getSnowflakeSpriteTexture(): THREE.CanvasTexture {
   const ctx = canvas.getContext('2d');
   if (ctx) {
     const cx = size * 0.5;
-    const grad = ctx.createRadialGradient(cx, cx, 1, cx, cx, cx);
+    // Crisp, tangible icy snow crystal flake with tight edge instead of a soft blurred sphere
+    const grad = ctx.createRadialGradient(cx, cx, 0, cx, cx, cx);
     grad.addColorStop(0, 'rgba(255,255,255,1.0)');
-    grad.addColorStop(0.56, 'rgba(252,254,255,0.98)');
-    grad.addColorStop(0.78, 'rgba(238,247,255,0.72)');
-    grad.addColorStop(1, 'rgba(225,240,255,0.0)');
+    grad.addColorStop(0.46, 'rgba(252,254,255,1.0)');
+    grad.addColorStop(0.64, 'rgba(238,247,255,0.94)');
+    grad.addColorStop(0.76, 'rgba(225,240,255,0.22)');
+    grad.addColorStop(1, 'rgba(220,238,255,0.0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, size, size);
+
+    // Subtle crisp 6-point snow crystal glint inside the solid flake core
+    ctx.save();
+    ctx.translate(cx, cx);
+    ctx.strokeStyle = 'rgba(255,255,255,0.96)';
+    ctx.lineWidth = 2.0;
+    ctx.lineCap = 'round';
+    for (let a = 0; a < 3; a++) {
+      ctx.rotate(Math.PI / 3);
+      ctx.beginPath();
+      ctx.moveTo(-cx * 0.52, 0);
+      ctx.lineTo(cx * 0.52, 0);
+      ctx.stroke();
+    }
+    ctx.restore();
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   _cachedSnowflakeTex = tex;
+  return tex;
+}
+
+let _cachedFallingLeafTex: THREE.CanvasTexture | null = null;
+
+export function getFallingLeafSpriteTexture(): THREE.CanvasTexture {
+  if (_cachedFallingLeafTex) return _cachedFallingLeafTex;
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, size, size);
+    ctx.save();
+    ctx.translate(size * 0.5, size * 0.5);
+    ctx.rotate(-0.35);
+
+    // Crisp stylized pointed autumn leaf silhouette (white so vertex colors tint yellow/orange/red)
+    ctx.fillStyle = 'rgba(255,255,255,0.98)';
+    ctx.beginPath();
+    ctx.moveTo(0, -size * 0.38);
+    ctx.bezierCurveTo(size * 0.26, -size * 0.24, size * 0.28, size * 0.12, 0, size * 0.34);
+    ctx.bezierCurveTo(-size * 0.28, size * 0.12, -size * 0.26, -size * 0.24, 0, -size * 0.38);
+    ctx.closePath();
+    ctx.fill();
+
+    // Subtle stem & midrib vein
+    ctx.strokeStyle = 'rgba(215,190,165,0.92)';
+    ctx.lineWidth = 2.0;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(0, -size * 0.26);
+    ctx.lineTo(0, size * 0.42);
+    ctx.stroke();
+    ctx.restore();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  _cachedFallingLeafTex = tex;
   return tex;
 }
 
@@ -381,7 +499,7 @@ export class SnowDriftGustSystem {
         ly: u2 * (0.35 + Math.random() * 0.65),
         lz: u3 * (0.4 + Math.random() * 0.75),
         phase: Math.random() * Math.PI * 2,
-        scale: 0.085 + Math.random() * 0.13,
+        scale: 0.048 + Math.random() * 0.068,
         speedJitter: 0.78 + Math.random() * 0.48,
       });
     }
@@ -411,8 +529,8 @@ export class SnowDriftGustSystem {
     });
     const flakeSample = texture(flakeTex, uv());
     const flakeAlphaNode = attribute('aDriftAlpha', 'float');
-    flakeMat.colorNode = vec4(vec3(0.97, 0.99, 1.0), float(1.0));
-    flakeMat.opacityNode = flakeSample.a.mul(flakeAlphaNode).mul(0.98);
+    flakeMat.colorNode = vec4(vec3(0.99, 1.0, 1.0), float(1.0));
+    flakeMat.opacityNode = flakeSample.a.mul(flakeAlphaNode).mul(1.0);
 
     this.flakeMesh = new THREE.InstancedMesh(flakeGeo, flakeMat, this.flakeCountTotal);
     this.flakeMesh.frustumCulled = false;
@@ -669,5 +787,253 @@ export class SnowDriftGustSystem {
     (this.flakeMesh.material as THREE.Material).dispose();
     this.wispMesh.geometry.dispose();
     (this.wispMesh.material as THREE.Material).dispose();
+  }
+}
+
+/**
+ * Builds a classic pointed botanical leaf geometry formed by two smooth symmetric curves joining
+ * at both the stem end and the pointed apex tip, with subtle 3D midrib cupping and natural arch.
+ */
+export function createCurvedLeafGeometry(
+  width = 0.24,
+  length = 0.44,
+  cupDepth = 0.022
+): THREE.BufferGeometry {
+  const hw = width * 0.5;
+  const hl = length * 0.5;
+  // 13 vertices along 5 span stations (stem tip, lower curve, widest mid belly, upper curve, apex tip)
+  // Two symmetric parabolic/sine curves joining cleanly at both ends: w(t) = sin(pi * t)^0.88
+  const stations = [
+    { t: 0.0, w: 0.0, arch: 0.0 },
+    { t: 0.23, w: 0.66, arch: 0.45 },
+    { t: 0.5, w: 1.0, arch: 0.85 },
+    { t: 0.77, w: 0.64, arch: 0.52 },
+    { t: 1.0, w: 0.0, arch: -0.15 },
+  ];
+
+  const positions: number[] = [];
+  const uvs: number[] = [];
+
+  // 0: Stem end point (two curves meet here)
+  positions.push(0, 0.004, -hl);
+  uvs.push(0.5, 0.0);
+
+  // 1..9: 3 interior stations × (left curve edge, center midrib vein, right curve edge)
+  for (let s = 1; s <= 3; s++) {
+    const st = stations[s];
+    const z = -hl + st.t * length;
+    const xEdge = hw * st.w;
+    const yMid = st.arch * cupDepth * 0.55;
+    const yEdge = yMid + st.w * cupDepth;
+
+    // Left curve vertex
+    positions.push(-xEdge, yEdge, z);
+    uvs.push(0.5 - 0.5 * st.w, st.t);
+
+    // Center midrib vertex
+    positions.push(0, yMid, z);
+    uvs.push(0.5, st.t);
+
+    // Right curve vertex
+    positions.push(xEdge, yEdge, z);
+    uvs.push(0.5 + 0.5 * st.w, st.t);
+  }
+
+  // 10: Pointed apex tip (two curves meet here)
+  positions.push(0, 0.002, hl);
+  uvs.push(0.5, 1.0);
+
+  const indices = [
+    // Stem fan (station 0 -> station 1: L=1, M=2, R=3)
+    0, 1, 2,
+    0, 2, 3,
+    // Segment 1 -> 2 (L1=1, M1=2, R1=3 -> L2=4, M2=5, R2=6)
+    1, 4, 5,
+    1, 5, 2,
+    2, 5, 6,
+    2, 6, 3,
+    // Segment 2 -> 3 (L2=4, M2=5, R2=6 -> L3=7, M3=8, R3=9)
+    4, 7, 8,
+    4, 8, 5,
+    5, 8, 9,
+    5, 9, 6,
+    // Apex fan (station 3: L3=7, M3=8, R3=9 -> tip=10)
+    7, 10, 8,
+    8, 10, 9,
+  ];
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+interface FallingLeafParticle {
+  x: number;
+  y: number;
+  z: number;
+  fallSpeed: number;
+  swayAmpX: number;
+  swayAmpZ: number;
+  swayFreq: number;
+  phase: number;
+  tumbleSpeedX: number;
+  tumbleSpeedY: number;
+  tumbleSpeedZ: number;
+  scale: number;
+}
+
+const _leafDummy = new THREE.Object3D();
+
+/**
+ * 3D tumbling autumn leaf snowfall/drift system using a single `THREE.InstancedMesh` of classic
+ * two-curve pointed leaves in a vivid yellow/orange/red palette.
+ * Supports live density control (`amount` from `0 = None` to `1 = Lots`, up to 420 leaves).
+ */
+export class FallLeafDriftSystem {
+  public readonly group = new THREE.Group();
+  private readonly maxLeaves: number;
+  private readonly mesh: THREE.InstancedMesh;
+  private readonly particles: FallingLeafParticle[] = [];
+  private initializedFocus = false;
+
+  constructor(maxLeaves = 420) {
+    this.group.name = 'FallLeafDriftSystem';
+    this.maxLeaves = maxLeaves;
+
+    const geo = createCurvedLeafGeometry(0.23, 0.41, 0.028);
+    const mat = new THREE.MeshStandardMaterial({
+      color: '#FFFFFF',
+      roughness: 0.78,
+      metalness: 0.02,
+      side: THREE.DoubleSide,
+    });
+
+    this.mesh = new THREE.InstancedMesh(geo, mat, maxLeaves);
+    this.mesh.frustumCulled = false;
+    this.mesh.castShadow = false;
+    this.mesh.receiveShadow = false;
+
+    const palette = [
+      new THREE.Color('#FACC15'), // golden yellow
+      new THREE.Color('#F59E0B'), // warm amber gold
+      new THREE.Color('#FB923C'), // bright tangerine
+      new THREE.Color('#EA580C'), // deep autumn orange
+      new THREE.Color('#C2410C'), // russet burnt orange
+      new THREE.Color('#EF4444'), // bright scarlet red
+      new THREE.Color('#DC2626'), // crimson maple red
+      new THREE.Color('#991B1B'), // deep burgundy red
+    ];
+    const cTmp = new THREE.Color();
+
+    for (let i = 0; i < maxLeaves; i++) {
+      this.particles.push({
+        x: (Math.random() - 0.5) * 88,
+        y: 0.5 + Math.random() * 21,
+        z: (Math.random() - 0.5) * 88,
+        fallSpeed: 1.05 + Math.random() * 0.95,
+        swayAmpX: 0.85 + Math.random() * 1.45,
+        swayAmpZ: 0.75 + Math.random() * 1.35,
+        swayFreq: 0.9 + Math.random() * 1.15,
+        phase: Math.random() * Math.PI * 2,
+        tumbleSpeedX: (Math.random() - 0.5) * 2.8,
+        tumbleSpeedY: (Math.random() - 0.5) * 2.4,
+        tumbleSpeedZ: (Math.random() - 0.5) * 2.6,
+        scale: 0.78 + Math.random() * 0.68,
+      });
+
+      cTmp
+        .copy(palette[i % palette.length])
+        .offsetHSL((Math.random() - 0.5) * 0.03, (Math.random() - 0.5) * 0.1, (Math.random() - 0.5) * 0.08);
+      this.mesh.setColorAt(i, cTmp);
+    }
+    if (this.mesh.instanceColor) {
+      this.mesh.instanceColor.needsUpdate = true;
+    }
+
+    this.group.add(this.mesh);
+  }
+
+  public update(
+    dt: number,
+    elapsed: number,
+    windRaw: number,
+    amountRaw: number,
+    focusX: number,
+    focusY: number,
+    focusZ: number
+  ): void {
+    const amount = THREE.MathUtils.clamp(amountRaw, 0, 1);
+    const activeCount = Math.round(
+      amount <= 0.005 ? 0 : Math.min(this.maxLeaves, Math.max(8, Math.pow(amount, 0.9) * this.maxLeaves))
+    );
+
+    if (activeCount <= 0) {
+      this.mesh.visible = false;
+      this.mesh.count = 0;
+      return;
+    }
+
+    this.mesh.visible = true;
+    this.mesh.count = activeCount;
+
+    const halfSpan = 44;
+    const minY = Math.max(-1.0, focusY - 2.5);
+    const maxY = Math.max(16, focusY + 19.5);
+    const wind = THREE.MathUtils.clamp(windRaw, 0, 2.5);
+    const stepDt = Math.min(0.1, dt);
+
+    if (!this.initializedFocus) {
+      this.initializedFocus = true;
+      for (let i = 0; i < this.maxLeaves; i++) {
+        const p = this.particles[i];
+        p.x = focusX + (Math.random() - 0.5) * halfSpan * 2;
+        p.y = minY + 1.0 + Math.random() * (maxY - minY);
+        p.z = focusZ + (Math.random() - 0.5) * halfSpan * 2;
+      }
+    }
+
+    for (let i = 0; i < activeCount; i++) {
+      const p = this.particles[i];
+      const t = elapsed * p.swayFreq + p.phase;
+
+      // Gentlependulum glide + wind drift
+      const glideLift = Math.sin(t * 1.7) * 0.28;
+      p.y -= (p.fallSpeed + glideLift) * stepDt;
+      p.x += (Math.sin(t) * p.swayAmpX + wind * 1.15) * stepDt;
+      p.z += (Math.cos(t * 0.84 + p.phase) * p.swayAmpZ + wind * 0.62) * stepDt;
+
+      // Respawn above viewer when leaf touches ground
+      if (p.y < minY) {
+        p.y = maxY - Math.random() * 3.5;
+        p.x = focusX + (Math.random() - 0.5) * halfSpan * 2;
+        p.z = focusZ + (Math.random() - 0.5) * halfSpan * 2;
+      }
+
+      // Keep leaves wrapped inside local box around hero/camera
+      if (p.x < focusX - halfSpan) p.x += halfSpan * 2;
+      else if (p.x > focusX + halfSpan) p.x -= halfSpan * 2;
+      if (p.z < focusZ - halfSpan) p.z += halfSpan * 2;
+      else if (p.z > focusZ + halfSpan) p.z -= halfSpan * 2;
+
+      _leafDummy.position.set(p.x, p.y, p.z);
+      _leafDummy.rotation.set(
+        elapsed * p.tumbleSpeedX + Math.sin(t) * 0.65,
+        elapsed * p.tumbleSpeedY + p.phase,
+        elapsed * p.tumbleSpeedZ + Math.cos(t * 0.9) * 0.65
+      );
+      _leafDummy.scale.setScalar(p.scale);
+      _leafDummy.updateMatrix();
+      this.mesh.setMatrixAt(i, _leafDummy.matrix);
+    }
+
+    this.mesh.instanceMatrix.needsUpdate = true;
+  }
+
+  public dispose(): void {
+    this.mesh.geometry.dispose();
+    (this.mesh.material as THREE.Material).dispose();
   }
 }

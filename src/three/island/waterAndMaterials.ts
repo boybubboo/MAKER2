@@ -122,6 +122,8 @@ export interface WaterSurfaceNodesParams {
   deepColorNode: any;
   maxDepthNode: any;
   opacityNode: any;
+  clarityNode?: any;
+  murkinessNode?: any;
   foamAmountNode: any;
   waveSpeedNode: any;
   windRippleNode: any;
@@ -133,10 +135,10 @@ export interface WaterSurfaceNodesParams {
 /**
  * Unified WebGPU/WebGL2 TSL water shader shared across the ocean/river plane and custom water bodies:
  * - Multi-directional Gerstner-inspired swell vertex motion & analytic view-space wave normals
- * - Beer-Lambert exponential optical depth absorption via live terrain heightmap texture
+ * - Beer-Lambert exponential optical depth absorption + user-tunable Clarity & Murkiness
  * - Counter-scrolling shallow-bed sunlight caustics (quality-gated)
  * - Planar atmospheric sky-gradient Fresnel reflections & solar specular sparkle
- * - Organic breaking shore foam & smooth alpha feathering
+ * - Stylized BotW lacy shoreline edge foam, lapping wavelets & crystal shallow riverbed transparency
  */
 export function createWaterSurfaceNodes(params: WaterSurfaceNodesParams) {
   const sharedU = getSharedBotwUniforms();
@@ -151,6 +153,8 @@ export function createWaterSurfaceNodes(params: WaterSurfaceNodesParams) {
     deepColorNode,
     maxDepthNode,
     opacityNode,
+    clarityNode = float(0.76),
+    murkinessNode = float(0.22),
     foamAmountNode,
     waveSpeedNode,
     windRippleNode,
@@ -256,21 +260,25 @@ export function createWaterSurfaceNodes(params: WaterSurfaceNodesParams) {
     const waterDepth = max(0.0, surfaceYNode.sub(terrainY));
     const depthNorm = clamp(waterDepth.div(max(0.35, maxDepthNode)), 0.0, 1.0);
 
-    // 1. Beer-Lambert optical absorption (red attenuates fast, turquoise green mid, deep sapphire stays longest)
-    const absorption = exp(waterDepth.negate().mul(vec3(0.44, 0.16, 0.075)));
-    const shallowCol = mix(baseColorNode, vec3(0.26, 0.85, 0.88), 0.52);
+    // 1. Beer-Lambert optical absorption modulated by Clarity & Murkiness
+    const clarityClamped = clamp(clarityNode, 0.0, 1.0);
+    const murkClamped = clamp(murkinessNode, 0.0, 1.0);
+    const murkRate = float(0.55).add(murkClamped.mul(1.35)).mul(float(1.25).sub(clarityClamped.mul(0.55)));
+    const absorption = exp(waterDepth.negate().mul(vec3(0.42, 0.16, 0.075)).mul(murkRate));
+    const shallowCol = mix(baseColorNode, vec3(0.28, 0.88, 0.9), 0.56);
     const beerTint = mix(
       deepColorNode,
       mix(baseColorNode, shallowCol, absorption.g),
-      clamp(absorption.r.mul(0.52).add(absorption.b.mul(0.48)), 0.0, 1.0)
+      clamp(absorption.r.mul(0.5).add(absorption.b.mul(0.5)), 0.0, 1.0)
     );
+    const siltTint = mix(beerTint, deepColorNode, clamp(murkClamped.mul(0.58), 0.0, 0.72));
     const opticalCol = mix(
       shallowCol,
-      mix(beerTint, deepColorNode, smoothstep(0.35, 1.0, depthNorm)),
-      smoothstep(0.05, 0.42, depthNorm)
+      mix(siltTint, deepColorNode, smoothstep(0.32, 1.0, depthNorm)),
+      smoothstep(0.05, 0.48, depthNorm)
     );
 
-    // 2. Flowing current streaks (zero-hash analytic wave) & branch-gated shallow-bed solar caustics
+    // 2. Flowing current streaks (zero-hash analytic wave) & branch-gated BotW shallow-bed solar caustics
     const flowShift = flowVecNode.mul(timeNode.mul(1.12));
     const rippleUv = wpXZ.mul(0.34).sub(flowShift);
     const flowStrength = length(flowVecNode);
@@ -279,19 +287,19 @@ export function createWaterSurfaceNodes(params: WaterSurfaceNodesParams) {
       .mul(0.5)
       .add(0.5);
     const flowStreak = smoothstep(0.52, 0.88, flowWave)
-      .mul(float(0.08).add(min(float(0.22), flowStrength.mul(0.14))))
+      .mul(float(0.08).add(min(float(0.24), flowStrength.mul(0.16))))
       .mul(float(0.55).add(windRippleNode.mul(0.45)))
       .mul(liquidWaveFactor);
 
     const causticLight = vec3(0.0).toVar();
     If(
       waterDepth
-        .lessThan(4.6)
+        .lessThan(4.8)
         .and(sharedU.uWaterDetailLevel.greaterThan(0.32))
         .and(iceFreeze.lessThan(0.85)),
       () => {
-        const cUv1 = wpXZ.mul(0.62).sub(flowShift.mul(0.9)).add(vec2(timeNode.mul(0.18), timeNode.mul(-0.14)));
-        const cUv2 = wpXZ.mul(0.79).sub(flowShift.mul(1.15)).add(vec2(timeNode.mul(-0.16), timeNode.mul(0.2)));
+        const cUv1 = wpXZ.mul(0.66).sub(flowShift.mul(0.95)).add(vec2(timeNode.mul(0.2), timeNode.mul(-0.15)));
+        const cUv2 = wpXZ.mul(0.84).sub(flowShift.mul(1.2)).add(vec2(timeNode.mul(-0.17), timeNode.mul(0.22)));
         const ca1 = abs(
           sin(cUv1.x.add(sin(cUv1.y.mul(1.3)).mul(0.65))).mul(
             sin(cUv1.y.add(cos(cUv1.x.mul(1.15)).mul(0.65)))
@@ -302,13 +310,15 @@ export function createWaterSurfaceNodes(params: WaterSurfaceNodesParams) {
             sin(cUv2.y.mul(1.19).add(sin(cUv2.x.mul(1.22)).mul(0.55)))
           )
         );
-        const causticRidge = pow(float(1.0).sub(clamp(min(ca1, ca2), 0.0, 1.0)), 4.6);
-        const causticMask = exp(waterDepth.negate().mul(0.42))
-          .mul(smoothstep(0.04, 0.24, waterDepth))
-          .mul(float(1.0).sub(sharedU.uNightFactor.mul(0.8)))
+        const causticRidge = pow(float(1.0).sub(clamp(min(ca1, ca2), 0.0, 1.0)), 4.2);
+        const causticMask = exp(waterDepth.negate().mul(0.38))
+          .mul(smoothstep(0.03, 0.22, waterDepth))
+          .mul(float(1.0).sub(sharedU.uNightFactor.mul(0.78)))
+          .mul(float(1.0).sub(murkClamped.mul(0.62)))
+          .mul(float(0.55).add(clarityClamped.mul(0.65)))
           .mul(smoothstep(0.32, 0.78, sharedU.uWaterDetailLevel))
           .mul(liquidWaveFactor);
-        causticLight.assign(sharedU.uSunColor.mul(causticRidge).mul(causticMask).mul(0.34));
+        causticLight.assign(sharedU.uSunColor.mul(causticRidge).mul(causticMask).mul(0.46));
       }
     );
 
@@ -324,7 +334,7 @@ export function createWaterSurfaceNodes(params: WaterSurfaceNodesParams) {
     const reflSunDot = max(0.0, dot(reflDir, sunDirN));
     const sunGlint = pow(reflSunDot, 96.0).mul(0.78);
     // Crisp high-frequency diamond sun sparkle on wave crests
-    const diamondGlint = pow(reflSunDot, 280.0).mul(1.15);
+    const diamondGlint = pow(reflSunDot, 280.0).mul(1.2);
     const sunSheen = pow(reflSunDot, 16.0).mul(0.18);
     const skyReflCol = skyReflBase.add(sharedU.uSunColor.mul(sunGlint.add(diamondGlint).add(sunSheen)));
 
@@ -335,48 +345,58 @@ export function createWaterSurfaceNodes(params: WaterSurfaceNodesParams) {
     const sssWaveMask = smoothstep(0.05, 0.65, float(1.0).sub(depthNorm))
       .mul(float(0.35).add(backLight.mul(0.65)))
       .mul(float(1.0).sub(sharedU.uNightFactor.mul(0.85)));
-    const sssTurquoise = vec3(0.09, 0.44, 0.48).mul(sssWaveMask).mul(0.42);
-    // Snell-refracted warm sandy seabed transmission in ultra-shallow coves (< 1.1m)
-    const refractedBedMask = float(1.0).sub(smoothstep(0.04, 1.15, waterDepth)).mul(ndv);
-    const refractedBedTint = vec3(0.76, 0.68, 0.52).mul(refractedBedMask).mul(0.22);
+    const sssTurquoise = vec3(0.09, 0.46, 0.5).mul(sssWaveMask).mul(0.42);
+    // Snell-refracted warm sunlit riverbed transmission in clear shallows (< 1.4m)
+    const refractedBedMask = float(1.0)
+      .sub(smoothstep(0.04, 1.45, waterDepth))
+      .mul(ndv)
+      .mul(clarityClamped);
+    const refractedBedTint = vec3(0.76, 0.68, 0.52).mul(refractedBedMask).mul(0.18);
 
     const waterWithCaustics = opticalCol
       .add(causticLight)
       .add(sssTurquoise)
       .add(refractedBedTint)
-      .add(vec3(0.12, 0.22, 0.28).mul(flowStreak));
-    const reflectedWater = mix(
-      waterWithCaustics,
-      skyReflCol,
-      clamp(fresnel.mul(0.82), 0.0, 0.88)
+      .add(vec3(0.14, 0.25, 0.32).mul(flowStreak));
+    // Clear steep look-down angles keep Fresnel restrained so riverbed pebbles & fish pop clearly
+    const reflMixAmt = clamp(
+      fresnel.mul(mix(0.84, 0.62, clarityClamped.mul(float(1.0).sub(depthNorm)))),
+      0.0,
+      0.86
     );
+    const reflectedWater = mix(waterWithCaustics, skyReflCol, reflMixAmt);
 
-    // 4. Organic shoreline & lapping wave foam (branch-gated to shallow shoreline < 2.0m)
+    // 4. Stylized Breath-of-the-Wild lacy shoreline edge foam & lapping wavelets (< 2.25m)
     const shoreFoam = float(0.0).toVar();
-    If(waterDepth.lessThan(2.05), () => {
-      const n1 = sin(wpXZ.x.mul(0.85).add(wpXZ.y.mul(0.65)).add(timeNode.mul(1.2).mul(liquidWaveFactor))).mul(0.5).add(0.5);
-      const n2 = cos(wpXZ.x.mul(1.45).sub(wpXZ.y.mul(1.15)).sub(timeNode.mul(0.95).mul(liquidWaveFactor))).mul(0.5).add(0.5);
+    If(waterDepth.lessThan(2.25), () => {
+      const n1 = sin(wpXZ.x.mul(1.05).add(wpXZ.y.mul(0.82)).add(timeNode.mul(1.3).mul(liquidWaveFactor))).mul(0.5).add(0.5);
+      const n2 = cos(wpXZ.x.mul(1.85).sub(wpXZ.y.mul(1.45)).sub(timeNode.mul(1.05).mul(liquidWaveFactor))).mul(0.5).add(0.5);
+      const foamLace = sin(wpXZ.x.mul(3.1).add(cos(wpXZ.y.mul(2.8)).mul(1.3)).sub(timeNode.mul(1.5).mul(liquidWaveFactor))).mul(0.5).add(0.5);
       const organicNoise = mix(n1, n2, 0.5);
 
-      const edgeFoam = float(1.0)
-        .sub(smoothstep(0.03, 0.46, waterDepth))
-        .mul(smoothstep(0.0, 0.05, waterDepth));
-      const waveBand = smoothstep(0.08, 0.36, waterDepth).mul(
-        float(1.0).sub(smoothstep(0.95, 1.9, waterDepth))
+      // Crisp BotW bubbly foam collar right where water meets riverbanks & emerging rocks
+      const edgeBand = float(1.0)
+        .sub(smoothstep(0.02, 0.52, waterDepth))
+        .mul(smoothstep(0.0, 0.035, waterDepth));
+      const lacyEdge = edgeBand.mul(smoothstep(0.18, 0.62, organicNoise.mul(0.55).add(foamLace.mul(0.45)).add(edgeBand.mul(0.45))));
+
+      // Stylized painterly lapping shoreline foam ribbons
+      const waveBand = smoothstep(0.07, 0.34, waterDepth).mul(
+        float(1.0).sub(smoothstep(1.05, 2.1, waterDepth))
       );
       const rippleWave = smoothstep(
-        0.44,
-        0.86,
-        sin(waterDepth.mul(7.2).sub(timeNode.mul(2.45).mul(liquidWaveFactor)).add(organicNoise.mul(2.5)))
+        0.48,
+        0.84,
+        sin(waterDepth.mul(7.8).sub(timeNode.mul(2.35).mul(liquidWaveFactor)).add(organicNoise.mul(2.6)))
           .mul(0.5)
           .add(0.5)
       );
+      // Crisp cel-like step blend for BotW frothy highlight
+      const stylizedWaveFoam = waveBand.mul(rippleWave).mul(float(0.52).add(foamLace.mul(0.48)));
+
       shoreFoam.assign(
         clamp(
-          edgeFoam
-            .mul(0.76)
-            .add(waveBand.mul(rippleWave).mul(0.64).mul(float(0.58).add(organicNoise.mul(0.42))))
-            .mul(foamAmountNode),
+          lacyEdge.mul(0.95).add(stylizedWaveFoam.mul(0.68)).mul(foamAmountNode),
           0.0,
           1.0
         )
@@ -388,11 +408,22 @@ export function createWaterSurfaceNodes(params: WaterSurfaceNodesParams) {
       shadedWater = shadedWater.add(vec3(0.48, 0.76, 1.0).mul(selectedGlowNode.mul(0.28)));
     }
 
-    const foamTint = mix(vec3(0.92, 0.97, 1.0), sharedU.uSunColor, 0.12);
-    const outRgb = min(mix(shadedWater, foamTint, shoreFoam.mul(0.76)), vec3(1.55)).toVar();
-    const shoreAlpha = smoothstep(0.0, 0.38, waterDepth);
+    const foamTint = mix(vec3(0.95, 0.99, 1.0), sharedU.uSunColor, 0.1);
+    const outRgb = min(mix(shadedWater, foamTint, shoreFoam.mul(0.86)), vec3(1.55)).toVar();
+
+    // Clarity-driven underwater visibility alpha: crystal window when looking down into shallow/mid rivers,
+    // thickening naturally with depth, murkiness, and grazing Fresnel angles!
+    const shoreFeather = smoothstep(0.0, 0.24, waterDepth);
+    const deepOpacityCurve = smoothstep(0.12, 2.35, waterDepth.mul(float(0.65).add(murkClamped.mul(1.1))));
+    const clearWindowFloor = mix(0.76, 0.3, clarityClamped).add(murkClamped.mul(0.32));
+    const depthAlphaMult = mix(clamp(clearWindowFloor, 0.24, 0.96), 1.0, deepOpacityCurve);
+    const viewAngleBoost = fresnel.mul(0.42);
     const outAlpha = clamp(
-      opacityNode.mul(mix(0.16, 1.0, shoreAlpha)).add(shoreFoam.mul(0.28)),
+      opacityNode
+        .mul(shoreFeather)
+        .mul(depthAlphaMult)
+        .add(viewAngleBoost.mul(shoreFeather))
+        .add(shoreFoam.mul(0.44)),
       0.0,
       1.0
     ).toVar();

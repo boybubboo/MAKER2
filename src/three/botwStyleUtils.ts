@@ -13,7 +13,9 @@ import {
   exponentialHeightFogFactor,
   float,
   fog,
+  materialColor,
   materialEmissive,
+  materialOpacity,
   max,
   min,
   mix,
@@ -26,10 +28,16 @@ import {
   uniform,
   vec2,
   vec3,
+  vec4,
+  vertexColor,
 } from 'three/tsl';
 import type { TerrainQualityTier, VisualStyleId } from '../types/maker';
 import { upgradeToNodeMaterial } from './nodeMaterialUtils';
-import { computeWorldSnowMaskTsl, getSharedSnowUniforms } from './snowWeatherSystem';
+import {
+  applyWorldSnowRgbTsl,
+  computeWorldSnowMaskTsl,
+  getSharedSnowUniforms,
+} from './snowWeatherSystem';
 
 export interface BotwAtmosphereInput {
   zenithColor: THREE.Color;
@@ -450,6 +458,15 @@ export function adaptMaterialForVisualStyle(
     phys.metalness = 0.0;
     phys.envMapIntensity = Math.min(phys.envMapIntensity ?? 1.0, 0.32);
     phys.diffuseRoughness = THREE.MathUtils.clamp(Math.max(0.88, phys.diffuseRoughness ?? 0.88), 0, 1);
+    if (!phys.colorNode) {
+      const baseRgb = phys.vertexColors
+        ? materialColor.rgb.mul(vertexColor().rgb)
+        : materialColor.rgb;
+      if (phys.vertexColors) {
+        phys.vertexColors = false;
+      }
+      phys.colorNode = vec4(applyWorldSnowRgbTsl(baseRgb, { isFoliage: true }), materialOpacity);
+    }
   } else if (style === 'celToon') {
     // Velvety non-plastic surfaces with crisp sky-rim & cool shadow lift
     if (baseMetal < 0.35) {

@@ -2093,6 +2093,45 @@ function getCachedLevelHeightSurfaces(level: GameLevel): CachedHeightSurface[] {
   const surfaces: CachedHeightSurface[] = [];
   for (let i = 0; i < entities.length; i++) {
     const ent = entities[i];
+    if (
+      ent.kind === 'scenery' &&
+      ent.canopyTree?.hollowEnterable &&
+      ent.canopyTree.hollowMode &&
+      ent.canopyTree.hollowMode !== 'none'
+    ) {
+      const cfg = ent.canopyTree;
+      const [wx, wz] = levelBoardToWorld(level, ent.position);
+      const s = Math.max(0.5, ent.scale ?? 1);
+      const treeScale = Math.max(0.4, Math.min(6.0, cfg.treeScale ?? 1));
+      const totalScale = s * treeScale;
+      const yaw = ((ent.rotation ?? 0) * Math.PI) / 180;
+      const trunkMult = Math.max(0.35, cfg.trunkThickness ?? 1);
+      const trunkH = Math.max(4.8, cfg.trunkHeight ?? 5.6) * totalScale;
+      const hFrac = Math.max(0.16, Math.min(0.78, cfg.hollowHeight ?? 0.42));
+      const hSize = Math.max(0.4, Math.min(2.8, cfg.hollowSize ?? 1.45));
+      const trunkR = 0.34 * trunkMult * totalScale;
+      const cavityW = Math.min(trunkR * 0.82, Math.max(0.28, 0.22 * hSize * Math.max(0.85, trunkMult)) * totalScale);
+      const cavityH = cavityW * 1.42;
+      const chamberR = Math.max(trunkR * 0.84, cavityW * 1.24);
+      const floorOffset = Math.max(0.12, trunkH * hFrac - cavityH * 0.76);
+      surfaces.push({
+        kind: 'walkInBuilding',
+        wx,
+        wz,
+        cos: Math.cos(yaw),
+        sin: Math.sin(yaw),
+        s: 1,
+        halfW: chamberR * 0.92,
+        halfL: chamberR * 1.08,
+        elevationY: ent.elevationY ?? 0,
+        floorOffset,
+        southEndX: 0,
+        southEndZ: 0,
+        northEndX: 0,
+        northEndZ: 0,
+      });
+      continue;
+    }
     if (ent.kind !== 'prop') continue;
     const isRope = isRopeBridgeEntity(ent);
     const isStone = !isRope && isStoneArchBridgeEntity(ent);

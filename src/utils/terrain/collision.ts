@@ -379,8 +379,45 @@ function buildLevelColliderGrid(level: GameLevel): CachedLevelColliderGrid {
       }
 
       if (ent.kind === 'scenery') {
-        const trunkMult = ent.canopyTree?.trunkThickness ?? 1;
-        addCircleCollider(cells, wx, wz, 0.45 * s * trunkMult);
+        const cfg = ent.canopyTree;
+        const trunkMult = cfg?.trunkThickness ?? 1;
+        const treeScale = cfg?.treeScale ?? 1;
+        const totalScale = s * treeScale;
+        if (cfg?.hollowEnterable && cfg.hollowMode && cfg.hollowMode !== 'none') {
+          // Leave the +Z hollow archway completely open so the owl/hero can fly or walk right inside!
+          const trunkR = Math.max(0.55, 0.34 * trunkMult * totalScale);
+          const trunkH = Math.max(4.8, cfg.trunkHeight ?? 5.6) * totalScale;
+          const hFrac = Math.max(0.16, Math.min(0.78, cfg.hollowHeight ?? 0.42));
+          const hSize = Math.max(0.4, Math.min(2.8, cfg.hollowSize ?? 1.45));
+          const cavityW = Math.min(trunkR * 0.82, Math.max(0.28, 0.22 * hSize * Math.max(0.85, trunkMult)) * totalScale);
+          const cavityH = cavityW * 1.42;
+          const floorY = baseY + trunkH * hFrac - cavityH * 0.76;
+          const cos = Math.cos(yaw);
+          const sin = Math.sin(yaw);
+          const wallRingR = trunkR * 0.86;
+          const pillarR = Math.max(0.16, trunkR * 0.22);
+          // Ring of curved trunk wall pillars around the back/sides (angles 65°..295°, leaving front 0°/+Z open!)
+          const wallAngles = [1.22, 1.82, 2.48, Math.PI, -2.48, -1.82, -1.22];
+          for (const a of wallAngles) {
+            const lx = Math.sin(a) * wallRingR;
+            const lz = Math.cos(a) * wallRingR;
+            const px = wx + lx * cos + lz * sin;
+            const pz = wz - lx * sin + lz * cos;
+            addCircleCollider(cells, px, pz, pillarR, {
+              minY: baseY - 0.5,
+              maxY: baseY + trunkH,
+            });
+          }
+          // Solid lower trunk core below elevated hollow openings
+          if (floorY > baseY + 0.65) {
+            addCircleCollider(cells, wx, wz, trunkR * 0.82, {
+              minY: baseY - 0.5,
+              maxY: floorY - 0.12,
+            });
+          }
+        } else {
+          addCircleCollider(cells, wx, wz, 0.45 * totalScale * trunkMult);
+        }
       } else if (ent.kind === 'door') {
         // Closed door blocks full archway; once opened, only side stone pillars remain solid
         addObbCollider(cells, wx, wz, yaw, 0.96 * s, 0.26 * s, ent.id, baseY, baseY + 2.2 * s);

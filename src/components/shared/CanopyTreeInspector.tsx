@@ -77,7 +77,7 @@ export const CanopyTreeInspector: React.FC<CanopyTreeInspectorProps> = ({
           <input
             type="range"
             min={1.4}
-            max={6.0}
+            max={12.0}
             step={0.1}
             value={cfg.trunkHeight ?? 2.85}
             onChange={(e) => patchTree({ trunkHeight: Number(e.target.value) })}
@@ -98,6 +98,43 @@ export const CanopyTreeInspector: React.FC<CanopyTreeInspectorProps> = ({
             step={0.04}
             value={cfg.gnarlAmount ?? 0.35}
             onChange={(e) => patchTree({ gnarlAmount: Number(e.target.value) })}
+            className="w-full accent-[#D97706]"
+          />
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 gap-2">
+        <div className="space-y-1">
+          <div className="flex justify-between text-[11px] font-semibold">
+            <span>Monument Scale</span>
+            <span className="tabular-nums text-slate-500">
+              {(cfg.treeScale ?? 1.0).toFixed(2)}×
+            </span>
+          </div>
+          <input
+            type="range"
+            min={0.5}
+            max={5.5}
+            step={0.05}
+            value={cfg.treeScale ?? 1.0}
+            onChange={(e) => patchTree({ treeScale: Number(e.target.value) })}
+            className="w-full accent-[#D97706]"
+          />
+        </div>
+        <div className="space-y-1">
+          <div className="flex justify-between text-[11px] font-semibold">
+            <span>Bark Noise</span>
+            <span className="tabular-nums text-slate-500">
+              {Math.round((cfg.trunkNoise ?? 0.34) * 100)}%
+            </span>
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={1}
+            step={0.04}
+            value={cfg.trunkNoise ?? 0.34}
+            onChange={(e) => patchTree({ trunkNoise: Number(e.target.value) })}
             className="w-full accent-[#D97706]"
           />
         </div>
@@ -239,21 +276,61 @@ export const CanopyTreeInspector: React.FC<CanopyTreeInspectorProps> = ({
             </div>
           </div>
 
-          <div className="space-y-1">
-            <div className="flex justify-between text-[11px] font-semibold">
-              <span>Vertical Squish</span>
-              <span className="tabular-nums text-slate-500">{cfg.squishY.toFixed(2)}×</span>
+          <div className="grid grid-cols-2 gap-2">
+            <div className="space-y-1">
+              <div className="flex justify-between text-[11px] font-semibold">
+                <span>Vertical Squish</span>
+                <span className="tabular-nums text-slate-500">{cfg.squishY.toFixed(2)}×</span>
+              </div>
+              <input
+                type="range"
+                min={0.35}
+                max={1.65}
+                step={0.02}
+                value={cfg.squishY}
+                onChange={(e) => patchTree({ squishY: Number(e.target.value) })}
+                className="w-full accent-[#20B46A]"
+              />
             </div>
-            <input
-              type="range"
-              min={0.35}
-              max={1.65}
-              step={0.02}
-              value={cfg.squishY}
-              onChange={(e) => patchTree({ squishY: Number(e.target.value) })}
-              className="w-full accent-[#20B46A]"
-            />
+            <div className="space-y-1">
+              <div className="flex justify-between text-[11px] font-semibold">
+                <span>Canopy Noise</span>
+                <span className="tabular-nums text-slate-500">
+                  {Math.round((cfg.canopyNoise ?? 0.68) * 100)}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.04}
+                value={cfg.canopyNoise ?? 0.68}
+                onChange={(e) => patchTree({ canopyNoise: Number(e.target.value) })}
+                className="w-full accent-[#20B46A]"
+              />
+            </div>
           </div>
+
+          <label className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/25 text-[11px] font-bold text-amber-900 dark:text-amber-200 cursor-pointer">
+            <span>Enterable Owl Hollow Den</span>
+            <input
+              type="checkbox"
+              checked={Boolean(cfg.hollowEnterable)}
+              onChange={(e) =>
+                patchTree(
+                  e.target.checked
+                    ? {
+                        hollowEnterable: true,
+                        hollowMode: cfg.hollowMode && cfg.hollowMode !== 'none' ? cfg.hollowMode : 'all',
+                        hollowSize: Math.max(1.5, cfg.hollowSize ?? 1.85),
+                      }
+                    : { hollowEnterable: false },
+                  true
+                )
+              }
+              className="accent-[#D97706]"
+            />
+          </label>
 
           {supportsFruit && (
             <div className="space-y-1.5">

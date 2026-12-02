@@ -113,11 +113,13 @@ import {
   buildCavesGroup,
   buildDirtPebblesGroup,
   buildMountainCaveInterior,
+  buildRiverbedEcosystemGroup,
   buildRiverFishGroup,
   buildWaterBodiesGroup,
 } from './island/cavesAndWaterBodies';
 import {
   buildDistantVista,
+  buildFallGroundLeavesGroup,
   createScatterBuildPlan,
   disposeObject3D,
 } from './island/scatterAndVista';
@@ -146,6 +148,7 @@ export {
   ensureSkyDome,
   initMakerRenderer,
   setupSceneEnvironment,
+  syncSkyCelestialPositions,
   syncSkyDomeToCamera,
   updateSkyClouds,
 } from './island/rendererAndAtmosphere';
@@ -154,6 +157,7 @@ export {
   updateRiverFishAnimations,
 } from './island/cavesAndWaterBodies';
 export {
+  buildFallGroundLeavesGroup,
   buildWeatherParticles,
   disposeObject3D,
 } from './island/scatterAndVista';
@@ -478,8 +482,21 @@ export function buildIslandMesh(
     cavesContainer.add(cavesGroup);
   }
 
-  // Animated swimming river trout/carp along river water bodies
+  // Animated swimming river trout/carp along river & lake water bodies
   const riverFish = buildRiverFishGroup(terrain, islandGroup, timeUniform);
+
+  // Tactile underwater riverbed pebbles, smooth river rocks & swaying aquatic greenery (3 GPU-instanced draw calls)
+  let riverbedEcosystemGroup: THREE.Group | null = buildRiverbedEcosystemGroup(terrain, timeUniform);
+  if (riverbedEcosystemGroup) {
+    islandGroup.add(riverbedEcosystemGroup);
+  }
+
+  // Scattered autumn ground leaves (single GPU InstancedMesh, shown in Fall season or when weather === 'leaves')
+  let fallGroundLeavesMesh: THREE.InstancedMesh | null = buildFallGroundLeavesGroup(terrain);
+  if (fallGroundLeavesMesh) {
+    fallGroundLeavesMesh.visible = level.weather === 'leaves';
+    islandGroup.add(fallGroundLeavesMesh);
+  }
 
   const grassContainer = new THREE.Group();
   const instancedGroup = new THREE.Group();
@@ -583,6 +600,36 @@ export function buildIslandMesh(
         nextPebbles.visible = instancedGroup.visible;
         dirtPebbleMesh = nextPebbles;
         islandGroup.add(nextPebbles);
+      }
+
+      // Refresh underwater riverbed rocks, pebbles & swaying greenery cleanly in place
+      if (riverbedEcosystemGroup) {
+        islandGroup.remove(riverbedEcosystemGroup);
+        disposeObject3D(riverbedEcosystemGroup);
+        riverbedEcosystemGroup = null;
+      }
+      const nextRiverbed = buildRiverbedEcosystemGroup(nextTerrain, timeUniform);
+      if (nextRiverbed) {
+        applyBotwStyleToObject(nextRiverbed, nextStyle, { rimStrengthScale: 0.82, shadowLiftScale: 0.85 });
+        riverbedEcosystemGroup = nextRiverbed;
+        islandGroup.add(nextRiverbed);
+      }
+
+      // Refresh scattered fall ground leaves cleanly in place
+      const prevFallLeavesVisible = fallGroundLeavesMesh
+        ? fallGroundLeavesMesh.visible
+        : nextLevel.weather === 'leaves';
+      if (fallGroundLeavesMesh) {
+        islandGroup.remove(fallGroundLeavesMesh);
+        disposeObject3D(fallGroundLeavesMesh);
+        fallGroundLeavesMesh = null;
+      }
+      const nextFallLeaves = buildFallGroundLeavesGroup(nextTerrain);
+      if (nextFallLeaves) {
+        applyBotwStyleToObject(nextFallLeaves, nextStyle, { rimStrengthScale: 0.82, shadowLiftScale: 0.85 });
+        nextFallLeaves.visible = prevFallLeavesVisible;
+        fallGroundLeavesMesh = nextFallLeaves;
+        islandGroup.add(nextFallLeaves);
       }
 
       // Dispose and rebuild only scatter trees/rocks/flora without tearing down terrain, water, grass, or vista
