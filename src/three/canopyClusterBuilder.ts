@@ -73,6 +73,7 @@ import {
   upgradeToNodeMaterial,
 } from './nodeMaterialUtils';
 import { buildEzTreeGroup } from './ezTreeBuilder';
+import type { BatchEntryRef } from './batchedScatterBuilder';
 
 export interface CanopyPuffTransform {
   x: number;
@@ -431,6 +432,7 @@ export function patchCanopyMaterial(
     uniformHsvShift?: THREE.Vector3;
     windTipFactor?: number;
     enableVertexPaintHsv?: boolean;
+    usePerVertexHsvAttr?: boolean;
   }
 ): NodeMaterial {
   const {
@@ -441,6 +443,7 @@ export function patchCanopyMaterial(
     uniformHsvShift,
     windTipFactor = 0.065,
     enableVertexPaintHsv = false,
+    usePerVertexHsvAttr = false,
   } = opts;
 
   const hadVertexColors = Boolean((mat as THREE.MeshStandardMaterial).vertexColors);
@@ -478,13 +481,15 @@ export function patchCanopyMaterial(
     const cEffWind = uWindAmp.mul(uWeatherWind);
 
     const cOrigin = instanced
-      ? modelWorldMatrix.mul(vec4(positionLocal.sub(positionGeometry), 1.0)).xyz
+      ? modelWorldMatrix.mul(vec4(positionLocal, 1.0)).xyz
       : modelWorldMatrix.mul(vec4(0.0, 0.0, 0.0, 1.0)).xyz;
-    const cPhase = cOrigin.x
-      .mul(0.42)
-      .add(cOrigin.z.mul(0.37))
-      .add(cOrigin.y.mul(0.65))
-      .add(positionGeometry.y.mul(0.7));
+    const cPhase = instanced
+      ? cOrigin.x.mul(0.42).add(cOrigin.z.mul(0.37)).add(cOrigin.y.mul(0.65))
+      : cOrigin.x
+          .mul(0.42)
+          .add(cOrigin.z.mul(0.37))
+          .add(cOrigin.y.mul(0.65))
+          .add(positionGeometry.y.mul(0.7));
     const cRadial = clamp(length(vec2(positionGeometry.x, positionGeometry.z)).mul(0.65).add(0.35), 0.25, 1.6);
     const cGust = sin(uTime.mul(1.9).add(cPhase)).add(sin(uTime.mul(3.4).add(cPhase.mul(1.35))).mul(0.38));
     const dx = cGust.mul(cEffWind).mul(uWindScale).mul(cRadial);
@@ -500,13 +505,14 @@ export function patchCanopyMaterial(
     nodeMat.userData._vpBakedVertexColors = true;
   }
 
-  const colKey = `${hadVertexColors ? 'vc' : 'nvc'}|${instanced ? 'i' : 'u'}|${enableVertexPaintHsv ? 'vp2' : 'nvp'}`;
+  const useAttrShift = instanced || usePerVertexHsvAttr;
+  const colKey = `${hadVertexColors ? 'vc' : 'nvc'}|${useAttrShift ? 'a' : 'u'}|${enableVertexPaintHsv ? 'vp2' : 'nvp'}`;
   let cachedColorNode = _canopyColorNodeCache.get(colKey);
   if (!cachedColorNode) {
     const rgbNode = hadVertexColors
       ? materialColor.rgb.mul(vertexColor().rgb)
       : materialColor.rgb;
-    const baseShift = instanced
+    const baseShift = useAttrShift
       ? attribute('aHsvShift', 'vec3')
       : (safeMaterialReference('userData.uHsvShift', 'vec3', _defaultZeroVec3) as unknown as ReturnType<
           typeof vec3
@@ -628,7 +634,8 @@ export function extractNormalizedCanopyPrimitives(
   style: VisualStyleId,
   config: StylizedCanopyConfig,
   fallbackBaseColor?: string,
-  sceneryTextures?: Partial<Record<SceneryTextureSlot, SurfaceTextureSettings>>
+  sceneryTextures?: Partial<Record<SceneryTextureSlot, SurfaceTextureSettings>>,
+  detail: 'studio' | 'forest' = 'studio'
 ): NormalizedCanopyPrimitive[] {
   const bumpStrength = config.foliageBumpStrength ?? 0.42;
   const customCanopyTex =
@@ -702,7 +709,10 @@ export function extractNormalizedCanopyPrimitives(
   // Stylized sculpted foliage puff using custom seamless texture, clean leaf-free grain/noise base, OR procedural foliage!
   const texStyle = config.foliageTextureStyle ?? 'cleanBase';
   const baseColor = fallbackBaseColor ?? config.foliageBaseColor ?? '#4EA343';
-  const geo = createSculptedCanopyLobeGeometry(1.0, 1.0, 1.0, 1.0, 2.4, 20, 14, 2.4, 1.8);
+  const geo =
+    detail === 'forest'
+      ? createSculptedCanopyLobeGeometry(1.0, 1.0, 1.0, 1.0, 2.4, 12, 9, 2.4, 1.8)
+      : createSculptedCanopyLobeGeometry(1.0, 1.0, 1.0, 1.0, 2.4, 20, 14, 2.4, 1.8);
   const isFantasy = config.treeType === 'fantasy';
 
   if (customCanopyTex) {
@@ -1043,7 +1053,8 @@ function buildConiferCanopyGroup(
   timeUniform: { value: number },
   sceneryTextures?: Partial<Record<SceneryTextureSlot, SurfaceTextureSettings>>,
   enableVertexPaint = false,
-  weatherWindUniform: { value: number } = DEFAULT_WEATHER_WIND_UNIFORM
+  weatherWindUniform: { value: number } = DEFAULT_WEATHER_WIND_UNIFORM,
+  instancedMaterial = false
 ): { group: THREE.Group; colorHex: string } {
   const rand = createTreePrng(hashTreeSeed(`${treeKey}_conifer`, config.seed));
   const group = new THREE.Group();
@@ -1359,16 +1370,29 @@ function buildConiferCanopyGroup(
             envMapIntensity: 0.32,
           });
 
+    const hsvShiftVec = new THREE.Vector3(
+      baseHueNorm + treeHueJitter,
+      config.saturationShift,
+      config.valueShift + treeValJitter
+    );
+    if (instancedMaterial) {
+      const vCount = merged.attributes.position.count;
+      const hsvArr = new Float32Array(vCount * 3);
+      for (let v = 0; v < vCount; v++) {
+        hsvArr[v * 3] = hsvShiftVec.x;
+        hsvArr[v * 3 + 1] = hsvShiftVec.y;
+        hsvArr[v * 3 + 2] = hsvShiftVec.z;
+      }
+      merged.setAttribute('aHsvShift', new THREE.BufferAttribute(hsvArr, 3));
+    }
+
     const patchedMat = patchCanopyMaterial(mat, {
-      instanced: false,
+      instanced: instancedMaterial,
+      usePerVertexHsvAttr: instancedMaterial,
       timeUniform,
       windAmp: config.windSway,
       weatherWindUniform,
-      uniformHsvShift: new THREE.Vector3(
-        baseHueNorm + treeHueJitter,
-        config.saturationShift,
-        config.valueShift + treeValJitter
-      ),
+      uniformHsvShift: hsvShiftVec,
       windTipFactor: 0.075,
       enableVertexPaintHsv: enableVertexPaint,
     });
@@ -1422,7 +1446,8 @@ function buildBirchLeafCanopyGroup(
   timeUniform: { value: number },
   sceneryTextures?: Partial<Record<SceneryTextureSlot, SurfaceTextureSettings>>,
   enableVertexPaint = false,
-  weatherWindUniform: { value: number } = DEFAULT_WEATHER_WIND_UNIFORM
+  weatherWindUniform: { value: number } = DEFAULT_WEATHER_WIND_UNIFORM,
+  instancedMaterial = false
 ): { group: THREE.Group; colorHex: string } {
   const rand = createTreePrng(hashTreeSeed(`${treeKey}_birch_leaves`, config.seed));
   const group = new THREE.Group();
@@ -1544,9 +1569,15 @@ function buildBirchLeafCanopyGroup(
             side: THREE.DoubleSide,
           });
 
+    if (instancedMaterial) {
+      const vCount = merged.attributes.position.count;
+      merged.setAttribute('aHsvShift', new THREE.BufferAttribute(new Float32Array(vCount * 3), 3));
+    }
+
     // Apply lively wind flutter shader without shifting HSV twice (vertex colors already hold exact per-leaf HSV!)
     const patchedMat = patchCanopyMaterial(mat, {
-      instanced: false,
+      instanced: instancedMaterial,
+      usePerVertexHsvAttr: instancedMaterial,
       timeUniform,
       windAmp: config.windSway,
       weatherWindUniform,
@@ -1574,7 +1605,8 @@ function buildTreeFruitGroup(
   puffs: CanopyPuffTransform[],
   treeKey: string,
   style: VisualStyleId,
-  sceneryTextures?: Partial<Record<SceneryTextureSlot, SurfaceTextureSettings>>
+  sceneryTextures?: Partial<Record<SceneryTextureSlot, SurfaceTextureSettings>>,
+  detail: 'studio' | 'forest' = 'studio'
 ): THREE.Group | null {
   if (
     !config.fruitEnabled ||
@@ -1674,7 +1706,7 @@ function buildTreeFruitGroup(
   const dummy = new THREE.Object3D();
   const instMeshes = fruitPrims.map((fp) => {
     const im = new THREE.InstancedMesh(fp.geometry, fp.material, count);
-    im.castShadow = true;
+    im.castShadow = detail !== 'forest';
     im.userData.noVertexPaint = true;
     fruitGroup.add(im);
     return im;
@@ -2111,10 +2143,19 @@ function buildCanopyContourLeavesGroup(
   treeKey: string,
   style: VisualStyleId,
   timeUniform: { value: number },
-  weatherWindUniform: { value: number }
+  weatherWindUniform: { value: number },
+  opts?: {
+    detail?: 'studio' | 'forest';
+    bakeForInstancing?: boolean;
+  }
 ): THREE.Group | null {
   if (!config.canopyLeavesEnabled || puffs.length === 0) return null;
-  const count = Math.max(12, Math.min(650, Math.round(config.canopyLeafCount ?? 220)));
+  const detail = opts?.detail ?? 'studio';
+  const rawCount = Math.max(12, Math.min(650, Math.round(config.canopyLeafCount ?? 220)));
+  const count =
+    detail === 'forest'
+      ? Math.max(16, Math.min(110, Math.round(rawCount * 0.45)))
+      : rawCount;
 
   const posAttr = puffGeometry.attributes.position as THREE.BufferAttribute | undefined;
   if (!posAttr || posAttr.count < 3) return null;
@@ -2223,12 +2264,28 @@ function buildCanopyContourLeavesGroup(
         });
 
   const windAmp = Math.max(0, config.windSway * (config.canopyLeafWindFlutter ?? 1.0));
-  const patchedLeafMat = patchLeafFlutterMaterial(leafMat, timeUniform, weatherWindUniform, windAmp);
+  const bakeForInstancing = Boolean(opts?.bakeForInstancing);
 
-  const instMesh = new THREE.InstancedMesh(leafGeo, patchedLeafMat, count);
-  instMesh.castShadow = true;
-  instMesh.receiveShadow = true;
-  instMesh.userData.noVertexPaint = true;
+  const instMesh = bakeForInstancing
+    ? null
+    : new THREE.InstancedMesh(
+        leafGeo,
+        patchLeafFlutterMaterial(leafMat, timeUniform, weatherWindUniform, windAmp),
+        count
+      );
+  if (instMesh) {
+    // Solid puff canopy underneath already casts the tree shadow in forest mode
+    instMesh.castShadow = detail !== 'forest';
+    instMesh.receiveShadow = detail !== 'forest';
+    instMesh.userData.noVertexPaint = true;
+  }
+
+  const bakedLeafParts: THREE.BufferGeometry[] = [];
+  const baseLeafNonIdx = bakeForInstancing
+    ? leafGeo.index
+      ? leafGeo.toNonIndexed()
+      : leafGeo
+    : null;
 
   const baseLeafColor = new THREE.Color(config.canopyLeafColor ?? '#58B446');
   const baseSize = THREE.MathUtils.clamp((config.canopyLeafSize ?? 0.22) * 0.58, 0.075, 0.42);
@@ -2361,7 +2418,6 @@ function buildCanopyContourLeavesGroup(
 
     scaleVec.set(leafScale, leafScale, leafScale);
     leafMatrix.compose(worldPos, leafQuat, scaleVec);
-    instMesh.setMatrixAt(i, leafMatrix);
 
     // Per-leaf seasonal hue spread + brightness variance + sunlit vertical crown lift
     const heightNorm = THREE.MathUtils.clamp((worldPos.y - crownMinY) / crownSpanY, 0, 1);
@@ -2377,16 +2433,192 @@ function buildCanopyContourLeavesGroup(
         globalSatShift + satJitter,
         globalValShift + valJitter + crownSun
       );
-    instMesh.setColorAt(i, leafColor);
+
+    if (instMesh) {
+      instMesh.setMatrixAt(i, leafMatrix);
+      instMesh.setColorAt(i, leafColor);
+    } else if (baseLeafNonIdx) {
+      const part = baseLeafNonIdx.clone();
+      part.applyMatrix4(leafMatrix);
+      const vCount = part.attributes.position.count;
+      const cols = new Float32Array(vCount * 3);
+      for (let v = 0; v < vCount; v++) {
+        cols[v * 3] = leafColor.r;
+        cols[v * 3 + 1] = leafColor.g;
+        cols[v * 3 + 2] = leafColor.b;
+      }
+      part.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+      part.setAttribute('aHsvShift', new THREE.BufferAttribute(new Float32Array(vCount * 3), 3));
+      bakedLeafParts.push(part);
+    }
   }
 
-  instMesh.instanceMatrix.needsUpdate = true;
-  if (instMesh.instanceColor) instMesh.instanceColor.needsUpdate = true;
-  instMesh.computeBoundingSphere();
+  if (baseLeafNonIdx && baseLeafNonIdx !== leafGeo) {
+    baseLeafNonIdx.dispose();
+  }
 
   const group = new THREE.Group();
-  group.add(instMesh);
+  if (instMesh) {
+    instMesh.instanceMatrix.needsUpdate = true;
+    if (instMesh.instanceColor) instMesh.instanceColor.needsUpdate = true;
+    instMesh.computeBoundingSphere();
+    group.add(instMesh);
+    return group;
+  }
+
+  const mergedLeaves = mergeGeometries(bakedLeafParts, false);
+  bakedLeafParts.forEach((p) => p.dispose());
+  if (!mergedLeaves) {
+    leafMat.dispose();
+    return null;
+  }
+  mergedLeaves.computeBoundingSphere();
+  (leafMat as THREE.MeshStandardMaterial).vertexColors = true;
+  const patchedMat = patchCanopyMaterial(leafMat, {
+    instanced: true,
+    usePerVertexHsvAttr: true,
+    timeUniform,
+    windAmp,
+    weatherWindUniform,
+    windTipFactor: 0.085,
+  });
+  const bakedMesh = new THREE.Mesh(mergedLeaves, patchedMat);
+  bakedMesh.castShadow = false;
+  bakedMesh.receiveShadow = false;
+  bakedMesh.userData.noVertexPaint = true;
+  bakedMesh.userData.paintPart = 'leaves';
+  group.add(bakedMesh);
   return group;
+}
+
+/**
+ * Merges all canopy puffs belonging to one tree into 1 BufferGeometry + 1 NodeMaterial per primitive slot,
+ * cutting draw calls per tree from 12-18 down to 1 while preserving per-puff HSV shift and gradients.
+ */
+function buildMergedCanopyPuffMeshes(opts: {
+  puffs: CanopyPuffTransform[];
+  canopyPrims: NormalizedCanopyPrimitive[];
+  crownMinY: number;
+  crownMaxY: number;
+  config: StylizedCanopyConfig;
+  fallbackBaseColor?: string;
+  timeUniform: { value: number };
+  weatherWindUniform: { value: number };
+  vpActive: boolean;
+  instancedMaterial: boolean;
+  targetParent: THREE.Group;
+}): void {
+  const {
+    puffs,
+    canopyPrims,
+    crownMinY,
+    crownMaxY,
+    config,
+    fallbackBaseColor,
+    timeUniform,
+    weatherWindUniform,
+    vpActive,
+    instancedMaterial,
+    targetParent,
+  } = opts;
+  if (puffs.length === 0 || canopyPrims.length === 0) return;
+
+  const puffEuler = new THREE.Euler();
+  const puffQuat = new THREE.Quaternion();
+  const puffPos = new THREE.Vector3();
+  const puffScale = new THREE.Vector3();
+  const puffMat4 = new THREE.Matrix4();
+
+  for (const cp of canopyPrims) {
+    const isCleanBase = Boolean(cp.material.userData?.isCleanCanopyBase);
+    const baseNonIdx = cp.geometry.index ? cp.geometry.toNonIndexed() : cp.geometry;
+    const includeColor = isCleanBase || Boolean(baseNonIdx.attributes.color);
+    const parts: THREE.BufferGeometry[] = [];
+
+    for (const puff of puffs) {
+      puffEuler.set(puff.rotX, puff.rotY, puff.rotZ);
+      puffQuat.setFromEuler(puffEuler);
+      puffPos.set(puff.x, puff.y, puff.z);
+      puffScale.set(puff.scaleX, puff.scaleY, puff.scaleZ);
+      puffMat4.compose(puffPos, puffQuat, puffScale);
+
+      const part = baseNonIdx.clone();
+      if (isCleanBase) {
+        applyCanopyBaseVertexColors(
+          part,
+          puffMat4,
+          crownMinY,
+          crownMaxY,
+          config,
+          fallbackBaseColor
+        );
+      }
+      part.applyMatrix4(puffMat4);
+      if (!part.attributes.normal) {
+        part.computeVertexNormals();
+      }
+      const vCount = part.attributes.position.count;
+      if (!part.attributes.uv) {
+        part.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(vCount * 2), 2));
+      }
+      if (includeColor && !part.attributes.color) {
+        const cols = new Float32Array(vCount * 3);
+        cols.fill(1.0);
+        part.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+      }
+      for (const attrName of Object.keys(part.attributes)) {
+        if (
+          attrName !== 'position' &&
+          attrName !== 'normal' &&
+          attrName !== 'uv' &&
+          !(includeColor && attrName === 'color')
+        ) {
+          part.deleteAttribute(attrName);
+        }
+      }
+
+      const hsvArr = new Float32Array(vCount * 3);
+      const hx = puff.hsvShift[0];
+      const hy = puff.hsvShift[1];
+      const hz = puff.hsvShift[2];
+      for (let v = 0; v < vCount; v++) {
+        hsvArr[v * 3] = hx;
+        hsvArr[v * 3 + 1] = hy;
+        hsvArr[v * 3 + 2] = hz;
+      }
+      part.setAttribute('aHsvShift', new THREE.BufferAttribute(hsvArr, 3));
+      parts.push(part);
+    }
+
+    if (baseNonIdx !== cp.geometry) {
+      baseNonIdx.dispose();
+    }
+
+    const merged = mergeGeometries(parts, false);
+    parts.forEach((p) => p.dispose());
+    if (!merged) continue;
+
+    merged.computeBoundingSphere();
+    merged.computeBoundingBox();
+
+    const mat = cp.material.clone();
+    if (includeColor) {
+      (mat as THREE.MeshStandardMaterial).vertexColors = true;
+    }
+    const patchedMat = patchCanopyMaterial(mat, {
+      instanced: instancedMaterial,
+      usePerVertexHsvAttr: true,
+      timeUniform,
+      windAmp: config.windSway,
+      weatherWindUniform,
+      enableVertexPaintHsv: vpActive,
+    });
+    const mesh = new THREE.Mesh(merged, patchedMat);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.userData.paintPart = 'leaves';
+    targetParent.add(mesh);
+  }
 }
 
 /**
@@ -2406,11 +2638,15 @@ export function buildSingleCanopyTreeGroup(
     enableVertexPaint?: boolean;
     weatherWindUniform?: { value: number };
     detail?: 'studio' | 'forest';
+    instancedMaterial?: boolean;
+    bakeContourLeavesForInstancing?: boolean;
   }
 ): THREE.Group {
   const root = new THREE.Group();
   const species: TreeSpeciesType = config.treeType ?? 'oak';
   const sceneryTextures = opts?.sceneryTextures;
+  const detail = opts?.detail ?? 'studio';
+  const instancedMaterial = Boolean(opts?.instancedMaterial);
   const hasStrokes = (config.vertexPaintStrokes?.length ?? 0) > 0;
   const vpActive = Boolean(opts?.enableVertexPaint || hasStrokes);
   const weatherWindUniform = opts?.weatherWindUniform ?? DEFAULT_WEATHER_WIND_UNIFORM;
@@ -2421,7 +2657,7 @@ export function buildSingleCanopyTreeGroup(
       baseOnly: opts?.baseOnly,
       sceneryTextures,
       weatherWindUniform,
-      detail: opts?.detail ?? 'studio',
+      detail,
     });
     root.add(ezRes.group);
 
@@ -2451,72 +2687,35 @@ export function buildSingleCanopyTreeGroup(
           style,
           config,
           fallbackBaseColor,
-          sceneryTextures
+          sceneryTextures,
+          detail
         );
 
         let crownMinY = Infinity;
         let crownMaxY = -Infinity;
         for (const puff of layout.puffs) {
+          fruitAnchors.push(puff);
           if (puff.y - puff.scaleY < crownMinY) crownMinY = puff.y - puff.scaleY;
           if (puff.y + puff.scaleY > crownMaxY) crownMaxY = puff.y + puff.scaleY;
         }
 
-        const puffEuler = new THREE.Euler();
-        const puffQuat = new THREE.Quaternion();
-        const puffPos = new THREE.Vector3();
-        const puffScale = new THREE.Vector3();
-        const puffMat4 = new THREE.Matrix4();
-
-        for (const puff of layout.puffs) {
-          fruitAnchors.push(puff);
-          const puffGroup = new THREE.Group();
-          puffGroup.position.set(puff.x, puff.y, puff.z);
-          puffGroup.rotation.set(puff.rotX, puff.rotY, puff.rotZ);
-          puffGroup.scale.set(puff.scaleX, puff.scaleY, puff.scaleZ);
-
-          puffEuler.set(puff.rotX, puff.rotY, puff.rotZ);
-          puffQuat.setFromEuler(puffEuler);
-          puffPos.set(puff.x, puff.y, puff.z);
-          puffScale.set(puff.scaleX, puff.scaleY, puff.scaleZ);
-          puffMat4.compose(puffPos, puffQuat, puffScale);
-
-          const hsvVec = new THREE.Vector3(puff.hsvShift[0], puff.hsvShift[1], puff.hsvShift[2]);
-          for (const cp of canopyPrims) {
-            const isCleanBase = Boolean(cp.material.userData?.isCleanCanopyBase);
-            const needsUniqueGeo = vpActive || isCleanBase;
-            const puffGeo = needsUniqueGeo ? cp.geometry.clone() : cp.geometry;
-            if (isCleanBase) {
-              applyCanopyBaseVertexColors(
-                puffGeo,
-                puffMat4,
-                crownMinY,
-                crownMaxY,
-                config,
-                fallbackBaseColor
-              );
-            }
-            const mat = cp.material.clone();
-            const patchedMat = patchCanopyMaterial(mat, {
-              instanced: false,
-              timeUniform,
-              windAmp: config.windSway,
-              weatherWindUniform,
-              uniformHsvShift: hsvVec,
-              enableVertexPaintHsv: vpActive,
-            });
-            const mesh = new THREE.Mesh(puffGeo, patchedMat);
-            mesh.castShadow = true;
-            mesh.receiveShadow = true;
-            mesh.userData.paintPart = 'leaves';
-            puffGroup.add(mesh);
-          }
-          root.add(puffGroup);
-        }
+        buildMergedCanopyPuffMeshes({
+          puffs: layout.puffs,
+          canopyPrims,
+          crownMinY,
+          crownMaxY,
+          config,
+          fallbackBaseColor,
+          timeUniform,
+          weatherWindUniform,
+          vpActive,
+          instancedMaterial,
+          targetParent: root,
+        });
 
         canopyPrims.forEach((cp) => {
-          const isCleanBase = Boolean(cp.material.userData?.isCleanCanopyBase);
           cp.material.dispose();
-          if (vpActive || isCleanBase) cp.geometry.dispose();
+          cp.geometry.dispose();
         });
       } else if (ezRes.branchTips.length > 0) {
         const minTipY = ezRes.trunkTopY * 0.62;
@@ -2550,7 +2749,14 @@ export function buildSingleCanopyTreeGroup(
           root.userData.canopyBounds = { minY: cMinY, maxY: cMaxY };
         }
         if (config.fruitEnabled) {
-          const fruitGrp = buildTreeFruitGroup(config, fruitAnchors, treeKey, style, sceneryTextures);
+          const fruitGrp = buildTreeFruitGroup(
+            config,
+            fruitAnchors,
+            treeKey,
+            style,
+            sceneryTextures,
+            detail
+          );
           if (fruitGrp) {
             root.add(fruitGrp);
           }
@@ -2573,7 +2779,8 @@ export function buildSingleCanopyTreeGroup(
     treeKey,
     style,
     opts?.previewIndex,
-    sceneryTextures
+    sceneryTextures,
+    detail
   );
   root.add(base.group);
   root.userData.hasRoots = base.hasRoots;
@@ -2590,7 +2797,8 @@ export function buildSingleCanopyTreeGroup(
         timeUniform,
         sceneryTextures,
         vpActive,
-        weatherWindUniform
+        weatherWindUniform,
+        instancedMaterial
       );
       root.add(conGroup);
     } else if (species === 'birch') {
@@ -2602,18 +2810,20 @@ export function buildSingleCanopyTreeGroup(
         timeUniform,
         sceneryTextures,
         vpActive,
-        weatherWindUniform
+        weatherWindUniform,
+        instancedMaterial
       );
       root.add(birchGroup);
     } else {
-      // 3. Oak, Fantasy & Custom: overlapping squished GLB or leaf-free grain/gradient canopy puffs
+      // 3. Oak, Fantasy & Custom: overlapping squished GLB or leaf-free grain/gradient canopy puffs (merged per tree!)
       const layout = generateTreeCanopyLayout(config, treeKey, base.branchTips, base);
       const canopyPrims = extractNormalizedCanopyPrimitives(
         config.canopyAssetId,
         style,
         config,
         fallbackBaseColor,
-        sceneryTextures
+        sceneryTextures,
+        detail
       );
 
       // Compute whole-crown vertical bounds for cleanBase top-to-bottom gradient
@@ -2624,57 +2834,19 @@ export function buildSingleCanopyTreeGroup(
         if (puff.y + puff.scaleY > crownMaxY) crownMaxY = puff.y + puff.scaleY;
       }
 
-      const puffEuler = new THREE.Euler();
-      const puffQuat = new THREE.Quaternion();
-      const puffPos = new THREE.Vector3();
-      const puffScale = new THREE.Vector3();
-      const puffMat4 = new THREE.Matrix4();
-
-      for (const puff of layout.puffs) {
-        const puffGroup = new THREE.Group();
-        puffGroup.position.set(puff.x, puff.y, puff.z);
-        puffGroup.rotation.set(puff.rotX, puff.rotY, puff.rotZ);
-        puffGroup.scale.set(puff.scaleX, puff.scaleY, puff.scaleZ);
-
-        puffEuler.set(puff.rotX, puff.rotY, puff.rotZ);
-        puffQuat.setFromEuler(puffEuler);
-        puffPos.set(puff.x, puff.y, puff.z);
-        puffScale.set(puff.scaleX, puff.scaleY, puff.scaleZ);
-        puffMat4.compose(puffPos, puffQuat, puffScale);
-
-        const hsvVec = new THREE.Vector3(puff.hsvShift[0], puff.hsvShift[1], puff.hsvShift[2]);
-        for (const cp of canopyPrims) {
-          const isCleanBase = Boolean(cp.material.userData?.isCleanCanopyBase);
-          const needsUniqueGeo = vpActive || isCleanBase;
-          const puffGeo = needsUniqueGeo ? cp.geometry.clone() : cp.geometry;
-          if (isCleanBase) {
-            applyCanopyBaseVertexColors(
-              puffGeo,
-              puffMat4,
-              crownMinY,
-              crownMaxY,
-              config,
-              fallbackBaseColor
-            );
-          }
-
-          const mat = cp.material.clone();
-          const patchedMat = patchCanopyMaterial(mat, {
-            instanced: false,
-            timeUniform,
-            windAmp: config.windSway,
-            weatherWindUniform,
-            uniformHsvShift: hsvVec,
-            enableVertexPaintHsv: vpActive,
-          });
-          const mesh = new THREE.Mesh(puffGeo, patchedMat);
-          mesh.castShadow = true;
-          mesh.receiveShadow = true;
-          mesh.userData.paintPart = 'leaves';
-          puffGroup.add(mesh);
-        }
-        root.add(puffGroup);
-      }
+      buildMergedCanopyPuffMeshes({
+        puffs: layout.puffs,
+        canopyPrims,
+        crownMinY,
+        crownMaxY,
+        config,
+        fallbackBaseColor,
+        timeUniform,
+        weatherWindUniform,
+        vpActive,
+        instancedMaterial,
+        targetParent: root,
+      });
 
       // 4. Optional 3D Contour-Following Canopy Leaves (Basic, Oak, Maple, Triple)
       if (config.canopyLeavesEnabled && canopyPrims.length > 0) {
@@ -2685,7 +2857,11 @@ export function buildSingleCanopyTreeGroup(
           treeKey,
           style,
           timeUniform,
-          weatherWindUniform
+          weatherWindUniform,
+          {
+            detail,
+            bakeForInstancing: opts?.bakeContourLeavesForInstancing,
+          }
         );
         if (contourLeavesGrp) {
           root.add(contourLeavesGrp);
@@ -2693,9 +2869,8 @@ export function buildSingleCanopyTreeGroup(
       }
 
       canopyPrims.forEach((cp) => {
-        const isCleanBase = Boolean(cp.material.userData?.isCleanCanopyBase);
         cp.material.dispose();
-        if (vpActive || isCleanBase) cp.geometry.dispose();
+        cp.geometry.dispose();
       });
 
       // Expose exact raised canopy puff geometry & vertical bounds for orchard fruit & Play Mode climbing
@@ -2707,7 +2882,14 @@ export function buildSingleCanopyTreeGroup(
       }
 
       // 5. Optional Fruit (Oak, Fantasy & Custom)
-      const fruitGrp = buildTreeFruitGroup(config, layout.puffs, treeKey, style, sceneryTextures);
+      const fruitGrp = buildTreeFruitGroup(
+        config,
+        layout.puffs,
+        treeKey,
+        style,
+        sceneryTextures,
+        detail
+      );
       if (fruitGrp) {
         root.add(fruitGrp);
       }
@@ -2728,15 +2910,67 @@ export function buildSingleCanopyTreeGroup(
 export interface ProceduralForestTreeRecord {
   item: ScatterItem;
   y: number;
-  treeGroup: THREE.Group;
+  treeGroup?: THREE.Group;
+  batchedEntries?: BatchEntryRef[];
+  baseScale?: number;
+  canopyBounds?: { minY: number; maxY: number };
+  canopyPuffs?: CanopyPuffTransform[];
+  fruitGroup?: THREE.Group;
+  fruitHolder?: THREE.Group;
   colorHex: string;
+}
+
+/**
+ * Computes a structural signature key for grouping identical tree styles into shared multi-variant
+ * InstancedMesh archetypes (excluding fruit fields so orchard vs. non-orchard oaks share geometry).
+ */
+export function getForestTreeArchetypeKey(config: StylizedCanopyConfig): string {
+  const {
+    fruitEnabled: _fe,
+    fruitCount: _fc,
+    fruitSize: _fs,
+    fruitColor: _fcol,
+    fruitGlow: _fg,
+    fruitDistribution: _fd,
+    fruitAssetId: _fa,
+    fruitTexture: _ft,
+    targetTrees: _tt,
+    speciesProfiles: _sp,
+    ...structural
+  } = config;
+  return JSON.stringify(structural);
+}
+
+interface ExtractedArchetypePart {
+  geometry: THREE.BufferGeometry;
+  material: THREE.Material;
+  castShadow: boolean;
+  receiveShadow: boolean;
+  isFoliage: boolean;
+  paintPart?: string;
+}
+
+function getRepresentativeTreeColorHex(
+  config: StylizedCanopyConfig,
+  fallbackBaseColor?: string
+): string {
+  return config.treeGeneratorMode === 'ezTree'
+    ? config.ezTree?.leafTint ?? fallbackBaseColor ?? '#55AB42'
+    : config.treeType === 'conifer'
+    ? config.coniferTopColor ?? '#55A84E'
+    : config.treeType === 'birch'
+    ? config.birchLeafColor ?? '#88C846'
+    : config.canopyLeavesEnabled
+    ? config.canopyLeafColor ?? config.foliageBaseColor ?? fallbackBaseColor ?? '#4EA343'
+    : config.foliageBaseColor ?? fallbackBaseColor ?? '#4EA343';
 }
 
 /**
  * Builds a lush forest of unique procedural-base + stylized-canopy trees for the island
  * (supporting roots, owl hollows, gnarl, conifer gradients, birch leaf sprigs, GLB puffs,
- * leaf-free grain/gradient canopy bases, 3D contour leaves & fruit)
- * while keeping every tree individually choppable & wobblable in Play Mode!
+ * leaf-free grain/gradient canopy bases, 3D contour leaves & fruit), batching repeated styles
+ * into multi-variant THREE.InstancedMesh archetypes while keeping every tree individually
+ * choppable, wobblable, climbable, and harvestable in Play Mode!
  */
 export function buildProceduralCanopyForest(
   trees: { item: ScatterItem; y: number; config: StylizedCanopyConfig }[],
@@ -2747,42 +2981,251 @@ export function buildProceduralCanopyForest(
   weatherWindUniform: { value: number } = DEFAULT_WEATHER_WIND_UNIFORM
 ): { group: THREE.Group; records: ProceduralForestTreeRecord[] } {
   const forestGroup = new THREE.Group();
-  const records: ProceduralForestTreeRecord[] = [];
+  const records: ProceduralForestTreeRecord[] = new Array(trees.length);
 
-  for (const { item, y, config } of trees) {
-    const treeGroup = buildSingleCanopyTreeGroup(
-      config,
-      item.id,
-      style,
-      timeUniform,
-      fallbackBaseColor,
-      { sceneryTextures, weatherWindUniform, detail: 'forest' }
-    );
-    const s = Math.max(1.04, item.size * 1.16);
-    const rootSinkLocal = (treeGroup.userData.rootSinkLocal as number | undefined) ?? 0;
-    const placedY = y - rootSinkLocal * s;
-    treeGroup.position.set(item.x, placedY, item.z);
-    treeGroup.rotation.set(0, item.rotation, 0);
-    treeGroup.scale.setScalar(s);
-    forestGroup.add(treeGroup);
+  // Bucket trees by structural archetype signature while preserving original indices
+  const sigGroups = new Map<
+    string,
+    { entry: { item: ScatterItem; y: number; config: StylizedCanopyConfig }; origIdx: number }[]
+  >();
+  for (let i = 0; i < trees.length; i++) {
+    const entry = trees[i];
+    const sig = getForestTreeArchetypeKey(entry.config);
+    let bucket = sigGroups.get(sig);
+    if (!bucket) {
+      bucket = [];
+      sigGroups.set(sig, bucket);
+    }
+    bucket.push({ entry, origIdx: i });
+  }
 
-    const repHex =
-      config.treeGeneratorMode === 'ezTree'
-        ? config.ezTree?.leafTint ?? fallbackBaseColor ?? '#55AB42'
-        : config.treeType === 'conifer'
-        ? config.coniferTopColor ?? '#55A84E'
-        : config.treeType === 'birch'
-        ? config.birchLeafColor ?? '#88C846'
-        : config.canopyLeavesEnabled
-        ? config.canopyLeafColor ?? config.foliageBaseColor ?? fallbackBaseColor ?? '#4EA343'
-        : config.foliageBaseColor ?? fallbackBaseColor ?? '#4EA343';
+  const dummy = new THREE.Object3D();
+  const instTint = new THREE.Color();
+  const leafBoundsBox = new THREE.Box3();
+  const childBox = new THREE.Box3();
+  const identityMat = new THREE.Matrix4();
 
-    records.push({
-      item,
-      y: placedY,
-      treeGroup,
-      colorHex: repHex,
-    });
+  for (const [sigKey, bucket] of sigGroups.entries()) {
+    // Small singleton/pair groups keep individual lightweight merged groups
+    if (bucket.length < 3) {
+      for (const { entry, origIdx } of bucket) {
+        const { item, y, config } = entry;
+        const treeGroup = buildSingleCanopyTreeGroup(
+          config,
+          item.id,
+          style,
+          timeUniform,
+          fallbackBaseColor,
+          { sceneryTextures, weatherWindUniform, detail: 'forest' }
+        );
+        const s = Math.max(1.04, item.size * 1.16);
+        const rootSinkLocal = (treeGroup.userData.rootSinkLocal as number | undefined) ?? 0;
+        const placedY = y - rootSinkLocal * s;
+        treeGroup.position.set(item.x, placedY, item.z);
+        treeGroup.rotation.set(0, item.rotation, 0);
+        treeGroup.scale.setScalar(s);
+        forestGroup.add(treeGroup);
+
+        records[origIdx] = {
+          item,
+          y: placedY,
+          treeGroup,
+          baseScale: s,
+          colorHex: getRepresentativeTreeColorHex(config, fallbackBaseColor),
+        };
+      }
+      continue;
+    }
+
+    // Build up to 3 seeded variants per shared forest style and instance all placements via InstancedMesh
+    const variantCount = Math.min(3, bucket.length);
+    const sigHash = hashTreeSeed(sigKey, bucket[0].entry.config.seed);
+    const repConfig: StylizedCanopyConfig = {
+      ...bucket[0].entry.config,
+      fruitEnabled: false,
+    };
+    const repColorHex = getRepresentativeTreeColorHex(repConfig, fallbackBaseColor);
+
+    const variantBuckets: typeof bucket[] = Array.from({ length: variantCount }, () => []);
+    for (let k = 0; k < bucket.length; k++) {
+      variantBuckets[k % variantCount].push(bucket[k]);
+    }
+
+    for (let v = 0; v < variantCount; v++) {
+      const placements = variantBuckets[v];
+      if (placements.length === 0) continue;
+
+      const archTreeKey = `forest_arch_${sigHash}_v${v}`;
+      const archetype = buildSingleCanopyTreeGroup(
+        repConfig,
+        archTreeKey,
+        style,
+        timeUniform,
+        fallbackBaseColor,
+        {
+          sceneryTextures,
+          weatherWindUniform,
+          detail: 'forest',
+          instancedMaterial: true,
+          bakeContourLeavesForInstancing: true,
+        }
+      );
+      archetype.updateMatrixWorld(true);
+
+      const rootSinkLocal = (archetype.userData.rootSinkLocal as number | undefined) ?? 0;
+      const archPuffs = archetype.userData.canopyPuffs as CanopyPuffTransform[] | undefined;
+      let archBounds = archetype.userData.canopyBounds as
+        | { minY: number; maxY: number }
+        | undefined;
+
+      if (!archBounds) {
+        leafBoundsBox.makeEmpty();
+        archetype.traverse((ch) => {
+          const m = ch as THREE.Mesh;
+          if (!m.isMesh || !m.geometry) return;
+          if (m.userData.paintPart === 'leaves') {
+            childBox.setFromObject(m);
+            if (!childBox.isEmpty()) leafBoundsBox.union(childBox);
+          }
+        });
+        if (!leafBoundsBox.isEmpty()) {
+          archBounds = {
+            minY: Math.max(3.6, leafBoundsBox.min.y),
+            maxY: Math.max(Math.max(3.6, leafBoundsBox.min.y) + 1.2, leafBoundsBox.max.y),
+          };
+        }
+      }
+
+      const parts: ExtractedArchetypePart[] = [];
+      const replacedGeos = new Set<THREE.BufferGeometry>();
+      archetype.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (!mesh.isMesh || !mesh.geometry || !mesh.material) return;
+        let vis = true;
+        let cur: THREE.Object3D | null = obj;
+        while (cur) {
+          if (!cur.visible) {
+            vis = false;
+            break;
+          }
+          cur = cur.parent;
+        }
+        if (!vis) return;
+        const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+        if (!mat) return;
+
+        let geo = mesh.geometry;
+        if (!mesh.matrixWorld.equals(identityMat)) {
+          const baked = geo.clone();
+          baked.applyMatrix4(mesh.matrixWorld);
+          replacedGeos.add(geo);
+          geo = baked;
+        }
+        geo.computeBoundingSphere();
+        geo.computeBoundingBox();
+
+        parts.push({
+          geometry: geo,
+          material: mat,
+          castShadow: Boolean(mesh.castShadow),
+          receiveShadow: Boolean(mesh.receiveShadow),
+          isFoliage: mesh.userData?.paintPart === 'leaves',
+          paintPart: mesh.userData?.paintPart as string | undefined,
+        });
+      });
+      const usedGeos = new Set(parts.map((p) => p.geometry));
+      for (const oldGeo of replacedGeos) {
+        if (!usedGeos.has(oldGeo)) {
+          oldGeo.dispose();
+        }
+      }
+
+      const placementEntries: BatchEntryRef[][] = placements.map(() => []);
+      const placedMeta = placements.map(({ entry }) => {
+        const s = Math.max(1.04, entry.item.size * 1.16);
+        const placedY = entry.y - rootSinkLocal * s;
+        return { entry, s, placedY };
+      });
+
+      for (const part of parts) {
+        const instMesh = new THREE.InstancedMesh(part.geometry, part.material, placements.length);
+        instMesh.castShadow = part.castShadow;
+        instMesh.receiveShadow = part.receiveShadow;
+        if (part.paintPart) instMesh.userData.paintPart = part.paintPart;
+
+        for (let i = 0; i < placedMeta.length; i++) {
+          const { entry, s, placedY } = placedMeta[i];
+          const { item } = entry;
+          dummy.position.set(item.x, placedY, item.z);
+          dummy.rotation.set(0, item.rotation, 0);
+          dummy.scale.setScalar(s);
+          dummy.updateMatrix();
+          instMesh.setMatrixAt(i, dummy.matrix);
+
+          if (part.isFoliage) {
+            const shade = 0.94 + ((i * 7 + v * 3) % 5) * 0.03;
+            const warm = ((i + v) % 3 - 1) * 0.02;
+            instTint.setRGB(
+              THREE.MathUtils.clamp(shade + warm, 0.86, 1.08),
+              THREE.MathUtils.clamp(shade, 0.86, 1.08),
+              THREE.MathUtils.clamp(shade - warm * 0.5, 0.86, 1.08)
+            );
+          } else {
+            const barkShade = 0.93 + ((i + v) % 4) * 0.035;
+            instTint.setRGB(barkShade, barkShade, barkShade);
+          }
+          instMesh.setColorAt(i, instTint);
+          placementEntries[i].push({ mesh: instMesh, instanceId: i });
+        }
+
+        instMesh.instanceMatrix.needsUpdate = true;
+        if (instMesh.instanceColor) instMesh.instanceColor.needsUpdate = true;
+        instMesh.computeBoundingSphere();
+        instMesh.computeBoundingBox();
+        forestGroup.add(instMesh);
+      }
+
+      for (let i = 0; i < placements.length; i++) {
+        const { origIdx } = placements[i];
+        const { entry, s, placedY } = placedMeta[i];
+        const { item, config } = entry;
+
+        let fruitGroup: THREE.Group | undefined;
+        let fruitHolder: THREE.Group | undefined;
+        if (config.fruitEnabled && archPuffs && archPuffs.length > 0) {
+          const builtFruit = buildTreeFruitGroup(
+            config,
+            archPuffs,
+            item.id,
+            style,
+            sceneryTextures,
+            'forest'
+          );
+          if (builtFruit) {
+            fruitHolder = new THREE.Group();
+            fruitHolder.name = 'canopy-fruit-holder';
+            fruitHolder.position.set(item.x, placedY, item.z);
+            fruitHolder.rotation.set(0, item.rotation, 0);
+            fruitHolder.scale.setScalar(s);
+            fruitHolder.add(builtFruit);
+            forestGroup.add(fruitHolder);
+            fruitGroup = builtFruit;
+          }
+        }
+
+        records[origIdx] = {
+          item,
+          y: placedY,
+          batchedEntries: placementEntries[i],
+          baseScale: s,
+          canopyBounds: archBounds,
+          canopyPuffs: archPuffs,
+          fruitGroup,
+          fruitHolder,
+          colorHex: repColorHex,
+        };
+      }
+    }
   }
 
   return { group: forestGroup, records };

@@ -41,6 +41,7 @@ export interface ChoppableTreeHandle {
   instanceIndex: number;
   meshes: THREE.InstancedMesh[];
   batchedEntries?: BatchEntryRef[];
+  baseScale?: number;
   treeGroup?: THREE.Group;
   canopyPuffMeshes?: THREE.InstancedMesh[];
   canopyPuffIndices?: number[];
@@ -56,6 +57,7 @@ export interface ChoppableTreeHandle {
   fruitLabel?: string;
   fruitMeshes?: THREE.InstancedMesh[];
   fruitStemMesh?: THREE.InstancedMesh | null;
+  fruitHolder?: THREE.Group;
   fruitTotalInstances?: number;
   fruitPickedCount?: number;
   /** World-space Y offset from tree base (tr.y) to the bottom/top of its raised canopy. */

@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BookmarkPlus,
   Bone,
   Check,
   ChevronDown,
   ChevronUp,
   Cpu,
   ExternalLink,
+  Globe,
   ImagePlus,
   Layers,
   Loader2,
@@ -14,17 +16,20 @@ import {
   Save,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
   Upload,
   Wand2,
   X,
 } from 'lucide-react';
 import {
   fetchAiProviderStatus,
+  fetchCloudAiModels,
   probeLocalAiServer,
   runContextualAiGeneration,
   useAiPreferences,
   type AiProviderKind,
   type AiProviderServerStatus,
+  type SavedAiProfile,
 } from '../../ai/aiPreferences';
 import {
   applyAudioScoreToStore,
@@ -306,7 +311,7 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
   onClose,
 }) => {
   const activeBridge = useActiveStudioAiBridge();
-  const [prefs, updatePrefs, resetPrefs] = useAiPreferences();
+  const [prefs, updatePrefs, resetPrefs, savePrefsNow] = useAiPreferences();
 
   const resolvedContext: AiStudioContextId =
     activeBridge?.context ??
@@ -405,6 +410,11 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
   const [localModels, setLocalModels] = useState<string[]>([]);
   const [probingLocal, setProbingLocal] = useState(false);
   const [probeError, setProbeError] = useState<string | null>(null);
+  const [cloudModels, setCloudModels] = useState<string[]>([]);
+  const [probingCloud, setProbingCloud] = useState(false);
+  const [cloudProbeError, setCloudProbeError] = useState<string | null>(null);
+  const [profileNameDraft, setProfileNameDraft] = useState<string>('');
+  const [prefsSavedNotice, setPrefsSavedNotice] = useState<string | null>(null);
 
   // Optional GLB Rig Inspector state
   const glbInputRef = useRef<HTMLInputElement | null>(null);
@@ -953,6 +963,119 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
     } finally {
       setProbingLocal(false);
     }
+  };
+
+  const handleProbeCloudModels = async () => {
+    setProbingCloud(true);
+    setCloudProbeError(null);
+    try {
+      const { models, resolvedBaseUrl } = await fetchCloudAiModels(prefs.openaiBaseUrl);
+      setCloudModels(models);
+      const patch: Partial<typeof prefs> = {};
+      if (resolvedBaseUrl && resolvedBaseUrl !== prefs.openaiBaseUrl.replace(/\/+$/, '')) {
+        patch.openaiBaseUrl = resolvedBaseUrl;
+      }
+      if (models.length > 0 && !models.includes(prefs.openaiModel)) {
+        patch.openaiModel = models[0];
+      }
+      if (Object.keys(patch).length > 0) {
+        updatePrefs(patch);
+      }
+      if (models.length === 0) {
+        setCloudProbeError('Connected, but the server returned an empty model list.');
+      }
+    } catch (err) {
+      setCloudModels([]);
+      setCloudProbeError(
+        err instanceof Error
+          ? err.message
+          : 'Could not reach cloud inference server.'
+      );
+    } finally {
+      setProbingCloud(false);
+    }
+  };
+
+  const showPrefsSavedFeedback = (msg: string) => {
+    setPrefsSavedNotice(msg);
+    setTimeout(() => {
+      setPrefsSavedNotice((prev) => (prev === msg ? null : prev));
+    }, 2600);
+  };
+
+  const handleSavePrefsExplicit = async (label = 'Saved') => {
+    await savePrefsNow();
+    showPrefsSavedFeedback(label);
+  };
+
+  const handleSaveCurrentProfile = async (explicitName?: string) => {
+    const fallbackName =
+      prefs.provider === 'local'
+        ? 'LM Studio (Local)'
+        : prefs.provider === 'openaiCompat'
+        ? prefs.openaiBaseUrl.includes('cheaperinference')
+          ? 'CheaperInference Cloud'
+          : 'Custom Cloud'
+        : 'Gemini';
+    const cleanName = ((explicitName ?? profileNameDraft).trim() || fallbackName).slice(0, 80);
+    const baseUrl =
+      prefs.provider === 'local'
+        ? prefs.localBaseUrl.trim()
+        : prefs.provider === 'openaiCompat'
+        ? prefs.openaiBaseUrl.trim()
+        : '';
+    const model =
+      prefs.provider === 'local'
+        ? prefs.localModel.trim()
+        : prefs.provider === 'openaiCompat'
+        ? prefs.openaiModel.trim()
+        : prefs.geminiModel.trim();
+
+    const existingIdx = prefs.savedProfiles.findIndex(
+      (p) => p.name.toLowerCase() === cleanName.toLowerCase()
+    );
+    const nextProfile: SavedAiProfile = {
+      id:
+        existingIdx >= 0
+          ? prefs.savedProfiles[existingIdx].id
+          : `profile-${Date.now().toString(36)}`,
+      name: cleanName,
+      provider: prefs.provider,
+      baseUrl,
+      model,
+    };
+    const nextProfiles =
+      existingIdx >= 0
+        ? prefs.savedProfiles.map((p, idx) => (idx === existingIdx ? nextProfile : p))
+        : [...prefs.savedProfiles, nextProfile];
+
+    updatePrefs({ savedProfiles: nextProfiles });
+    setProfileNameDraft('');
+    await savePrefsNow();
+    showPrefsSavedFeedback(`Saved profile "${cleanName}"`);
+  };
+
+  const handleApplyProfile = async (profile: SavedAiProfile) => {
+    const patch: Partial<typeof prefs> = { provider: profile.provider };
+    if (profile.provider === 'local') {
+      if (profile.baseUrl) patch.localBaseUrl = profile.baseUrl;
+      if (profile.model) patch.localModel = profile.model;
+    } else if (profile.provider === 'openaiCompat') {
+      if (profile.baseUrl) patch.openaiBaseUrl = profile.baseUrl;
+      if (profile.model) patch.openaiModel = profile.model;
+    } else if (profile.model) {
+      patch.geminiModel = profile.model;
+    }
+    updatePrefs(patch);
+    await savePrefsNow();
+    showPrefsSavedFeedback(`Loaded "${profile.name}"`);
+  };
+
+  const handleDeleteProfile = async (id: string) => {
+    updatePrefs({
+      savedProfiles: prefs.savedProfiles.filter((p) => p.id !== id),
+    });
+    await savePrefsNow();
   };
 
   const allowContextPicker = !activeBridge;
@@ -2388,33 +2511,149 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
             )}
           </>
         ) : (
-          /* PREFERENCES TAB (Persisted automatically to localStorage, zero secret keys in UI) */
+          /* PREFERENCES TAB (Persisted automatically to localStorage + workspace server, zero secret keys in UI) */
           <div className="space-y-3">
             <div className="p-2.5 rounded-xl bg-[#7C5CFF]/10 border border-[#7C5CFF]/30 flex items-center justify-between gap-2 text-[11px]">
               <div className="space-y-0.5 min-w-0">
-                <div className="font-bold text-[#7C5CFF] dark:text-[#C4B5FD]">
-                  Saved locally on this device
+                <div className="font-bold text-[#7C5CFF] dark:text-[#C4B5FD] flex items-center gap-1.5">
+                  <span>Saved across sessions &amp; tabs</span>
+                  {prefsSavedNotice && (
+                    <span className="inline-flex items-center gap-0.5 text-[10px] font-extrabold text-[#20B46A]">
+                      <Check size={10} />
+                      {prefsSavedNotice}
+                    </span>
+                  )}
                 </div>
                 <div
                   className={`text-[10px] ${
                     embedded ? 'text-slate-600 dark:text-[#949BB0]' : 'text-[#949BB0]'
                   }`}
                 >
-                  Provider, model &amp; URL reload automatically every session.
+                  Provider, server URL &amp; model reload automatically.
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={resetPrefs}
-                className={`px-2 py-1 rounded-lg text-[10px] font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 ${
-                  embedded
-                    ? 'bg-white dark:bg-white/[0.06] border border-slate-200 dark:border-transparent'
-                    : 'bg-white/[0.06] hover:bg-white/[0.12]'
-                }`}
-              >
-                <RotateCcw size={11} />
-                <span>Reset</span>
-              </button>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void handleSavePrefsExplicit('Settings saved')}
+                  className="px-2 py-1 rounded-lg bg-[#20B46A] hover:opacity-95 text-white text-[10px] font-bold inline-flex items-center gap-1 whitespace-nowrap"
+                >
+                  <Save size={10} />
+                  <span>Save</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={resetPrefs}
+                  className={`px-2 py-1 rounded-lg text-[10px] font-bold inline-flex items-center gap-1 whitespace-nowrap ${
+                    embedded
+                      ? 'bg-white dark:bg-white/[0.06] border border-slate-200 dark:border-transparent'
+                      : 'bg-white/[0.06] hover:bg-white/[0.12]'
+                  }`}
+                >
+                  <RotateCcw size={11} />
+                  <span>Reset</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Saved Endpoint Profiles */}
+            <div
+              className={`p-2.5 rounded-xl border space-y-2 ${
+                embedded
+                  ? 'bg-slate-50 dark:bg-[#12151E] border-slate-200/80 dark:border-white/[0.08]'
+                  : 'bg-[#171A23] border-white/[0.08]'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
+                <span>Saved Endpoints</span>
+                <span className="text-[10px] font-normal text-slate-500 dark:text-[#949BB0]">
+                  1-click switch
+                </span>
+              </div>
+              {prefs.savedProfiles.length > 0 && (
+                <div className="space-y-1">
+                  {prefs.savedProfiles.map((profile) => {
+                    const isActive =
+                      prefs.provider === profile.provider &&
+                      (profile.provider === 'local'
+                        ? prefs.localBaseUrl.replace(/\/+$/, '') === profile.baseUrl.replace(/\/+$/, '') &&
+                          prefs.localModel === profile.model
+                        : profile.provider === 'openaiCompat'
+                        ? prefs.openaiBaseUrl.replace(/\/+$/, '') === profile.baseUrl.replace(/\/+$/, '') &&
+                          prefs.openaiModel === profile.model
+                        : prefs.geminiModel === profile.model);
+                    return (
+                      <div
+                        key={profile.id}
+                        className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg border text-[10px] transition-colors ${
+                          isActive
+                            ? 'bg-[#20B46A]/10 border-[#20B46A]/40'
+                            : embedded
+                            ? 'bg-white dark:bg-[#0F1117] border-slate-200 dark:border-white/10'
+                            : 'bg-[#0F1117] border-white/10'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => void handleApplyProfile(profile)}
+                          className="flex-1 min-w-0 text-left space-y-0.5"
+                        >
+                          <div className="flex items-center gap-1.5 font-bold truncate">
+                            <span className="truncate">{profile.name}</span>
+                            <span className="px-1.5 py-0 rounded bg-white/10 text-[9px] uppercase tracking-wide shrink-0">
+                              {profile.provider === 'local'
+                                ? 'Local'
+                                : profile.provider === 'openaiCompat'
+                                ? 'Cloud'
+                                : 'Gemini'}
+                            </span>
+                            {isActive && <Check size={10} className="text-[#20B46A] shrink-0" />}
+                          </div>
+                          <div className="font-mono text-[9px] text-slate-500 dark:text-[#949BB0] truncate">
+                            {profile.baseUrl ? `${profile.baseUrl} · ` : ''}
+                            {profile.model}
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          title="Remove saved profile"
+                          onClick={() => void handleDeleteProfile(profile.id)}
+                          className="p-1 rounded text-slate-400 hover:text-rose-400 shrink-0"
+                        >
+                          <Trash2 size={11} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              <div className="flex items-center gap-1.5 pt-0.5">
+                <input
+                  type="text"
+                  value={profileNameDraft}
+                  onChange={(e) => setProfileNameDraft(e.target.value)}
+                  placeholder={
+                    prefs.provider === 'local'
+                      ? 'Profile name (e.g. LM Studio)'
+                      : prefs.provider === 'openaiCompat'
+                      ? 'Profile name (e.g. CheaperInference)'
+                      : 'Profile name (e.g. Gemini)'
+                  }
+                  className={`flex-1 min-w-0 h-7 px-2 rounded-lg border text-[10px] ${
+                    embedded
+                      ? 'bg-white dark:bg-[#0F1117] border-slate-200 dark:border-white/10 text-slate-900 dark:text-white'
+                      : 'bg-[#0F1117] border-white/10 text-white'
+                  }`}
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleSaveCurrentProfile()}
+                  className="px-2 h-7 rounded-lg bg-[#7C5CFF]/20 hover:bg-[#7C5CFF]/30 text-[#7C5CFF] dark:text-[#C4B5FD] text-[10px] font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                >
+                  <BookmarkPlus size={11} />
+                  <span>Save Profile</span>
+                </button>
+              </div>
             </div>
 
             {/* Provider Selector Cards */}
@@ -2657,6 +2896,25 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
                   </p>
                 )}
 
+                <div className="flex items-center justify-between gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleSavePrefsExplicit('LM Studio details saved')}
+                    className="px-2.5 py-1 rounded-lg bg-[#20B46A] hover:opacity-95 text-white text-[10px] font-bold inline-flex items-center gap-1"
+                  >
+                    <Save size={10} />
+                    <span>Save LM Studio Details</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveCurrentProfile('LM Studio (Local)')}
+                    className="px-2 py-1 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[10px] font-bold inline-flex items-center gap-1"
+                  >
+                    <BookmarkPlus size={10} />
+                    <span>Save as Profile</span>
+                  </button>
+                </div>
+
                 <div
                   className={`p-2 rounded-lg border text-[10px] leading-relaxed space-y-1 ${
                     embedded
@@ -2696,18 +2954,71 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
                     : 'bg-[#171A23] border-white/[0.08]'
                 }`}
               >
-                <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
-                  <span className="font-bold">OpenAI-Compatible Cloud</span>
+                <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                  <div className="flex items-center gap-1.5 font-bold">
+                    <Globe size={13} className="text-[#7C5CFF]" />
+                    <span>OpenAI-Compatible Cloud</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={probingCloud}
+                      onClick={() => void handleProbeCloudModels()}
+                      className="px-2 py-1 rounded-lg bg-[#7C5CFF]/15 hover:bg-[#7C5CFF]/25 text-[#7C5CFF] dark:text-[#C4B5FD] text-[10px] font-bold inline-flex items-center gap-1 whitespace-nowrap"
+                    >
+                      <RefreshCw
+                        size={10}
+                        className={probingCloud ? 'animate-spin' : ''}
+                      />
+                      <span>Detect Models</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Quick Cloud Presets */}
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updatePrefs({ openaiBaseUrl: 'https://api.cheaperinference.com/v1' })
+                      }
+                      className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition-colors ${
+                        prefs.openaiBaseUrl.includes('cheaperinference')
+                          ? 'bg-[#7C5CFF]/15 border-[#7C5CFF]/50 text-[#7C5CFF] dark:text-[#C4B5FD]'
+                          : embedded
+                          ? 'bg-white dark:bg-[#0F1117] border-slate-200 dark:border-white/10 text-slate-600 dark:text-[#949BB0]'
+                          : 'bg-[#0F1117] border-white/10 text-[#949BB0]'
+                      }`}
+                    >
+                      CheaperInference
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updatePrefs({ openaiBaseUrl: 'https://api.openai.com/v1' })
+                      }
+                      className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition-colors ${
+                        prefs.openaiBaseUrl.includes('api.openai.com')
+                          ? 'bg-[#7C5CFF]/15 border-[#7C5CFF]/50 text-[#7C5CFF] dark:text-[#C4B5FD]'
+                          : embedded
+                          ? 'bg-white dark:bg-[#0F1117] border-slate-200 dark:border-white/10 text-slate-600 dark:text-[#949BB0]'
+                          : 'bg-[#0F1117] border-white/10 text-[#949BB0]'
+                      }`}
+                    >
+                      OpenAI
+                    </button>
+                  </div>
                   <strong
-                    className={
+                    className={`text-[10px] ${
                       serverStatus?.openaiCompatConfigured
                         ? 'text-[#20B46A]'
                         : 'text-[#F59E0B]'
-                    }
+                    }`}
                   >
                     {serverStatus
                       ? serverStatus.openaiCompatConfigured
-                        ? 'Key configured'
+                        ? 'Server key configured'
                         : 'Server key missing'
                       : 'Checking…'}
                   </strong>
@@ -2728,7 +3039,7 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
                       onChange={(e) =>
                         updatePrefs({ openaiBaseUrl: e.target.value })
                       }
-                      placeholder="https://api.openai.com/v1"
+                      placeholder="https://api.cheaperinference.com/v1"
                       className={`w-full h-8 px-2.5 rounded-xl border text-[11px] font-mono ${
                         embedded
                           ? 'bg-white dark:bg-[#0F1117] border-slate-200 dark:border-white/10 text-slate-900 dark:text-white'
@@ -2750,7 +3061,7 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
                       onChange={(e) =>
                         updatePrefs({ openaiModel: e.target.value })
                       }
-                      placeholder="gpt-4o-mini"
+                      placeholder="Enter cloud model ID"
                       className={`w-full h-8 px-2.5 rounded-xl border text-[11px] font-mono ${
                         embedded
                           ? 'bg-white dark:bg-[#0F1117] border-slate-200 dark:border-white/10 text-slate-900 dark:text-white'
@@ -2759,13 +3070,67 @@ export const ContextualAiPanel: React.FC<ContextualAiPanelProps> = ({
                     />
                   </div>
                 </div>
+
+                {cloudModels.length > 0 && (
+                  <div className="flex flex-wrap gap-1 max-h-28 overflow-auto maker-scroll">
+                    {cloudModels.slice(0, 20).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => updatePrefs({ openaiModel: m })}
+                        className={`px-2 py-0.5 rounded-lg text-[10px] font-mono ${
+                          prefs.openaiModel === m
+                            ? 'bg-[#7C5CFF] text-white font-bold'
+                            : embedded
+                            ? 'bg-white dark:bg-[#0F1117] border border-slate-200 dark:border-white/10 text-slate-700 dark:text-[#C8D0E4]'
+                            : 'bg-[#0F1117] border border-white/10 text-[#C8D0E4]'
+                        }`}
+                      >
+                        {m}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {cloudProbeError && (
+                  <p className="text-[10px] leading-relaxed text-amber-700 dark:text-amber-300">
+                    {cloudProbeError}
+                  </p>
+                )}
+
+                <div className="flex items-center justify-between gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleSavePrefsExplicit('Cloud details saved')}
+                    className="px-2.5 py-1 rounded-lg bg-[#20B46A] hover:opacity-95 text-white text-[10px] font-bold inline-flex items-center gap-1"
+                  >
+                    <Save size={10} />
+                    <span>Save Cloud Details</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleSaveCurrentProfile(
+                        prefs.openaiBaseUrl.includes('cheaperinference')
+                          ? 'CheaperInference Cloud'
+                          : 'Cloud Server'
+                      )
+                    }
+                    className="px-2 py-1 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-[10px] font-bold inline-flex items-center gap-1"
+                  >
+                    <BookmarkPlus size={10} />
+                    <span>Save as Profile</span>
+                  </button>
+                </div>
+
                 <p
                   className={`text-[10px] leading-relaxed ${
                     embedded ? 'text-slate-500 dark:text-[#949BB0]' : 'text-[#949BB0]'
                   }`}
                 >
                   Routes securely through <code>/api/ai/generate</code> using{' '}
-                  <code>OPENAI_COMPAT_API_KEY</code> on the server.
+                  <code>OPENAI_COMPAT_API_KEY</code> (or{' '}
+                  <code>CHEAPER_INFERENCE_API_KEY</code>) in Settings &rarr; Secrets or <code>.env</code>.
                 </p>
               </div>
             )}

@@ -72,6 +72,7 @@ import {
 import {
   buildProceduralCanopyForest,
   computeWeatherWindFactor,
+  getForestTreeArchetypeKey,
 } from './canopyClusterBuilder';
 import {
   resolveEffectiveVistaTreeConfig,
@@ -609,17 +610,27 @@ export function buildIslandMesh(
 
       const convertedCache = new Map<THREE.Material, THREE.Material>();
       if (nextPlan.stylizedCanopyTrees.length > 0) {
+        const groupedTrees = new Map<string, typeof nextPlan.stylizedCanopyTrees>();
+        for (const entry of nextPlan.stylizedCanopyTrees) {
+          const key = getForestTreeArchetypeKey(entry.config);
+          let bucket = groupedTrees.get(key);
+          if (!bucket) {
+            bucket = [];
+            groupedTrees.set(key, bucket);
+          }
+          bucket.push(entry);
+        }
         const ok = await runDeferredChunks({
-          items: nextPlan.stylizedCanopyTrees,
+          items: Array.from(groupedTrees.values()),
           chunkSize: 1,
           frameBudgetMs: 4,
-          maxItemsPerFrame: 2,
+          maxItemsPerFrame: 1,
           yieldBeforeFirst: true,
           signal,
-          onChunk: (chunk) => {
-            if (signal?.aborted || chunk.length === 0) return;
+          onChunk: ([groupChunk]) => {
+            if (signal?.aborted || !groupChunk || groupChunk.length === 0) return;
             const builtForest = buildProceduralCanopyForest(
-              chunk,
+              groupChunk,
               nextStyle,
               timeUniform,
               nextPlan.fallbackLeafHex,
@@ -961,15 +972,31 @@ export function buildIslandMesh(
       scatterPlan.pushForestRecords(builtForest.records);
     };
 
+    const groupByArchetype = (entries: typeof scatterPlan.stylizedCanopyTrees) => {
+      const buckets = new Map<string, typeof scatterPlan.stylizedCanopyTrees>();
+      for (const entry of entries) {
+        const key = getForestTreeArchetypeKey(entry.config);
+        let bucket = buckets.get(key);
+        if (!bucket) {
+          bucket = [];
+          buckets.set(key, bucket);
+        }
+        bucket.push(entry);
+      }
+      return Array.from(buckets.values());
+    };
+
     if (readyCanopyTrees.length > 0) {
       const ok = await runDeferredChunks({
-        items: readyCanopyTrees,
+        items: groupByArchetype(readyCanopyTrees),
         chunkSize: 1,
         frameBudgetMs: 4,
-        maxItemsPerFrame: 2,
+        maxItemsPerFrame: 1,
         yieldBeforeFirst: true,
         signal: deferSignal,
-        onChunk: appendCanopyChunk,
+        onChunk: ([groupChunk]) => {
+          if (groupChunk) appendCanopyChunk(groupChunk);
+        },
       });
       if (!ok || deferSignal?.aborted) return;
     }
@@ -989,12 +1016,14 @@ export function buildIslandMesh(
       await canopyAssetPreloadPromise;
       if (deferSignal?.aborted) return;
       const ok = await runDeferredChunks({
-        items: waitingCanopyTrees,
+        items: groupByArchetype(waitingCanopyTrees),
         chunkSize: 1,
         frameBudgetMs: 4,
-        maxItemsPerFrame: 2,
+        maxItemsPerFrame: 1,
         signal: deferSignal,
-        onChunk: appendCanopyChunk,
+        onChunk: ([groupChunk]) => {
+          if (groupChunk) appendCanopyChunk(groupChunk);
+        },
       });
       if (!ok || deferSignal?.aborted) return;
     }

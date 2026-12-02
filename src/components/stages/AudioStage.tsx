@@ -35,7 +35,12 @@ import {
   generateSynthPatchWithAi,
   runSmartClipCleanupWithAi,
 } from '../../ai/audioAi';
-import { useRegisterStudioAiBridge } from '../../ai/studioBridge';
+import {
+  setContextualAiPanelOpen,
+  useContextualAiPanelState,
+  useRegisterStudioAiBridge,
+} from '../../ai/studioBridge';
+import { ContextualAiPanel } from '../shared/ContextualAiModal';
 import {
   EntityKindMeta,
   MusicMoodOptions,
@@ -173,6 +178,7 @@ const MiniWaveform: React.FC<{
 
 export const AudioStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   const { currentLevel, currentEntity } = store;
+  const aiPanelState = useContextualAiPanelState();
   const { clips, loading, restoreStarterLibrary } = useAudioLibrary();
 
   const [workspaceTab, setWorkspaceTab] = useState<'editor' | 'sections'>('editor');
@@ -1442,9 +1448,19 @@ export const AudioStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         </div>
       </div>
 
-      {/* Main Split: Left SFX & Music Assets Library | Right Clip Editor or Game Sections */}
+      {/* Main Split: Left AI Panel OR SFX & Music Assets Library | Right Clip Editor or Game Sections */}
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-y-auto lg:overflow-hidden maker-scroll">
-        {/* LEFT SIDEBAR: Music & SFX Assets Library */}
+        {/* LEFT SIDEBAR: AI Panel OR Music & SFX Assets Library */}
+        {aiPanelState.isOpen ? (
+          <aside className="w-full lg:w-[340px] shrink-0 lg:h-full lg:min-h-0 bg-white dark:bg-[#171A23] border-b lg:border-b-0 lg:border-r border-slate-200/80 dark:border-white/[0.08] flex flex-col overflow-hidden">
+            <ContextualAiPanel
+              store={store}
+              initialContext={aiPanelState.preferredContext ?? 'audio'}
+              embedded
+              onClose={() => setContextualAiPanelOpen(false)}
+            />
+          </aside>
+        ) : (
         <aside className="w-full lg:w-[340px] shrink-0 lg:h-full lg:min-h-0 bg-white dark:bg-[#171A23] border-b lg:border-b-0 lg:border-r border-slate-200/80 dark:border-white/[0.08] flex flex-col overflow-hidden">
           <div className="p-3.5 border-b border-slate-200/80 dark:border-white/[0.06] space-y-2.5 shrink-0">
             <div className="flex items-center justify-between gap-2">
@@ -1624,6 +1640,7 @@ export const AudioStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             )}
           </div>
         </aside>
+        )}
 
         {/* RIGHT WORKSPACE: Clip Editor OR Game Sections & Triggers */}
         <main className="flex-1 min-w-0 lg:h-full lg:min-h-0 overflow-y-auto maker-scroll p-4 sm:p-5 space-y-4">

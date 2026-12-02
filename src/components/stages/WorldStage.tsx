@@ -48,6 +48,8 @@ import {
   createEntity,
   defaultStorybookConfig,
 } from '../../data/registries';
+import { BUILDING_STYLE_PACKS } from '../../data/cottageBuildingCatalog';
+import { defaultPlayerBuildingConfig, type BuildingStylePackId, type PlayerBuildingEconomyMode } from '../../types/maker';
 import { DEFAULT_ROGUELIKE_CONFIG } from '../../data/roguelikeEngine';
 import {
   DUNGEON_FLOOR_STYLE_META,
@@ -2554,6 +2556,118 @@ export const WorldStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                       );
                     })()}
                   </div>
+
+                  {/* In-Game Cottage & Village Builder */}
+                  {currentLevel.gameplayMode !== 'driving' && currentLevel.environmentType !== 'sideScroller' && (() => {
+                    const pb = currentLevel.playerBuilding ?? defaultPlayerBuildingConfig();
+                    const promotedCount = currentLevel.promotedVillagePieces?.length ?? 0;
+                    const patchPb = (label: string, patch: Partial<typeof pb>) =>
+                      store.updateLevel(label, (lvl) => ({
+                        ...lvl,
+                        playerBuilding: {
+                          ...(lvl.playerBuilding ?? defaultPlayerBuildingConfig()),
+                          ...patch,
+                        },
+                      }));
+                    return (
+                      <div className="space-y-2 pt-2 border-t border-slate-200/70 dark:border-white/[0.06]">
+                        <label className="flex items-center justify-between text-[11px] font-bold cursor-pointer">
+                          <span>In-Game Cottage Builder</span>
+                          <input
+                            type="checkbox"
+                            checked={pb.enabled}
+                            onChange={(e) => patchPb('toggle player building', { enabled: e.target.checked })}
+                            className="accent-[#E09F3E] w-4 h-4"
+                          />
+                        </label>
+                        {pb.enabled && (
+                          <div className="space-y-2">
+                            <div className="grid grid-cols-2 gap-1">
+                              {(
+                                [
+                                  { id: 'freeBuild', label: 'Cozy Free-Build' },
+                                  { id: 'gatherResources', label: 'Gather Resources' },
+                                ] as { id: PlayerBuildingEconomyMode; label: string }[]
+                              ).map((opt) => (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  onClick={() => patchPb('change building economy mode', { economyMode: opt.id })}
+                                  className={`px-2 py-1 rounded-lg text-[10px] font-bold transition-colors ${
+                                    pb.economyMode === opt.id
+                                      ? 'bg-[#E09F3E] text-[#1C1611]'
+                                      : 'bg-slate-100 dark:bg-[#1F2430] text-slate-600 dark:text-slate-300'
+                                  }`}
+                                >
+                                  {opt.label}
+                                </button>
+                              ))}
+                            </div>
+
+                            <select
+                              value={pb.defaultStylePack}
+                              onChange={(e) =>
+                                patchPb('change default cottage style pack', {
+                                  defaultStylePack: e.target.value as BuildingStylePackId,
+                                })
+                              }
+                              className="w-full px-2 py-1 rounded-lg bg-slate-100 dark:bg-[#1F2430] text-[11px] font-semibold"
+                            >
+                              {BUILDING_STYLE_PACKS.map((pack) => (
+                                <option key={pack.id} value={pack.id}>
+                                  Style: {pack.name}
+                                </option>
+                              ))}
+                            </select>
+
+                            {pb.economyMode === 'gatherResources' && (
+                              <label className="flex items-center justify-between text-[11px] cursor-pointer text-slate-600 dark:text-slate-300">
+                                <span>Starter Builder Pouch</span>
+                                <input
+                                  type="checkbox"
+                                  checked={pb.starterPouch}
+                                  onChange={(e) =>
+                                    patchPb('toggle starter builder pouch', { starterPouch: e.target.checked })
+                                  }
+                                  className="accent-[#E09F3E] w-3.5 h-3.5"
+                                />
+                              </label>
+                            )}
+
+                            <label className="flex items-center justify-between text-[11px] cursor-pointer text-slate-600 dark:text-slate-300">
+                              <span>Living Villagers Move In</span>
+                              <input
+                                type="checkbox"
+                                checked={pb.livingVillagers}
+                                onChange={(e) =>
+                                  patchPb('toggle living villagers', { livingVillagers: e.target.checked })
+                                }
+                                className="accent-[#E09F3E] w-3.5 h-3.5"
+                              />
+                            </label>
+
+                            {promotedCount > 0 && (
+                              <div className="flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400 pt-1 border-t border-slate-200/50 dark:border-white/[0.06]">
+                                <span>Saved village: {promotedCount} pieces</span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    store.updateLevel('clear saved village pieces', (lvl) => ({
+                                      ...lvl,
+                                      promotedVillagePieces: undefined,
+                                    }))
+                                  }
+                                  className="text-rose-500 hover:underline font-semibold"
+                                >
+                                  Clear
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Objectives */}

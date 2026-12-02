@@ -4,6 +4,7 @@ import {
   Compass,
   Eye,
   FlaskConical,
+  Hammer,
   Heart,
   KeyRound,
   Map as MapIcon,
@@ -71,6 +72,9 @@ export interface RpgGameHudOverlayProps {
   onRestart: () => void;
   onToggleChatMode: () => void;
   onBackToEditor: () => void;
+  playerBuildingEnabled?: boolean;
+  buildModeActive?: boolean;
+  onToggleBuildMode?: () => void;
 }
 
 export const RpgGameHudOverlay: React.FC<RpgGameHudOverlayProps> = ({
@@ -106,6 +110,9 @@ export const RpgGameHudOverlay: React.FC<RpgGameHudOverlayProps> = ({
   onRestart,
   onToggleChatMode,
   onBackToEditor,
+  playerBuildingEnabled,
+  buildModeActive,
+  onToggleBuildMode,
 }) => {
   const maxHearts = Math.max(1, hudState.maxHealth);
   const curHearts = Math.max(0, Math.min(maxHearts, hudState.health));
@@ -346,6 +353,23 @@ export const RpgGameHudOverlay: React.FC<RpgGameHudOverlayProps> = ({
             <span className="tabular-nums text-[11px] opacity-80">({bagCount})</span>
           </button>
 
+          {playerBuildingEnabled && onToggleBuildMode && (
+            <button
+              type="button"
+              onClick={onToggleBuildMode}
+              className={`px-2.5 h-8 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                buildModeActive
+                  ? 'bg-[#E09F3E] text-slate-950'
+                  : 'hover:bg-white/10 text-slate-200'
+              }`}
+              title="Toggle In-Game Cottage & Village Builder (B)"
+            >
+              <Hammer className="w-3.5 h-3.5" />
+              <span>Build</span>
+              <span className="text-[10px] opacity-70 font-mono">B</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onCycleCamera}
@@ -464,6 +488,7 @@ export const RpgGameHudOverlay: React.FC<RpgGameHudOverlayProps> = ({
       {/* =====================================================================
           ZONE 4 (BOTTOM-CENTER): INVISIBLE DOCK CONTAINER + COMPACT WEAPON TABS
          ===================================================================== */}
+      {!buildModeActive && (
       <div className="pointer-events-none fixed bottom-3 left-1/2 -translate-x-1/2 z-30 max-w-[96vw]">
         <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 p-0 bg-transparent border-0 shadow-none">
           {/* [1] Sword Slash */}
@@ -621,6 +646,7 @@ export const RpgGameHudOverlay: React.FC<RpgGameHudOverlayProps> = ({
           )}
         </div>
       </div>
+      )}
     </>
   );
 };

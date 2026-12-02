@@ -2153,7 +2153,7 @@ function getCachedLevelHeightSurfaces(level: GameLevel): CachedHeightSurface[] {
         halfW: walkInSpec.halfW + 0.25,
         halfL: walkInSpec.halfD + 0.45,
         elevationY,
-        floorOffset: walkInSpec.floorOffset,
+        floorOffset: (walkInSpec.floorOffset + 0.06) * s,
         southEndX: 0,
         southEndZ: 0,
         northEndX: 0,

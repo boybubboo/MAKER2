@@ -324,8 +324,10 @@ export function buildProceduralTreeBase(
   treeKey: string,
   style: VisualStyleId,
   previewIndex?: number,
-  sceneryTextures?: Partial<Record<SceneryTextureSlot, SurfaceTextureSettings>>
+  sceneryTextures?: Partial<Record<SceneryTextureSlot, SurfaceTextureSettings>>,
+  detail: 'studio' | 'forest' = 'studio'
 ): BuiltTreeBase {
+  const isForest = detail === 'forest';
   const species: TreeSpeciesType = config.treeType ?? 'oak';
   const rand = createTreePrng(hashTreeSeed(`${treeKey}_base`, config.seed));
   const group = new THREE.Group();
@@ -431,8 +433,8 @@ export function buildProceduralTreeBase(
 
   const trunkGeo = buildTaperedCurveTube({
     curve: trunkCurve,
-    tubularSegs: gnarl > 0.45 ? 16 : 12,
-    radialSegs: gnarl > 0.45 ? 14 : 12,
+    tubularSegs: isForest ? (gnarl > 0.45 ? 11 : 9) : gnarl > 0.45 ? 16 : 12,
+    radialSegs: isForest ? (gnarl > 0.45 ? 10 : 8) : gnarl > 0.45 ? 14 : 12,
     rStart: rBottom,
     rEnd: rTop,
     uvScaleU: 2.0,
@@ -555,8 +557,8 @@ export function buildProceduralTreeBase(
     barkParts.push(
       buildTaperedCurveTube({
         curve: branchCurve,
-        tubularSegs: 10,
-        radialSegs: 8,
+        tubularSegs: isForest ? 7 : 10,
+        radialSegs: isForest ? 6 : 8,
         rStart: brStart,
         rEnd: brEnd,
         uvScaleU: branchUvU,
@@ -627,8 +629,8 @@ export function buildProceduralTreeBase(
       barkParts.push(
         buildTaperedCurveTube({
           curve: subCurve,
-          tubularSegs: 6,
-          radialSegs: 5,
+          tubularSegs: isForest ? 4 : 6,
+          radialSegs: isForest ? 4 : 5,
           rStart: srStart,
           rEnd: srEnd,
           uvScaleU: Math.max(0.45, branchUvU * 0.6),
@@ -678,8 +680,8 @@ export function buildProceduralTreeBase(
       barkParts.push(
         buildTaperedCurveTube({
           curve: new THREE.CatmullRomCurve3([cOrigin, cp1, cp2]),
-          tubularSegs: 5,
-          radialSegs: 5,
+          tubularSegs: isForest ? 4 : 5,
+          radialSegs: isForest ? 4 : 5,
           rStart: Math.max(0.018, rTop * 0.6),
           rEnd: Math.max(0.0018, rTop * THREE.MathUtils.lerp(0.35, 0.008, majorTaper)),
           uvScaleU: 0.65,
@@ -766,8 +768,8 @@ export function buildProceduralTreeBase(
       barkParts.push(
         buildTaperedCurveTube({
           curve: rootCurve,
-          tubularSegs: 10,
-          radialSegs: 8,
+          tubularSegs: isForest ? 7 : 10,
+          radialSegs: isForest ? 6 : 8,
           rStart: rrStart,
           rEnd: rrEnd,
           uvScaleU: rootUvU,
@@ -854,15 +856,20 @@ export function buildProceduralTreeBase(
     const cavityH = cavityW * 1.42;
 
     // Raised knotty healed bark lip around the owl hollow
-    const rimGeo = new THREE.TorusGeometry(cavityW, cavityW * 0.36, 9, 18);
+    const rimGeo = new THREE.TorusGeometry(
+      cavityW,
+      cavityW * 0.36,
+      isForest ? 6 : 9,
+      isForest ? 12 : 18
+    );
     rimGeo.scale(1.0, 1.38, 0.72);
     const rimMesh = new THREE.Mesh(rimGeo, barkMat);
-    rimMesh.castShadow = true;
+    rimMesh.castShadow = !isForest;
     rimMesh.receiveShadow = true;
     rimMesh.userData.paintPart = 'branches';
 
     // Deep dark wood interior cavity where an owl perches
-    const innerGeo = new THREE.SphereGeometry(cavityW * 0.92, 12, 10);
+    const innerGeo = new THREE.SphereGeometry(cavityW * 0.92, isForest ? 8 : 12, isForest ? 6 : 10);
     innerGeo.scale(0.95, 1.32, 0.38);
     const innerMat = new THREE.MeshStandardMaterial({
       color: '#120B07',

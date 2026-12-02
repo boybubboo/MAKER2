@@ -3314,13 +3314,23 @@ export function useMakerStore() {
         0,
         0
       );
-      updateProject(`add ${meta.title}`, (proj) => ({
-        ...proj,
-        hud: {
-          ...proj.hud,
-          widgets: [...proj.hud.widgets, widget],
-        },
-      }));
+      updateProject(`add ${meta.title}`, (proj) => {
+        const inheritedWidget: HUDWidget = {
+          ...widget,
+          ...(proj.hud.defaultFontFamily ? { fontFamily: proj.hud.defaultFontFamily } : {}),
+          ...(proj.hud.defaultFontSize !== undefined ? { fontSize: proj.hud.defaultFontSize } : {}),
+          ...(proj.hud.defaultLetterSpacing !== undefined
+            ? { letterSpacing: proj.hud.defaultLetterSpacing }
+            : {}),
+        };
+        return {
+          ...proj,
+          hud: {
+            ...proj.hud,
+            widgets: [...proj.hud.widgets, inheritedWidget],
+          },
+        };
+      });
       setSelectedWidgetID(widget.id);
     },
     [updateProject]

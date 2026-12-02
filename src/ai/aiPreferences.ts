@@ -3,6 +3,14 @@ import type { AiReferenceImage } from './studioBridge';
 
 export type AiProviderKind = 'gemini' | 'local' | 'openaiCompat';
 
+export interface SavedAiProfile {
+  id: string;
+  name: string;
+  provider: AiProviderKind;
+  baseUrl: string;
+  model: string;
+}
+
 export interface AiPreferences {
   provider: AiProviderKind;
   geminiModel: string;
@@ -12,6 +20,7 @@ export interface AiPreferences {
   openaiModel: string;
   temperature: number;
   autoApplyOnGenerate: boolean;
+  savedProfiles: SavedAiProfile[];
 }
 
 export interface AiProviderServerStatus {
@@ -23,61 +32,112 @@ export interface AiProviderServerStatus {
 
 export const AI_PREFERENCES_STORAGE_KEY = 'maker.aiPreferences.v1';
 
+export const DEFAULT_SAVED_PROFILES: SavedAiProfile[] = [
+  {
+    id: 'preset-lmstudio',
+    name: 'LM Studio (Local)',
+    provider: 'local',
+    baseUrl: 'http://127.0.0.1:1234/v1',
+    model: 'qwen/qwen3.8-27b:2',
+  },
+  {
+    id: 'preset-cheaperinference',
+    name: 'CheaperInference Cloud',
+    provider: 'openaiCompat',
+    baseUrl: 'https://api.cheaperinference.com/v1',
+    model: 'gpt-4o-mini',
+  },
+];
+
 export const DEFAULT_AI_PREFERENCES: AiPreferences = {
   provider: 'gemini',
   geminiModel: 'gemini-4-hydrogen',
-  localBaseUrl: 'http://localhost:11434/v1',
-  localModel: 'qwen2.5:14b',
-  openaiBaseUrl: 'https://api.openai.com/v1',
+  localBaseUrl: 'http://127.0.0.1:1234/v1',
+  localModel: 'qwen/qwen3.8-27b:2',
+  openaiBaseUrl: 'https://api.cheaperinference.com/v1',
   openaiModel: 'gpt-4o-mini',
   temperature: 0.45,
   autoApplyOnGenerate: true,
+  savedProfiles: DEFAULT_SAVED_PROFILES,
 };
+
+function sanitizeSavedProfiles(raw: unknown): SavedAiProfile[] {
+  if (!Array.isArray(raw)) return [...DEFAULT_SAVED_PROFILES];
+  const list: SavedAiProfile[] = [];
+  for (const item of raw.slice(0, 20)) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Partial<SavedAiProfile>;
+    const provider: AiProviderKind =
+      rec.provider === 'local' || rec.provider === 'openaiCompat'
+        ? rec.provider
+        : 'gemini';
+    const id = typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : '';
+    const name = typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : '';
+    const baseUrl = typeof rec.baseUrl === 'string' ? rec.baseUrl.trim() : '';
+    const model = typeof rec.model === 'string' ? rec.model.trim() : '';
+    if (!id || !name) continue;
+    list.push({ id, name, provider, baseUrl, model });
+  }
+  return list;
+}
+
+export function sanitizeAiPreferences(raw: unknown): AiPreferences {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_AI_PREFERENCES, savedProfiles: [...DEFAULT_SAVED_PROFILES] };
+  }
+  const parsed = raw as Partial<AiPreferences>;
+  const provider: AiProviderKind =
+    parsed.provider === 'local' || parsed.provider === 'openaiCompat'
+      ? parsed.provider
+      : 'gemini';
+  const temp =
+    typeof parsed.temperature === 'number' && Number.isFinite(parsed.temperature)
+      ? Math.max(0, Math.min(1.2, parsed.temperature))
+      : DEFAULT_AI_PREFERENCES.temperature;
+
+  return {
+    provider,
+    geminiModel:
+      typeof parsed.geminiModel === 'string' && parsed.geminiModel.trim()
+        ? parsed.geminiModel.trim()
+        : DEFAULT_AI_PREFERENCES.geminiModel,
+    localBaseUrl:
+      typeof parsed.localBaseUrl === 'string' && parsed.localBaseUrl.trim()
+        ? parsed.localBaseUrl.trim()
+        : DEFAULT_AI_PREFERENCES.localBaseUrl,
+    localModel:
+      typeof parsed.localModel === 'string' && parsed.localModel.trim()
+        ? parsed.localModel.trim()
+        : DEFAULT_AI_PREFERENCES.localModel,
+    openaiBaseUrl:
+      typeof parsed.openaiBaseUrl === 'string' && parsed.openaiBaseUrl.trim()
+        ? parsed.openaiBaseUrl.trim()
+        : DEFAULT_AI_PREFERENCES.openaiBaseUrl,
+    openaiModel:
+      typeof parsed.openaiModel === 'string' && parsed.openaiModel.trim()
+        ? parsed.openaiModel.trim()
+        : DEFAULT_AI_PREFERENCES.openaiModel,
+    temperature: temp,
+    autoApplyOnGenerate:
+      typeof parsed.autoApplyOnGenerate === 'boolean'
+        ? parsed.autoApplyOnGenerate
+        : DEFAULT_AI_PREFERENCES.autoApplyOnGenerate,
+    savedProfiles:
+      parsed.savedProfiles !== undefined
+        ? sanitizeSavedProfiles(parsed.savedProfiles)
+        : [...DEFAULT_SAVED_PROFILES],
+  };
+}
 
 export function loadAiPreferences(): AiPreferences {
   try {
     const raw = localStorage.getItem(AI_PREFERENCES_STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_AI_PREFERENCES };
-    const parsed = JSON.parse(raw) as Partial<AiPreferences>;
-    const provider: AiProviderKind =
-      parsed.provider === 'local' || parsed.provider === 'openaiCompat'
-        ? parsed.provider
-        : 'gemini';
-    const temp =
-      typeof parsed.temperature === 'number' && Number.isFinite(parsed.temperature)
-        ? Math.max(0, Math.min(1.2, parsed.temperature))
-        : DEFAULT_AI_PREFERENCES.temperature;
-
-    return {
-      provider,
-      geminiModel:
-        typeof parsed.geminiModel === 'string' && parsed.geminiModel.trim()
-          ? parsed.geminiModel.trim()
-          : DEFAULT_AI_PREFERENCES.geminiModel,
-      localBaseUrl:
-        typeof parsed.localBaseUrl === 'string' && parsed.localBaseUrl.trim()
-          ? parsed.localBaseUrl.trim()
-          : DEFAULT_AI_PREFERENCES.localBaseUrl,
-      localModel:
-        typeof parsed.localModel === 'string' && parsed.localModel.trim()
-          ? parsed.localModel.trim()
-          : DEFAULT_AI_PREFERENCES.localModel,
-      openaiBaseUrl:
-        typeof parsed.openaiBaseUrl === 'string' && parsed.openaiBaseUrl.trim()
-          ? parsed.openaiBaseUrl.trim()
-          : DEFAULT_AI_PREFERENCES.openaiBaseUrl,
-      openaiModel:
-        typeof parsed.openaiModel === 'string' && parsed.openaiModel.trim()
-          ? parsed.openaiModel.trim()
-          : DEFAULT_AI_PREFERENCES.openaiModel,
-      temperature: temp,
-      autoApplyOnGenerate:
-        typeof parsed.autoApplyOnGenerate === 'boolean'
-          ? parsed.autoApplyOnGenerate
-          : DEFAULT_AI_PREFERENCES.autoApplyOnGenerate,
-    };
+    if (!raw) {
+      return { ...DEFAULT_AI_PREFERENCES, savedProfiles: [...DEFAULT_SAVED_PROFILES] };
+    }
+    return sanitizeAiPreferences(JSON.parse(raw));
   } catch {
-    return { ...DEFAULT_AI_PREFERENCES };
+    return { ...DEFAULT_AI_PREFERENCES, savedProfiles: [...DEFAULT_SAVED_PROFILES] };
   }
 }
 
@@ -90,10 +150,80 @@ export function saveAiPreferences(prefs: AiPreferences): void {
 }
 
 const listeners = new Set<() => void>();
+let serverSyncTimer: ReturnType<typeof setTimeout> | null = null;
+let hasHydratedFromServer = false;
+let hasLocalMutationBeforeHydration = false;
+
+export async function saveAiPreferencesToServer(
+  prefs: AiPreferences
+): Promise<AiPreferences> {
+  const sanitized = sanitizeAiPreferences(prefs);
+  saveAiPreferences(sanitized);
+  try {
+    const res = await fetch('/api/ai/preferences', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(sanitized),
+    });
+    if (res.ok) {
+      const json = (await res.json().catch(() => null)) as {
+        preferences?: unknown;
+      } | null;
+      if (json?.preferences) {
+        const confirmed = sanitizeAiPreferences(json.preferences);
+        saveAiPreferences(confirmed);
+        return confirmed;
+      }
+    }
+  } catch {
+    // Keep localStorage copy even if offline
+  }
+  return sanitized;
+}
+
+function scheduleServerSave(prefs: AiPreferences): void {
+  if (serverSyncTimer) {
+    clearTimeout(serverSyncTimer);
+  }
+  serverSyncTimer = setTimeout(() => {
+    serverSyncTimer = null;
+    void saveAiPreferencesToServer(prefs);
+  }, 450);
+}
+
+export async function hydrateAiPreferencesFromServer(): Promise<AiPreferences | null> {
+  if (hasHydratedFromServer) return null;
+  hasHydratedFromServer = true;
+  try {
+    const res = await fetch('/api/ai/preferences');
+    if (!res.ok) return null;
+    const json = (await res.json()) as {
+      exists?: boolean;
+      preferences?: unknown;
+    };
+    if (json.exists && json.preferences && !hasLocalMutationBeforeHydration) {
+      const merged = sanitizeAiPreferences(json.preferences);
+      saveAiPreferences(merged);
+      listeners.forEach((cb) => cb());
+      return merged;
+    }
+    if (!json.exists) {
+      const hasLocal = Boolean(localStorage.getItem(AI_PREFERENCES_STORAGE_KEY));
+      if (hasLocal) {
+        await saveAiPreferencesToServer(loadAiPreferences());
+      }
+    }
+  } catch {
+    // ignore network failure during initial hydration
+  }
+  return null;
+}
 
 export function updateAiPreferencesGlobal(patch: Partial<AiPreferences>): AiPreferences {
-  const next = { ...loadAiPreferences(), ...patch };
+  hasLocalMutationBeforeHydration = true;
+  const next = sanitizeAiPreferences({ ...loadAiPreferences(), ...patch });
   saveAiPreferences(next);
+  scheduleServerSave(next);
   listeners.forEach((cb) => cb());
   return next;
 }
@@ -101,13 +231,15 @@ export function updateAiPreferencesGlobal(patch: Partial<AiPreferences>): AiPref
 export function useAiPreferences(): [
   AiPreferences,
   (patch: Partial<AiPreferences>) => void,
-  () => void
+  () => void,
+  () => Promise<AiPreferences>
 ] {
   const [prefs, setPrefs] = useState<AiPreferences>(() => loadAiPreferences());
 
   useEffect(() => {
     const sync = () => setPrefs(loadAiPreferences());
     listeners.add(sync);
+    void hydrateAiPreferencesFromServer();
     return () => {
       listeners.delete(sync);
     };
@@ -119,16 +251,37 @@ export function useAiPreferences(): [
   }, []);
 
   const reset = useCallback(() => {
-    saveAiPreferences(DEFAULT_AI_PREFERENCES);
-    setPrefs({ ...DEFAULT_AI_PREFERENCES });
+    hasLocalMutationBeforeHydration = true;
+    const fresh = {
+      ...DEFAULT_AI_PREFERENCES,
+      savedProfiles: [...DEFAULT_SAVED_PROFILES],
+    };
+    saveAiPreferences(fresh);
+    void saveAiPreferencesToServer(fresh);
+    setPrefs(fresh);
     listeners.forEach((cb) => cb());
   }, []);
 
-  return [prefs, update, reset];
+  const saveNow = useCallback(async () => {
+    const current = loadAiPreferences();
+    const saved = await saveAiPreferencesToServer(current);
+    setPrefs(saved);
+    listeners.forEach((cb) => cb());
+    return saved;
+  }, []);
+
+  return [prefs, update, reset, saveNow];
 }
 
 export function validateLocalAiBaseUrl(rawUrl: string): string {
-  const trimmed = rawUrl.trim().replace(/\/+$/, '');
+  let trimmed = rawUrl.trim().replace(/\/+$/, '');
+  if (trimmed && !/^https?:\/\//i.test(trimmed)) {
+    if (/^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(\/|$)/i.test(trimmed)) {
+      trimmed = `http://${trimmed}`;
+    } else {
+      trimmed = `https://${trimmed}`;
+    }
+  }
   const parsed = new URL(trimmed);
   const host = parsed.hostname.toLowerCase();
   const isLoopback =
@@ -251,6 +404,28 @@ export async function probeLocalAiServer(
 export async function fetchLocalAiModels(baseUrl: string): Promise<string[]> {
   const { models } = await probeLocalAiServer(baseUrl);
   return models;
+}
+
+export async function fetchCloudAiModels(
+  baseUrl: string
+): Promise<{ models: string[]; resolvedBaseUrl: string }> {
+  const res = await fetch('/api/ai/openai-models', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ baseUrl: baseUrl.trim() }),
+  });
+  const json = (await res.json().catch(() => null)) as {
+    error?: string;
+    models?: string[];
+    resolvedBaseUrl?: string;
+  } | null;
+  if (!res.ok) {
+    throw new Error(json?.error || `Cloud server returned HTTP ${res.status}.`);
+  }
+  return {
+    models: Array.isArray(json?.models) ? json.models : [],
+    resolvedBaseUrl: json?.resolvedBaseUrl || baseUrl.trim(),
+  };
 }
 
 export async function fetchAiProviderStatus(): Promise<AiProviderServerStatus> {

@@ -323,11 +323,11 @@ function patchEzTreeNodeMaterial(
       typeof float
     >;
     const effWind = uWindAmp.mul(uWeather);
-    const rootOrigin = modelWorldMatrix.mul(vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+    const worldVertexPos = modelWorldMatrix.mul(vec4(positionLocal, 1.0)).xyz;
     const hNorm = clamp(max(0.0, positionGeometry.y).div(uHeight), 0.0, 1.4);
     const trunkFlex = pow(hNorm, 1.45);
 
-    const treePhase = rootOrigin.x.mul(0.27).add(rootOrigin.z.mul(0.31));
+    const treePhase = worldVertexPos.x.mul(0.27).add(worldVertexPos.z.mul(0.31));
     const macroWave = sin(uTime.mul(1.35).add(treePhase)).add(
       sin(uTime.mul(2.45).add(treePhase.mul(1.7))).mul(0.32)
     );
@@ -963,8 +963,9 @@ export function buildEzTreeGroup(
     });
 
     const leavesMesh = new THREE.Mesh(skeleton.leafGeometry, patchedLeafMat);
-    leavesMesh.castShadow = true;
-    leavesMesh.receiveShadow = true;
+    const puffsAlreadyCastShadow = opts?.detail === 'forest' && params.foliageMode === 'both';
+    leavesMesh.castShadow = !puffsAlreadyCastShadow;
+    leavesMesh.receiveShadow = !puffsAlreadyCastShadow;
     leavesMesh.userData.paintPart = 'leaves';
     root.add(leavesMesh);
   }

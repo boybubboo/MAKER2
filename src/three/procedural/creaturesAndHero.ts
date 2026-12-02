@@ -806,20 +806,16 @@ export function buildHeroModel(
   const rodGrip = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.036, 0.28, 6), rodCorkMat);
   rodGrip.rotation.x = Math.PI / 2;
   rodGrip.position.z = 0.08;
-  const rodLower = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.028, 0.95, 6), bambooMat);
-  rodLower.rotation.x = Math.PI / 2;
-  rodLower.position.z = 0.66;
-  rodLower.castShadow = true;
-  const rodUpper = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.018, 0.92, 5), bambooMat);
-  rodUpper.rotation.x = Math.PI / 2 + 0.09;
-  rodUpper.position.set(0, 0.04, 1.54);
-  rodUpper.castShadow = true;
+  const rodShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.028, 1.84, 8), bambooMat);
+  rodShaft.rotation.x = Math.PI / 2;
+  rodShaft.position.set(0, 0, 1.08);
+  rodShaft.castShadow = true;
   const reel = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.045, 10), goldMat);
   reel.rotation.z = Math.PI / 2;
   reel.position.set(0.04, -0.05, 0.26);
   const fishingRodTip = new THREE.Object3D();
-  fishingRodTip.position.set(0, 0.08, 2.0);
-  fishingPole.add(rodGrip, rodLower, rodUpper, reel, fishingRodTip);
+  fishingRodTip.position.set(0, 0, 2.0);
+  fishingPole.add(rodGrip, rodShaft, reel, fishingRodTip);
   forearmR.add(fishingPole);
 
   // Pine Torch on right forearm (casts warm light inside caves!)

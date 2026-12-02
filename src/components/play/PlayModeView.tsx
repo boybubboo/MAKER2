@@ -24,6 +24,14 @@ import {
   type PlatformerStepInput,
   type PlatformerStepResult,
 } from '../../three/platformerRuntime';
+import { PlayerBuildingRuntime } from '../../three/playerBuildingRuntime';
+import { PlayerBuilderDock } from './PlayerBuilderDock';
+import { RESOURCE_DISPLAY_NAMES, STARTER_BUILDER_POUCH } from '../../data/cottageBuildingCatalog';
+import {
+  defaultPlayerBuildingConfig,
+  type BuilderHudSnapshot,
+  type PlayerCottageCluster,
+} from '../../types/maker';
 import {
   Anvil,
   Backpack,
@@ -35,6 +43,7 @@ import {
   Fish,
   Flame,
   Gauge,
+  Hammer,
   Map as MapIcon,
   MessageCircle,
   PackageOpen,
@@ -491,6 +500,11 @@ import { PlayGameOverModal } from '../../features/play/components/PlayGameOverMo
 import { PlayLevelCompleteModal } from '../../features/play/components/PlayLevelCompleteModal';
 import { PlayInteractionPrompts } from '../../features/play/components/PlayInteractionPrompts';
 import { PlayCutawayOverlay } from '../../features/play/components/PlayCutawayOverlay';
+import { useCustomFontsVersion } from '../../utils/customFontVault';
+import {
+  buildChromeElementStyles,
+  resolveHudChrome,
+} from '../../utils/hudChromeStyle';
 
 import {
   animateCreatureRig,
@@ -505,6 +519,7 @@ const _bubbleProjVec = new THREE.Vector3();
 
 
 export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
+  useCustomFontsVersion();
   const { currentProject, currentLevel } = store;
   const [showTitle, setShowTitle] = useState(
     !store.playFromPoint && !store.rehearseSkitId
@@ -611,6 +626,90 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
     bossName: string;
     coins: number;
   } | null>(null);
+
+  // In-Game Organic Cottage & Village Builder state
+  const playerBuildingConfig = useMemo(
+    () => currentLevel?.playerBuilding ?? defaultPlayerBuildingConfig(),
+    [currentLevel?.playerBuilding]
+  );
+  const playerBuildingEnabled = Boolean(
+    playerBuildingConfig.enabled &&
+      currentLevel?.gameplayMode !== 'driving' &&
+      currentLevel?.environmentType !== 'sideScroller'
+  );
+  const playerBuildingEnabledRef = useRef(playerBuildingEnabled);
+  playerBuildingEnabledRef.current = playerBuildingEnabled;
+  const playerBuilderRef = useRef<PlayerBuildingRuntime | null>(null);
+  const heroPoseForBuilderRef = useRef({ x: 0, y: 0, z: 0, yaw: 0 });
+  const [builderHud, setBuilderHud] = useState<BuilderHudSnapshot>(() => ({
+    active: false,
+    birdEye: false,
+    detachedCam: true,
+    removeMode: false,
+    copyMode: false,
+    clipboardLabel: null,
+    resizeMode: false,
+    freePlace: false,
+    selectedCategory: 'structure',
+    selectedPieceId: 'cottageFoundation',
+    selectedMaterial: 'mossyFieldstone',
+    stylePackId: playerBuildingConfig.defaultStylePack ?? 'woodlandCottage',
+    rotationDeg: 0,
+    elevationStep: 0,
+    stackLevelLabel: 'Auto',
+    variantSeed: 1,
+    canUndo: false,
+    pieceCount: 0,
+    cottageCount: 0,
+    villagerCount: 0,
+    hoveredRemoveLabel: null,
+    selectedRoofId: null,
+    selectedRoofPieceId: null,
+    selectedRoofLabel: null,
+    selectedRoofDims: null,
+    placementStatus: 'valid',
+    placementReason: null,
+    economyMode: playerBuildingConfig.economyMode,
+    insideCottageName: null,
+  }));
+  const [builderClusters, setBuilderClusters] = useState<PlayerCottageCluster[]>([]);
+  const [villagePrompt, setVillagePrompt] = useState<string | null>(null);
+  const [villagerGreeting, setVillagerGreeting] = useState<{
+    name: string;
+    role: string;
+    text: string;
+  } | null>(null);
+  const villagerGreetingTimerRef = useRef<number | null>(null);
+
+  // Grant Starter Builder Pouch when Gather Resources mode is active
+  useEffect(() => {
+    if (!playerBuildingEnabled || playerBuildingConfig.economyMode !== 'gatherResources' || !playerBuildingConfig.starterPouch) {
+      return;
+    }
+    setInventoryStacks((prev) => {
+      const next = [...prev];
+      let changed = false;
+      for (const starter of STARTER_BUILDER_POUCH) {
+        if (!next.some((s) => s.itemId === starter.itemId && s.qty > 0)) {
+          next.push({ ...starter });
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [currentLevel?.id, playerBuildingEnabled, playerBuildingConfig.economyMode, playerBuildingConfig.starterPouch, resetTick]);
+
+  const toggleBuildMode = useCallback(() => {
+    const rt = playerBuilderRef.current;
+    if (!rt || !playerBuildingEnabledRef.current) return;
+    if (flagsRef.current.paused || flagsRef.current.finished || flagsRef.current.dead) return;
+    const pose = heroPoseForBuilderRef.current;
+    const nowActive = rt.toggleActive(pose.x, pose.z, pose.yaw, pose.y);
+    if (nowActive) {
+      setInventoryOpen(false);
+      setWorldMapOpen(false);
+    }
+  }, []);
   const [equipment, setEquipment] = useState<HeroEquipment>({
     heldItemId: 'iron_sword',
     offhandItemId: 'oak_shield',
@@ -1857,10 +1956,113 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         e.preventDefault();
       }
 
+      const activeTagKey = (document.activeElement as HTMLElement | null)?.tagName;
+      const typingInField = activeTagKey === 'INPUT' || activeTagKey === 'TEXTAREA' || activeTagKey === 'SELECT';
+
+      // KeyB toggles In-Game Cottage & Village Builder when enabled for this level
+      if (e.code === 'KeyB' && !e.repeat && !typingInField && playerBuildingEnabledRef.current) {
+        e.preventDefault();
+        if (!showTitleRef.current && !flagsRef.current.paused && !flagsRef.current.finished && !flagsRef.current.dead) {
+          toggleBuildMode();
+        }
+        return;
+      }
+
+      // Dedicated shortcuts while Build Mode is active
+      const pbRt = playerBuilderRef.current;
+      if (pbRt?.isActive() && !typingInField) {
+        if ((e.ctrlKey || e.metaKey) && e.code === 'KeyZ' && !e.repeat) {
+          e.preventDefault();
+          pbRt.undo();
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && e.code === 'KeyC' && !e.repeat) {
+          e.preventDefault();
+          pbRt.copyAtCursor();
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && e.code === 'KeyV' && !e.repeat) {
+          e.preventDefault();
+          pbRt.pasteFromClipboard(true);
+          return;
+        }
+        if (e.code === 'KeyF' && !e.repeat) {
+          e.preventDefault();
+          const pose = heroPoseForBuilderRef.current;
+          pbRt.focusStructure(pose.x, pose.y, pose.z);
+          return;
+        }
+        if (e.code === 'KeyV' && !e.repeat) {
+          e.preventDefault();
+          const pose = heroPoseForBuilderRef.current;
+          pbRt.toggleBirdEye(pose.x, pose.z, inputRef.current.cameraYaw);
+          return;
+        }
+        if (e.code === 'KeyR' && !e.repeat) {
+          e.preventDefault();
+          pbRt.rotateStep(1);
+          return;
+        }
+        if (e.code === 'KeyQ' && !e.repeat) {
+          e.preventDefault();
+          pbRt.cycleVariantSeed();
+          return;
+        }
+        if (e.code === 'KeyX' && !e.repeat) {
+          e.preventDefault();
+          pbRt.toggleRemoveMode();
+          return;
+        }
+        if (e.code === 'KeyT' && !e.repeat) {
+          e.preventDefault();
+          pbRt.toggleResizeMode();
+          return;
+        }
+        if ((e.code === 'BracketRight' || e.code === 'PageUp') && !e.repeat) {
+          e.preventDefault();
+          pbRt.stepElevation(1);
+          return;
+        }
+        if ((e.code === 'BracketLeft' || e.code === 'PageDown') && !e.repeat) {
+          e.preventDefault();
+          pbRt.stepElevation(-1);
+          return;
+        }
+        if ((e.code === 'ShiftLeft' || e.code === 'ShiftRight') && !e.repeat) {
+          e.preventDefault();
+          pbRt.toggleFreePlace();
+          return;
+        }
+        if (e.code === 'Space' || e.code === 'Enter') {
+          e.preventDefault();
+          if (!e.repeat) {
+            pbRt.handlePrimaryClick();
+          }
+          return;
+        }
+        if (
+          e.code === 'ArrowUp' ||
+          e.code === 'ArrowDown' ||
+          e.code === 'ArrowLeft' ||
+          e.code === 'ArrowRight' ||
+          e.code === 'KeyW' ||
+          e.code === 'KeyA' ||
+          e.code === 'KeyS' ||
+          e.code === 'KeyD' ||
+          e.code === 'KeyE' ||
+          e.code === 'KeyC'
+        ) {
+          e.preventDefault();
+          inputRef.current.keys.add(e.code);
+          return;
+        }
+      }
+
       const toggleCode = inventoryConfigRef.current.toggleKey || 'Tab';
       const matchesInventoryKey =
         e.code === toggleCode ||
-        (toggleCode === 'Tab' && (e.code === 'KeyI' || e.code === 'KeyB'));
+        (toggleCode === 'Tab' &&
+          (e.code === 'KeyI' || (!playerBuildingEnabledRef.current && e.code === 'KeyB')));
       if (matchesInventoryKey && !e.repeat) {
         e.preventDefault();
         if (!flagsRef.current.paused && !flagsRef.current.finished && !flagsRef.current.dead) {
@@ -2065,7 +2267,9 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           handleHoldItem(picked.id);
         }
       } else if (e.code === 'Escape') {
-        if (rpgCardModalRef.current) {
+        if (playerBuilderRef.current?.isActive()) {
+          playerBuilderRef.current.setActive(false);
+        } else if (rpgCardModalRef.current) {
           setRpgCardModal(null);
         } else if (activeChestLootRef.current) {
           setActiveChestLoot(null);
@@ -2239,6 +2443,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
     let snowDriftSystem: SnowDriftGustSystem | null = null;
     const snowAccum = new SnowAccumulationController();
     let worldInteract: WorldInteractivitySystem | null = null;
+    let playerBuilder: PlayerBuildingRuntime | null = null;
     let navMeshEngine: PlayNavMeshEngine | null = null;
     let rapierPhysics: HybridRapierPhysicsWorld | null = null;
     let platformerCtrlHandle: PlatformerWorldController | null = null;
@@ -2262,6 +2467,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
     let frameId = 0;
     let disposed = false;
     let dom = renderer.domElement;
+    dom.style.touchAction = 'none';
 
     let lastResizeW = container.clientWidth || 800;
     let lastResizeH = Math.max(1, container.clientHeight || 600);
@@ -2297,13 +2503,154 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
     let draggingCam = false;
     let lastCamX = 0;
     let lastCamY = 0;
+    let buildDownX = 0;
+    let buildDownY = 0;
+    let buildDownButton = -1;
+    let buildPanModifier = false;
+    let buildDragged = false;
+    let draggingRoofHandle = false;
+    let lastBuildMouseX = 0;
+    let lastBuildMouseY = 0;
+    const activeBuildPointers = new Map<number, { x: number; y: number }>();
+    let prevPinchDist = 0;
+    let prevPinchMidX = 0;
+    let prevPinchMidY = 0;
+
+    const getPinchMetrics = () => {
+      const pts = Array.from(activeBuildPointers.values());
+      const a = pts[0];
+      const b = pts[1];
+      return {
+        dist: Math.hypot(b.x - a.x, b.y - a.y),
+        midX: (a.x + b.x) * 0.5,
+        midY: (a.y + b.y) * 0.5,
+      };
+    };
+
     const onPointerDown = (e: PointerEvent) => {
+      if (playerBuilder?.isActive()) {
+        activeBuildPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (activeBuildPointers.size >= 2) {
+          if (draggingRoofHandle) {
+            playerBuilder.endHandleDrag();
+            draggingRoofHandle = false;
+          }
+          draggingCam = false;
+          buildDragged = true;
+          const m = getPinchMetrics();
+          prevPinchDist = m.dist;
+          prevPinchMidX = m.midX;
+          prevPinchMidY = m.midY;
+          return;
+        }
+        buildDownX = e.clientX;
+        buildDownY = e.clientY;
+        lastBuildMouseX = e.clientX;
+        lastBuildMouseY = e.clientY;
+        buildDownButton = e.button;
+        buildPanModifier = e.shiftKey || e.altKey;
+        buildDragged = false;
+        draggingRoofHandle = false;
+        const rect = dom.getBoundingClientRect();
+        let ndcX = 0;
+        let ndcY = 0;
+        if (rect.width > 0 && rect.height > 0) {
+          ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+          ndcY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+          playerBuilder.setPointerNdc(ndcX, ndcY);
+        }
+        if (e.button === 0 && !buildPanModifier && rect.width > 0 && rect.height > 0) {
+          const action = playerBuilder.beginPointerAction(ndcX, ndcY, camera);
+          if (action === 'handleDrag') {
+            draggingRoofHandle = true;
+            buildDragged = true;
+            draggingCam = false;
+            return;
+          }
+          if (action === 'selectRoof') {
+            buildDragged = true;
+            draggingCam = false;
+            return;
+          }
+        }
+        if (e.button === 2 || e.button === 1 || !canOrbit || playerBuilder.isCameraDetached()) {
+          draggingCam = true;
+          lastCamX = e.clientX;
+          lastCamY = e.clientY;
+        } else if (canOrbit) {
+          draggingCam = true;
+          lastCamX = e.clientX;
+          lastCamY = e.clientY;
+        }
+        return;
+      }
       if (!canOrbit) return;
       draggingCam = true;
       lastCamX = e.clientX;
       lastCamY = e.clientY;
     };
     const onPointerMove = (e: PointerEvent) => {
+      if (playerBuilder?.isActive()) {
+        if (activeBuildPointers.has(e.pointerId)) {
+          activeBuildPointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        }
+        if (activeBuildPointers.size >= 2) {
+          const m = getPinchMetrics();
+          if (prevPinchDist > 0 && playerBuilder.isCameraDetached()) {
+            playerBuilder.zoomBuildCamera((prevPinchDist - m.dist) * 0.045, true);
+            playerBuilder.panBuildCamera(m.midX - prevPinchMidX, m.midY - prevPinchMidY);
+          }
+          prevPinchDist = m.dist;
+          prevPinchMidX = m.midX;
+          prevPinchMidY = m.midY;
+          buildDragged = true;
+          return;
+        }
+        const rect = dom.getBoundingClientRect();
+        let ndcX = 0;
+        let ndcY = 0;
+        if (rect.width > 0 && rect.height > 0) {
+          ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+          ndcY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+          playerBuilder.setPointerNdc(ndcX, ndcY);
+        }
+        if (draggingRoofHandle) {
+          playerBuilder.updateHandleDrag(ndcX, ndcY, camera);
+          return;
+        }
+        if (!draggingCam && playerBuilder.isManualNudging()) {
+          if (Math.hypot(e.clientX - lastBuildMouseX, e.clientY - lastBuildMouseY) > 12) {
+            playerBuilder.releaseManualNudge();
+          }
+        }
+        lastBuildMouseX = e.clientX;
+        lastBuildMouseY = e.clientY;
+        if (draggingCam) {
+          const totalMoved = Math.hypot(e.clientX - buildDownX, e.clientY - buildDownY);
+          if (totalMoved > 6 || buildDownButton === 2 || buildDownButton === 1 || buildPanModifier) {
+            buildDragged = true;
+            const dx = e.clientX - lastCamX;
+            const dy = e.clientY - lastCamY;
+            lastCamX = e.clientX;
+            lastCamY = e.clientY;
+            if (playerBuilder.isCameraDetached()) {
+              if (buildDownButton === 2 || buildDownButton === 1 || buildPanModifier) {
+                playerBuilder.panBuildCamera(dx, dy);
+              } else {
+                playerBuilder.orbitBuildCamera(dx * 0.0068, dy * 0.0052);
+              }
+            } else if (canOrbit) {
+              inputRef.current.cameraYaw -= dx * 0.007;
+              inputRef.current.lookPitchOffset = THREE.MathUtils.clamp(
+                inputRef.current.lookPitchOffset + dy * 0.02,
+                -1.0,
+                4.0
+              );
+            }
+          }
+        }
+        return;
+      }
       // When carrying a rock or boulder, moving the cursor smoothly guides the 3D orange aiming bullseye
       if (worldInteract?.carriedRock && !draggingCam) {
         const rect = dom.getBoundingClientRect();
@@ -2355,10 +2702,52 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         );
       }
     };
-    const onPointerUp = () => {
+    const onPointerUp = (e?: PointerEvent) => {
+      if (e) {
+        activeBuildPointers.delete(e.pointerId);
+      }
+      if (activeBuildPointers.size === 1) {
+        const remaining = Array.from(activeBuildPointers.values())[0];
+        lastCamX = remaining.x;
+        lastCamY = remaining.y;
+        prevPinchDist = 0;
+        draggingCam = true;
+        return;
+      }
+      prevPinchDist = 0;
+      if (draggingRoofHandle) {
+        playerBuilder?.endHandleDrag();
+        draggingRoofHandle = false;
+      } else if (playerBuilder?.isActive() && buildDownButton === 0 && !buildDragged && !buildPanModifier) {
+        playerBuilder.handlePrimaryClick();
+      }
       draggingCam = false;
+      buildDownButton = -1;
+      buildPanModifier = false;
+      buildDragged = false;
+    };
+    const onContextMenu = (e: MouseEvent) => {
+      if (playerBuilder?.isActive()) {
+        e.preventDefault();
+      }
     };
     const onWheel = (e: WheelEvent) => {
+      if (playerBuilder?.isActive()) {
+        // Intercept wheel AND laptop trackpad pinch-zoom (ctrlKey+wheel) so browser viewport never zooms
+        e.preventDefault();
+        const lineScale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
+        const normDelta = e.deltaY * lineScale;
+        if (playerBuilder.isCameraDetached()) {
+          playerBuilder.zoomBuildCamera(normDelta * (e.ctrlKey ? 0.032 : 0.014), e.ctrlKey);
+        } else if (!isDrivingLevel && resolvedCamModeRef.current !== 'sideScroll' && resolvedCamModeRef.current !== 'firstPerson') {
+          inputRef.current.cameraDistance = THREE.MathUtils.clamp(
+            inputRef.current.cameraDistance + normDelta * (e.ctrlKey ? 0.024 : 0.009),
+            3.5,
+            activeLevel.gameplayMode === 'rpg' ? 36 : 26
+          );
+        }
+        return;
+      }
       if (worldInteract?.carriedRock) {
         worldInteract.adjustAimRange(-e.deltaY * 0.008);
         return;
@@ -2373,10 +2762,11 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
     };
 
     dom.addEventListener('pointerdown', onPointerDown);
+    dom.addEventListener('contextmenu', onContextMenu);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('pointercancel', onPointerUp);
-    dom.addEventListener('wheel', onWheel, { passive: true });
+    dom.addEventListener('wheel', onWheel, { passive: false });
 
     const showToast = (msg: string) => {
       setToast(msg);
@@ -2458,8 +2848,10 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         container.innerHTML = '';
         container.appendChild(renderer.domElement);
         dom = renderer.domElement;
+        dom.style.touchAction = 'none';
         dom.addEventListener('pointerdown', onPointerDown);
-        dom.addEventListener('wheel', onWheel, { passive: true });
+        dom.addEventListener('contextmenu', onContextMenu);
+        dom.addEventListener('wheel', onWheel, { passive: false });
         try {
           await initMakerRenderer(renderer);
           return true;
@@ -2842,6 +3234,13 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       let canopyOcclusionBlend = 0;
       let heroInsideWalkInBuilding = false;
       let insideBuildingCeilingY = 999;
+      let insideBuildingBounds: {
+        minX: number;
+        maxX: number;
+        minZ: number;
+        maxZ: number;
+        floorY: number;
+      } | null = null;
       let wasInsideAutoClose = false;
       let autoCloseReason: 'interior' | 'forest' | null = null;
       let forestDenseHoldTimer = 0;
@@ -4090,6 +4489,85 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       if (!isDriving) {
         worldInteract = new WorldInteractivitySystem(activeLevel, heroX, heroZ, scene, collisionCtx);
         scene.add(worldInteract.group);
+        const pbCfg = activeLevel.playerBuilding ?? defaultPlayerBuildingConfig();
+        if (pbCfg.enabled && activeLevel.environmentType !== 'sideScroller') {
+          playerBuilder = new PlayerBuildingRuntime({
+            scene,
+            projectId: currentProject.id,
+            levelId: activeLevel.id,
+            config: pbCfg,
+            initialPromotedPieces: activeLevel.promotedVillagePieces,
+            callbacks: {
+              sampleGroundY: (gx, gz) => sampleLevelHeight(activeLevel, gx, gz),
+              canAfford: (costs) => {
+                const stacks = inventoryStacksRef.current;
+                const missing: { itemId: string; needed: number }[] = [];
+                for (const c of costs) {
+                  const have = stacks.reduce((sum, s) => (s.itemId === c.itemId ? sum + s.qty : sum), 0);
+                  if (have < c.qty) {
+                    missing.push({ itemId: c.itemId, needed: c.qty - have });
+                  }
+                }
+                if (missing.length === 0) return { ok: true, missingText: null };
+                return {
+                  ok: false,
+                  missingText:
+                    'Need ' +
+                    missing
+                      .map((m) => `${m.needed} ${RESOURCE_DISPLAY_NAMES[m.itemId] ?? m.itemId}`)
+                      .join(', '),
+                };
+              },
+              spendResources: (costs) => {
+                const stacks = inventoryStacksRef.current;
+                for (const c of costs) {
+                  const have = stacks.reduce((sum, s) => (s.itemId === c.itemId ? sum + s.qty : sum), 0);
+                  if (have < c.qty) return false;
+                }
+                setInventoryStacks((prev) => {
+                  const next = prev.map((s) => ({ ...s }));
+                  for (const c of costs) {
+                    let rem = c.qty;
+                    for (let i = 0; i < next.length && rem > 0; i++) {
+                      if (next[i].itemId !== c.itemId) continue;
+                      const take = Math.min(next[i].qty, rem);
+                      next[i].qty -= take;
+                      rem -= take;
+                    }
+                  }
+                  return next.filter((s) => s.qty > 0);
+                });
+                return true;
+              },
+              refundResources: (costs) => {
+                setInventoryStacks((prev) => {
+                  const next = prev.map((s) => ({ ...s }));
+                  for (const c of costs) {
+                    const existing = next.find((s) => s.itemId === c.itemId);
+                    if (existing) {
+                      existing.qty += c.qty;
+                    } else {
+                      next.push({ itemId: c.itemId, qty: c.qty });
+                    }
+                  }
+                  return next;
+                });
+              },
+              onHudChange: (snap, clusters) => {
+                setBuilderHud(snap);
+                setBuilderClusters([...clusters]);
+              },
+              onCottageCompleted: (cluster) => {
+                const msg = cluster.residentName
+                  ? `${cluster.name} completed! ${cluster.residentName} (${cluster.residentRole}) moved into your village.`
+                  : `${cluster.name} completed! Your woodland cottage is warm and cozy.`;
+                showToast(msg);
+              },
+              onToast: (msg) => showToast(msg),
+            },
+          });
+          playerBuilderRef.current = playerBuilder;
+        }
         for (const pr of worldInteract.rocks) {
           if (pr.scatterId) pickupRockScatterIds.add(pr.scatterId);
         }
@@ -5538,29 +6016,56 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       };
       let preRockCamMode: CameraMode | null = null;
       let preRockCamYaw: number | null = null;
+      let preRockCamDist: number | null = null;
+      let preRockLookPitch = 0;
+      let preRockLookYaw = 0;
+      let rockThrowCamHoldTimer = 0;
       const enterRockAimPov = () => {
         if (isDriving || env === 'sideScroller') return;
+        rockThrowCamHoldTimer = 0;
         const curCam = resolvedCamModeRef.current;
         if (preRockCamMode === null) {
           preRockCamMode = curCam;
           preRockCamYaw = inputRef.current.cameraYaw;
+          preRockCamDist = inputRef.current.cameraDistance;
+          preRockLookPitch = inputRef.current.lookPitchOffset;
+          preRockLookYaw = inputRef.current.lookYawOffset;
         }
-        // Pitch slightly downward so the ground ahead, dotted arc, and orange bullseye are centered in POV
-        inputRef.current.lookPitchOffset = -0.16;
-        inputRef.current.lookYawOffset = 0;
-        inputRef.current.cameraYaw = Math.atan2(-Math.sin(heroYaw), -Math.cos(heroYaw));
-        resolvedCamModeRef.current = 'firstPerson';
-        setLiveCamMode('firstPerson');
+        if (curCam !== 'isometric') {
+          // Switch to isometric view for clear aim-and-throw framing of the hero, arc, and orange bullseye
+          inputRef.current.lookPitchOffset = 0;
+          inputRef.current.lookYawOffset = 0;
+          inputRef.current.cameraYaw = Math.atan2(-Math.sin(heroYaw), -Math.cos(heroYaw)) + 0.45;
+          inputRef.current.cameraDistance =
+            activeLevel.gameplayMode === 'rpg'
+              ? activeLevel.rpgConfig?.isInterior
+                ? 18.5
+                : activeLevel.rpgConfig?.cameraZoom ?? 23.5
+              : 14.5;
+          resolvedCamModeRef.current = 'isometric';
+          setLiveCamMode('isometric');
+        }
       };
       const exitRockAimPov = () => {
         if (isDriving || env === 'sideScroller' || preRockCamMode === null) return;
         const restoreMode = preRockCamMode;
         const restoreYaw = preRockCamYaw;
+        const restoreDist = preRockCamDist;
+        const restorePitch = preRockLookPitch;
+        const restoreLookYaw = preRockLookYaw;
         preRockCamMode = null;
         preRockCamYaw = null;
+        preRockCamDist = null;
+        rockThrowCamHoldTimer = 0;
+        if (restoreMode === 'isometric') {
+          return;
+        }
         smoothCamYaw = heroYaw;
-        inputRef.current.lookPitchOffset = 0;
-        inputRef.current.lookYawOffset = 0;
+        inputRef.current.lookPitchOffset = restorePitch;
+        inputRef.current.lookYawOffset = restoreLookYaw;
+        if (restoreDist !== null) {
+          inputRef.current.cameraDistance = restoreDist;
+        }
         if (restoreMode === 'firstPerson') {
           inputRef.current.cameraYaw = Math.atan2(-Math.sin(heroYaw), -Math.cos(heroYaw));
         } else if (restoreYaw !== null) {
@@ -6582,7 +7087,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             heroRoot.position.set(heroX, heroY, heroZ);
             heroRoot.rotation.y = heroYaw;
           } else {
-          // Movement input
+          // Movement input (or Bird's-Eye camera pan while laying out village)
           moveX = inp.joyX;
           moveZ = inp.joyY;
           if (env !== 'sideScroller') {
@@ -6591,6 +7096,24 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           if (inp.keys.has('KeyS') || inp.keys.has('ArrowDown')) moveZ += 1;
           if (inp.keys.has('KeyA') || inp.keys.has('ArrowLeft')) moveX -= 1;
           if (inp.keys.has('KeyD') || inp.keys.has('ArrowRight')) moveX += 1;
+
+          if (playerBuilder?.isActive()) {
+            // Hero stays stationary in Build Mode: directional keys precisely move the architecture block!
+            const nudgeFwd = (inp.keys.has('KeyW') ? 1 : 0) - (inp.keys.has('KeyS') ? 1 : 0);
+            const nudgeRight =
+              (inp.keys.has('KeyD') || inp.keys.has('ArrowRight') ? 1 : 0) -
+              (inp.keys.has('KeyA') || inp.keys.has('ArrowLeft') ? 1 : 0);
+            const nudgeUp =
+              (inp.keys.has('ArrowUp') || inp.keys.has('KeyE') ? 1 : 0) -
+              (inp.keys.has('ArrowDown') || inp.keys.has('KeyC') ? 1 : 0);
+            if (nudgeFwd !== 0 || nudgeRight !== 0 || nudgeUp !== 0) {
+              playerBuilder.nudgePiece(nudgeFwd, nudgeRight, nudgeUp, camera, dt);
+            }
+            moveX = 0;
+            moveZ = 0;
+            inp.jumpQueued = false;
+            inp.jumpPressQueuedCount = 0;
+          }
 
           mag = Math.hypot(moveX, moveZ);
           if (mag > 0.22 && (fishingState.phase === 'waiting' || fishingState.phase === 'bite')) {
@@ -6601,12 +7124,14 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           const cutawayLocksMove = cutawayHeroLockRef.current;
           const chestLocksMove = Boolean(openingChestId || chestOpeningLockRef.current);
           const knockdownLocksMove = heroKnockdownPhase !== 'none';
+          const builderLocksMove = Boolean(playerBuilder?.isActive());
           const canWalk =
             (enabledSet.has('walk') || enabledSet.has('run')) &&
             !fishingLocksMove &&
             !cutawayLocksMove &&
             !chestLocksMove &&
-            !knockdownLocksMove;
+            !knockdownLocksMove &&
+            !builderLocksMove;
           if (cutawayLocksMove || chestLocksMove || knockdownLocksMove) {
             inp.jumpQueued = false;
             inp.attackQueued = false;
@@ -7275,8 +7800,14 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               canTraverseWaterOrIce,
               collisionCtx
             );
-            heroX = resolvedX;
-            heroZ = resolvedZ;
+            if (playerBuilder) {
+              const [pbX, pbZ] = playerBuilder.resolveCollision(resolvedX, resolvedZ, heroY, 0.56);
+              heroX = pbX;
+              heroZ = pbZ;
+            } else {
+              heroX = resolvedX;
+              heroZ = resolvedZ;
+            }
 
             if (isRunning) {
               stamina = Math.max(
@@ -7459,6 +7990,12 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               if (b.isStair) {
                 nearStairSurface = true;
               }
+            }
+          }
+          if (playerBuilder) {
+            const pbSurfY = playerBuilder.sampleSurfaceY(heroX, heroZ, heroY);
+            if (pbSurfY !== null) {
+              floorY = Math.max(floorY, pbSurfY);
             }
           }
           if (!nearStairSurface) {
@@ -8156,6 +8693,28 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           if (yawDeltaForIK < -Math.PI) yawDeltaForIK += Math.PI * 2;
           prevHeroYawForIK = heroYaw;
           const ikTurnRate = yawDeltaForIK / Math.max(0.008, dt);
+          const sampleFootIKSurfaceY = (sx: number, sz: number): number => {
+            let bestY = sampleGroundOrFrozenIceY(sx, sz);
+            for (let bi = 0; bi < buildingBlockEntries.length; bi++) {
+              const b = buildingBlockEntries[bi];
+              const surfY = sampleBuildingSurfaceY(
+                b.entData,
+                b.bx,
+                b.bz,
+                b.baseY,
+                sx,
+                sz,
+                heroY,
+                openedDoorIds.has(b.entData.id)
+              );
+              if (surfY !== null && surfY > bestY) bestY = surfY;
+            }
+            if (playerBuilder) {
+              const pbY = playerBuilder.sampleSurfaceY(sx, sz, heroY);
+              if (pbY !== null && pbY > bestY) bestY = pbY;
+            }
+            return bestY;
+          };
           const ikHorizSpeed = moving ? Math.hypot(moveX, moveZ) * 6.5 : 0;
           const heroIKTargets = heroFootIK.evaluate({
             rootX: heroX,
@@ -8168,7 +8727,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             dt,
             elapsedTime: gameElapsed,
             impactImpulse: heroRecoilTimer > 0.2 ? 0.55 : 0,
-            sampleGroundY: sampleGroundOrFrozenIceY,
+            sampleGroundY: sampleFootIKSurfaceY,
           });
 
           const recoilWave = heroRecoilTimer > 0 ? Math.sin((heroRecoilTimer / 0.28) * Math.PI) : 0;
@@ -8420,12 +8979,22 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             heroCustom.update(simDt, spd);
             // Apply subtle pelvis slope drop, landing squash, breathing & turn banking additive to heroY
             const customGrounded = heroKnockdownPhase === 'none' && !isSwimming && !isClimbing;
-            const effectivePelvisDropY = onFrozenIce
-              ? Math.max(0, heroIKTargets.pelvisDropY)
-              : heroIKTargets.pelvisDropY;
+            const onFlatFloor =
+              Math.abs(heroIKTargets.slopePitchRad) < 0.045 &&
+              Math.abs(heroIKTargets.slopeRollRad) < 0.045;
+            const effectivePelvisDropY =
+              onFrozenIce || onFlatFloor
+                ? Math.max(0, heroIKTargets.pelvisDropY)
+                : heroIKTargets.pelvisDropY;
             const customIkDropY =
               customGrounded && ikGroundedNow
-                ? effectivePelvisDropY + heroIKTargets.breathLift * 0.4
+                ? Math.max(
+                    onFlatFloor ? 0 : -0.44,
+                    effectivePelvisDropY +
+                      (onFlatFloor
+                        ? Math.max(0, heroIKTargets.breathLift * 0.4)
+                        : heroIKTargets.breathLift * 0.4)
+                  )
                 : 0;
             heroCustom.group.position.y = heroY + customIkDropY;
             heroCustom.group.rotation.z =
@@ -8942,7 +9511,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             }
 
             const ikPelvisOffset = ikGroundedNow
-              ? heroIKTargets.pelvisDropY + heroIKTargets.breathLift * 0.5
+              ? Math.max(0, heroIKTargets.pelvisDropY) + Math.max(0, heroIKTargets.breathLift * 0.35)
               : 0;
             const ikBodyPitch = ikGroundedNow ? heroIKTargets.slopePitchRad * 0.42 : 0;
             const ikBodyRoll = ikGroundedNow
@@ -9569,6 +10138,9 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 heroYaw = Math.atan2(worldInteract.aimX - heroX, worldInteract.aimZ - heroZ);
                 attackAnimTimer = 0.24;
                 activeAttackDuration = 0.24;
+                if (preRockCamMode !== null) {
+                  rockThrowCamHoldTimer = 0.42;
+                }
               }
             } else if (heldDefNow?.toolKind === 'bow') {
               // Quick-tap fallback when not holding Attack long enough
@@ -9728,6 +10300,9 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   } else if (bestTree.batchedEntries && bestTree.batchedEntries.length > 0) {
                     for (const be of bestTree.batchedEntries) {
                       hideBatchEntry(be, bestTree.x, bestTree.y - 60, bestTree.z);
+                    }
+                    if (bestTree.fruitHolder) {
+                      bestTree.fruitHolder.visible = false;
                     }
                     if (bestTree.fruitMeshes) {
                       for (const fm of bestTree.fruitMeshes) fm.visible = false;
@@ -10200,10 +10775,17 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             } else if (tr.batchedEntries && tr.batchedEntries.length > 0) {
               _treeDummy.position.set(tr.x, tr.y, tr.z);
               _treeDummy.rotation.set(tr.shakeDirZ * wobble, tr.rotation, -tr.shakeDirX * wobble);
-              _treeDummy.scale.setScalar(tr.size * 1.15);
+              _treeDummy.scale.setScalar(tr.baseScale ?? tr.size * 1.15);
               _treeDummy.updateMatrix();
               for (const be of tr.batchedEntries) {
                 setBatchEntryMatrix(be, _treeDummy.matrix);
+              }
+              if (tr.fruitHolder) {
+                tr.fruitHolder.rotation.set(
+                  tr.shakeDirZ * wobble,
+                  tr.rotation,
+                  -tr.shakeDirX * wobble
+                );
               }
             } else {
               _treeDummy.position.set(tr.x, tr.y, tr.z);
@@ -11199,6 +11781,44 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           inp.interactQueued = false;
           let interactConsumed = false;
 
+          // Player-Built Cottage Doors, Picket Garden Gates & Living Village Residents
+          if (playerBuilder && !isDriving) {
+            heroPoseForBuilderRef.current.x = heroX;
+            heroPoseForBuilderRef.current.y = heroY;
+            heroPoseForBuilderRef.current.z = heroZ;
+            heroPoseForBuilderRef.current.yaw = heroYaw;
+            playerBuilder.update(dt, gameElapsed, heroX, heroY, heroZ, liveHour, activeLevel.wind ?? 0.35);
+            if (playerBuilder.isActive()) {
+              playerBuilder.updateAim(camera, heroX, heroY, heroZ, heroYaw);
+              setVillagePrompt((cur) => (cur !== null ? null : cur));
+            } else {
+              const nearDoor = playerBuilder.findNearestDoor(heroX, heroZ);
+              const nearVillager = !nearDoor ? playerBuilder.findNearestVillager(heroX, heroZ) : null;
+              const nextHint = nearDoor
+                ? `Press E · ${nearDoor.label}`
+                : nearVillager
+                ? `Press E · Greet ${nearVillager.name} (${nearVillager.role})`
+                : null;
+              setVillagePrompt((cur) => (cur === nextHint ? cur : nextHint));
+              if (didInteract && nearDoor) {
+                playerBuilder.toggleDoor(nearDoor.id);
+                interactConsumed = true;
+              } else if (didInteract && nearVillager) {
+                const said = playerBuilder.greetVillager(nearVillager.id);
+                if (said) {
+                  setVillagerGreeting(said);
+                  if (villagerGreetingTimerRef.current) {
+                    window.clearTimeout(villagerGreetingTimerRef.current);
+                  }
+                  villagerGreetingTimerRef.current = window.setTimeout(() => {
+                    setVillagerGreeting(null);
+                  }, 5200);
+                }
+                interactConsumed = true;
+              }
+            }
+          }
+
           // Update carried rock/boulder + orange bullseye, thrown rock flight & impact physics, and 3D debris
           if (worldInteract && !isDriving) {
             const isHeroMovingInput =
@@ -11320,6 +11940,18 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             worldInteract.updateThrownRocks(simDt, rockTargetBuffer, throwCallbacks, collisionCtx);
             worldInteract.updateDebris(simDt);
 
+            // Respect manual camera toggle if the player explicitly switched views while holding/throwing a rock
+            if (
+              preRockCamMode !== null &&
+              preRockCamMode !== 'isometric' &&
+              resolvedCamModeRef.current !== 'isometric'
+            ) {
+              preRockCamMode = null;
+              preRockCamYaw = null;
+              preRockCamDist = null;
+              rockThrowCamHoldTimer = 0;
+            }
+
             // Priority 1: Throw carried rock/boulder when pressing Use (E)
             if (didInteract && worldInteract.carriedRock) {
               interactConsumed = true;
@@ -11330,10 +11962,19 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 heroYaw = aimYaw;
                 attackAnimTimer = 0.24;
                 activeAttackDuration = 0.24;
-                exitRockAimPov();
+                if (preRockCamMode !== null) {
+                  rockThrowCamHoldTimer = 0.42;
+                }
               }
             } else if (!worldInteract.carriedRock && preRockCamMode !== null) {
-              exitRockAimPov();
+              if (rockThrowCamHoldTimer > 0) {
+                rockThrowCamHoldTimer = Math.max(0, rockThrowCamHoldTimer - dt);
+                if (rockThrowCamHoldTimer <= 0) {
+                  exitRockAimPov();
+                }
+              } else {
+                exitRockAimPov();
+              }
             }
           }
 
@@ -11374,6 +12015,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             // Detach all remaining canopy apples at their exact 3D world positions & drop them to the ground!
             let droppedCount = 0;
             climbingTree.treeGroup?.updateMatrixWorld(true);
+            climbingTree.fruitHolder?.updateMatrixWorld(true);
             if (climbingTree.fruitMeshes && climbingTree.fruitMeshes.length > 0) {
               const primaryIm = climbingTree.fruitMeshes[0];
               primaryIm.updateMatrixWorld(true);
@@ -11568,6 +12210,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           let nearInteractableEntity = false;
           heroInsideWalkInBuilding = false;
           insideBuildingCeilingY = 999;
+          insideBuildingBounds = null;
 
           // Refresh stroll seat index when progressive island rock scatter finishes streaming in
           if (islandHandles.harvestableScatter.length !== strollIndexScatterCount) {
@@ -16846,6 +17489,20 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           forestClearHoldTimer = 0;
         }
 
+        // Player-built roofed cottages: keep roofs 100% solid & pull camera to a closer interior view
+        const pbInside = playerBuilder?.getInsideBuildingInfo() ?? null;
+        if (pbInside) {
+          heroInsideWalkInBuilding = true;
+          insideBuildingCeilingY = Math.min(insideBuildingCeilingY, pbInside.ceilingY);
+          insideBuildingBounds = {
+            minX: pbInside.minX,
+            maxX: pbInside.maxX,
+            minZ: pbInside.minZ,
+            maxZ: pbInside.maxZ,
+            floorY: pbInside.floorY,
+          };
+        }
+
         // Smoothly pull camera inside the cavern / building / dense forest and auto-switch to 'close' view
         const heroInCave =
           env === 'openWorld' && isInsideAnyCave(activeLevel.terrain, heroX, heroZ);
@@ -17017,6 +17674,20 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               camera.updateMatrixWorld();
             }
           }
+        } else if (playerBuilder?.isCameraDetached()) {
+          // Smooth damped Detached Free-Orbit Build Camera (or Bird's-Eye layout view)
+          const targetBuildFov = playerBuilder.isBirdEye() ? 44 : 50;
+          const nextBuildFov = THREE.MathUtils.damp(camera.fov, targetBuildFov, 8, dt);
+          if (Math.abs(nextBuildFov - camera.fov) > 0.04) {
+            camera.fov = nextBuildFov;
+            camera.updateProjectionMatrix();
+          }
+          playerBuilder.getBuildCameraPose(_targetCamPos, _lookTarget);
+          const alpha = 1 - Math.exp(-10.5 * Math.min(dt, 0.05));
+          camera.position.lerp(_targetCamPos, alpha);
+          _cutCurrLook.lerp(_lookTarget, alpha);
+          camera.lookAt(_cutCurrLook);
+          camera.updateMatrixWorld();
         } else {
           const isRpgIsoNow = activeLevel.gameplayMode === 'rpg' && camModeNow === 'isometric';
           if (camModeNow !== prevCamModeForSnap) {
@@ -17033,7 +17704,9 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               : camModeNow === 'heroFront'
               ? 58
               : camModeNow === 'close'
-              ? 56
+              ? insideBuildingBounds
+                ? 62
+                : 56
               : camModeNow === 'sideScroll'
               ? 42
               : camModeNow === 'cozy'
@@ -17086,10 +17759,32 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               _lookTarget.set(heroX + 1.8, sideLookY, 0);
             } else if (camModeNow === 'close') {
               // Dedicated Close View (4th camera mode): preserves inp.cameraYaw so all directional keys stay 100% consistent with Isometric
-              const closeDist = heroInCave ? 3.85 : heroInsideWalkInBuilding ? 4.05 : 5.15;
+              const bSpanX = insideBuildingBounds
+                ? Math.max(1.4, insideBuildingBounds.maxX - insideBuildingBounds.minX)
+                : 8;
+              const bSpanZ = insideBuildingBounds
+                ? Math.max(1.4, insideBuildingBounds.maxZ - insideBuildingBounds.minZ)
+                : 8;
+              const compactInteriorDist = insideBuildingBounds
+                ? THREE.MathUtils.clamp(Math.min(bSpanX, bSpanZ) * 0.68, 1.55, 3.25)
+                : 4.05;
+              const closeDist = heroInCave
+                ? 3.85
+                : heroInsideWalkInBuilding
+                ? compactInteriorDist
+                : 5.15;
+              const headroom =
+                insideBuildingCeilingY < 900 ? Math.max(1.2, insideBuildingCeilingY - heroY) : 2.6;
+              const compactInteriorHeight = insideBuildingBounds
+                ? THREE.MathUtils.clamp(headroom * 0.64, 1.15, 1.65)
+                : 2.15;
               const closeHeight =
-                (heroInCave ? 1.95 : heroInsideWalkInBuilding ? 2.15 : 3.05) +
-                inp.lookPitchOffset * 0.4;
+                (heroInCave
+                  ? 1.95
+                  : heroInsideWalkInBuilding
+                  ? compactInteriorHeight
+                  : 3.05) +
+                inp.lookPitchOffset * 0.32;
 
               _targetCamPos.set(
                 heroX + Math.sin(inp.cameraYaw) * closeDist + shakeX,
@@ -17103,7 +17798,10 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 );
               }
               if (heroInsideWalkInBuilding && insideBuildingCeilingY < 900) {
-                _targetCamPos.y = Math.min(_targetCamPos.y, insideBuildingCeilingY - 0.52);
+                _targetCamPos.y = Math.min(
+                  _targetCamPos.y,
+                  insideBuildingCeilingY - (insideBuildingBounds ? 0.36 : 0.52)
+                );
               }
               if (!heroInCave && !heroInsideWalkInBuilding) {
                 _targetCamPos.y = Math.max(
@@ -17111,7 +17809,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   sampleLevelHeight(activeLevel, _targetCamPos.x, _targetCamPos.z) + 1.25
                 );
               }
-              _lookTarget.set(heroX, heroY + 1.18, heroZ);
+              _lookTarget.set(heroX, heroY + (insideBuildingBounds ? 1.12 : 1.18), heroZ);
             } else if (camModeNow === 'front') {
               // Front View: tight, eye-level just-behind chase camera (not isometric) keeping hero right in front & always looking forward
               const openDist = THREE.MathUtils.clamp(
@@ -17231,11 +17929,35 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               applyUniversalCameraAutoZoom();
             }
 
+            // Keep close/chase camera smoothly inside player-built cottage walls beneath intact roofs
+            if (insideBuildingBounds && camModeNow !== 'sideScroll') {
+              const wallInset = 0.38;
+              const bMinX = Math.min(heroX - 0.25, insideBuildingBounds.minX + wallInset);
+              const bMaxX = Math.max(heroX + 0.25, insideBuildingBounds.maxX - wallInset);
+              const bMinZ = Math.min(heroZ - 0.25, insideBuildingBounds.minZ + wallInset);
+              const bMaxZ = Math.max(heroZ + 0.25, insideBuildingBounds.maxZ - wallInset);
+              const rayDx = _targetCamPos.x - heroX;
+              const rayDz = _targetCamPos.z - heroZ;
+              let tClip = 1;
+              if (rayDx > 0.001) tClip = Math.min(tClip, (bMaxX - heroX) / rayDx);
+              else if (rayDx < -0.001) tClip = Math.min(tClip, (bMinX - heroX) / rayDx);
+              if (rayDz > 0.001) tClip = Math.min(tClip, (bMaxZ - heroZ) / rayDz);
+              else if (rayDz < -0.001) tClip = Math.min(tClip, (bMinZ - heroZ) / rayDz);
+              tClip = THREE.MathUtils.clamp(tClip, 0.22, 1);
+              _targetCamPos.x = heroX + rayDx * tClip;
+              _targetCamPos.z = heroZ + rayDz * tClip;
+              _targetCamPos.y = THREE.MathUtils.clamp(
+                _targetCamPos.y,
+                insideBuildingBounds.floorY + 0.92,
+                insideBuildingCeilingY < 900 ? insideBuildingCeilingY - 0.36 : _targetCamPos.y
+              );
+            }
+
             if (activeCutaway) {
               _cutBaseCamPos.copy(_targetCamPos);
               _cutBaseCamLook.copy(_lookTarget);
             } else {
-              camera.position.lerp(_targetCamPos, 0.2);
+              camera.position.lerp(_targetCamPos, insideBuildingBounds ? 0.28 : 0.2);
               camera.lookAt(_lookTarget);
               _cutCurrLook.copy(_lookTarget);
               camera.updateMatrixWorld();
@@ -17674,6 +18396,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       clearTimeout(frameId);
       ro.disconnect();
       dom.removeEventListener('pointerdown', onPointerDown);
+      dom.removeEventListener('contextmenu', onContextMenu);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerUp);
@@ -17691,6 +18414,9 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       syncWorldSnowCoverage(0);
       worldInteract?.dispose();
       worldInteract = null;
+      playerBuilder?.dispose();
+      playerBuilder = null;
+      playerBuilderRef.current = null;
       navMeshEngine?.dispose();
       navMeshEngine = null;
       rapierPhysics?.dispose();
@@ -18015,6 +18741,52 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
     !activeChestLoot &&
     fastTravelState === null;
 
+  const resolvedChrome = resolveHudChrome(currentProject.hud);
+  const topBarIdle = buildChromeElementStyles(resolvedChrome.topBar, {
+    seed: 11,
+    defaultFontSizePx: 12,
+  });
+  const topBarMapActive = buildChromeElementStyles(resolvedChrome.topBar, {
+    seed: 12,
+    active: true,
+    activeBgHex: '#0EA5E9',
+    defaultFontSizePx: 12,
+  });
+  const topBarBagActive = buildChromeElementStyles(resolvedChrome.topBar, {
+    seed: 13,
+    active: true,
+    activeBgHex: '#20B46A',
+    defaultFontSizePx: 12,
+  });
+  const camActiveColor =
+    resolvedCamMode === 'firstPerson'
+      ? '#7C5CFF'
+      : resolvedCamMode === 'front'
+      ? '#10B981'
+      : resolvedCamMode === 'heroFront'
+      ? '#0EA5E9'
+      : resolvedCamMode === 'close'
+      ? '#F59E0B'
+      : null;
+  const topBarCamStyle = camActiveColor
+    ? buildChromeElementStyles(resolvedChrome.topBar, {
+        seed: 14,
+        active: true,
+        activeBgHex: camActiveColor,
+        activeTextHex: resolvedCamMode === 'close' ? '#0F172A' : '#FFFFFF',
+        defaultFontSizePx: 12,
+      })
+    : topBarIdle;
+  const promptBuilt = buildChromeElementStyles(resolvedChrome.prompts, {
+    seed: 23,
+    defaultFontSizePx: 12,
+  });
+  const hintStripBuilt = buildChromeElementStyles(resolvedChrome.prompts, {
+    seed: 29,
+    defaultFontSizePx: 10,
+    fontSizeOffset: -2,
+  });
+
   return (
     <div className="fixed inset-0 z-50 bg-black select-none overflow-hidden">
       {/* 3D Canvas */}
@@ -18081,148 +18853,248 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       {/* Top-center Play Chrome (Non-RPG modes; RPG uses RpgGameHudOverlay) */}
       {!showTitle && !isRpgMode && (
         <div className="fixed top-4 left-1/2 -translate-x-1/2 flex items-center gap-2 z-20">
-          <div className="px-4 py-1.5 rounded-xl bg-black/70 text-white text-xs font-extrabold whitespace-nowrap">
-            {activePlayLevel?.name ?? currentLevel.name}
-          </div>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              setFastTravelState(null);
-              setWorldMapOpen((o) => !o);
-            }}
-            className={`px-3 h-9 rounded-xl border text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-              worldMapOpen || fastTravelState !== null
-                ? 'bg-[#0EA5E9] border-[#0EA5E9] text-white'
-                : 'bg-black/70 border-white/15 text-white hover:bg-black/85'
-            }`}
-            title="Open World Map (M)"
-          >
-            <MapIcon size={14} />
-            <span>Map</span>
-            <span className="px-1.5 py-0.5 rounded bg-white/15 text-[10px] font-bold">M</span>
-          </button>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.currentTarget.blur();
-              setInventoryMode('bag');
-              setInventoryOpen((o) => !o);
-            }}
-            className={`px-3 h-9 rounded-xl border text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-              inventoryOpen
-                ? 'bg-[#20B46A] border-[#20B46A] text-white'
-                : 'bg-black/70 border-white/15 text-white hover:bg-black/85'
-            }`}
-            title={`Open ${inventoryConfig.panelTitle} (${formatKeyCodeLabel(inventoryConfig.toggleKey)})`}
-          >
-            <Backpack size={14} />
-            <span>Bag</span>
-            <span className="tabular-nums text-[11px] text-white/80">
-              ({inventoryStacks.reduce((sum, s) => sum + s.qty, 0)})
-            </span>
-            <span className="px-1.5 py-0.5 rounded bg-white/15 text-[10px] font-bold">
-              {formatKeyCodeLabel(inventoryConfig.toggleKey)}
-            </span>
-          </button>
-          {!isDrivingMode && envType !== 'sideScroller' && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                toggleCharacterPov();
-              }}
-              className={`px-3 h-9 rounded-xl border text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-                resolvedCamMode === 'firstPerson'
-                  ? 'bg-[#7C5CFF] border-[#7C5CFF] text-white'
-                  : resolvedCamMode === 'front'
-                  ? 'bg-[#10B981] border-[#10B981] text-white'
-                  : resolvedCamMode === 'heroFront'
-                  ? 'bg-[#0EA5E9] border-[#0EA5E9] text-white'
-                  : resolvedCamMode === 'close'
-                  ? 'bg-[#F59E0B] border-[#F59E0B] text-slate-950'
-                  : 'bg-black/55 border-white/15 text-white hover:bg-black/75'
-              }`}
-              title="Cycle Camera View: Isometric / Front / Close / Face / POV (V)"
-            >
-              <Eye size={14} />
-              <span>
-                {resolvedCamMode === 'firstPerson'
-                  ? 'POV'
-                  : resolvedCamMode === 'front'
-                  ? 'Front'
-                  : resolvedCamMode === 'heroFront'
-                  ? 'Face'
-                  : resolvedCamMode === 'close'
-                  ? 'Close'
-                  : resolvedCamMode === 'isometric'
-                  ? 'Isometric'
-                  : 'Chase'}
-              </span>
-              <span className="px-1.5 py-0.5 rounded bg-white/15 text-[10px] font-bold">V</span>
-            </button>
+          {resolvedChrome.showTopBar && (
+            <>
+              <div
+                className="relative overflow-hidden px-4 py-1.5 text-xs font-extrabold whitespace-nowrap"
+                style={topBarIdle.style}
+              >
+                {topBarIdle.burnOverlayStyle && (
+                  <span
+                    className="pointer-events-none absolute inset-0"
+                    style={topBarIdle.burnOverlayStyle}
+                  />
+                )}
+                <span className="relative z-10">
+                  {activePlayLevel?.name ?? currentLevel.name}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  setFastTravelState(null);
+                  setWorldMapOpen((o) => !o);
+                }}
+                className="relative overflow-hidden px-3 h-9 text-xs font-extrabold inline-flex items-center gap-1.5 transition-transform hover:brightness-110 active:scale-95 whitespace-nowrap"
+                style={
+                  worldMapOpen || fastTravelState !== null
+                    ? topBarMapActive.style
+                    : topBarIdle.style
+                }
+                title="Open World Map (M)"
+              >
+                {!(worldMapOpen || fastTravelState !== null) && topBarIdle.burnOverlayStyle && (
+                  <span
+                    className="pointer-events-none absolute inset-0"
+                    style={topBarIdle.burnOverlayStyle}
+                  />
+                )}
+                <MapIcon size={14} className="relative z-10" />
+                <span className="relative z-10">Map</span>
+                {resolvedChrome.showKeycapBadges && (
+                  <span
+                    className="relative z-10 px-1.5 py-0.5 rounded text-[10px] font-bold"
+                    style={topBarIdle.keycapStyle}
+                  >
+                    M
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  setInventoryMode('bag');
+                  setInventoryOpen((o) => !o);
+                }}
+                className="relative overflow-hidden px-3 h-9 text-xs font-extrabold inline-flex items-center gap-1.5 transition-transform hover:brightness-110 active:scale-95 whitespace-nowrap"
+                style={inventoryOpen ? topBarBagActive.style : topBarIdle.style}
+                title={`Open ${inventoryConfig.panelTitle} (${formatKeyCodeLabel(inventoryConfig.toggleKey)})`}
+              >
+                {!inventoryOpen && topBarIdle.burnOverlayStyle && (
+                  <span
+                    className="pointer-events-none absolute inset-0"
+                    style={topBarIdle.burnOverlayStyle}
+                  />
+                )}
+                <Backpack size={14} className="relative z-10" />
+                <span className="relative z-10">Bag</span>
+                <span className="relative z-10 tabular-nums text-[11px] opacity-80">
+                  ({inventoryStacks.reduce((sum, s) => sum + s.qty, 0)})
+                </span>
+                {resolvedChrome.showKeycapBadges && (
+                  <span
+                    className="relative z-10 px-1.5 py-0.5 rounded text-[10px] font-bold"
+                    style={topBarIdle.keycapStyle}
+                  >
+                    {formatKeyCodeLabel(inventoryConfig.toggleKey)}
+                  </span>
+                )}
+              </button>
+              {playerBuildingEnabled && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    toggleBuildMode();
+                  }}
+                  className="relative overflow-hidden px-3 h-9 text-xs font-extrabold inline-flex items-center gap-1.5 transition-transform hover:brightness-110 active:scale-95 whitespace-nowrap"
+                  style={builderHud.active ? topBarMapActive.style : topBarIdle.style}
+                  title="Toggle In-Game Cottage & Village Builder (B)"
+                >
+                  {!builderHud.active && topBarIdle.burnOverlayStyle && (
+                    <span
+                      className="pointer-events-none absolute inset-0"
+                      style={topBarIdle.burnOverlayStyle}
+                    />
+                  )}
+                  <Hammer size={14} className="relative z-10" />
+                  <span className="relative z-10">Build</span>
+                  {resolvedChrome.showKeycapBadges && (
+                    <span
+                      className="relative z-10 px-1.5 py-0.5 rounded text-[10px] font-bold"
+                      style={topBarIdle.keycapStyle}
+                    >
+                      B
+                    </span>
+                  )}
+                </button>
+              )}
+              {!isDrivingMode && envType !== 'sideScroller' && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    toggleCharacterPov();
+                  }}
+                  className="relative overflow-hidden px-3 h-9 text-xs font-extrabold inline-flex items-center gap-1.5 transition-transform hover:brightness-110 active:scale-95 whitespace-nowrap"
+                  style={topBarCamStyle.style}
+                  title="Cycle Camera View: Isometric / Front / Close / Face / POV (V)"
+                >
+                  {!camActiveColor && topBarIdle.burnOverlayStyle && (
+                    <span
+                      className="pointer-events-none absolute inset-0"
+                      style={topBarIdle.burnOverlayStyle}
+                    />
+                  )}
+                  <Eye size={14} className="relative z-10" />
+                  <span className="relative z-10">
+                    {resolvedCamMode === 'firstPerson'
+                      ? 'POV'
+                      : resolvedCamMode === 'front'
+                      ? 'Front'
+                      : resolvedCamMode === 'heroFront'
+                      ? 'Face'
+                      : resolvedCamMode === 'close'
+                      ? 'Close'
+                      : resolvedCamMode === 'isometric'
+                      ? 'Isometric'
+                      : 'Chase'}
+                  </span>
+                  {resolvedChrome.showKeycapBadges && (
+                    <span
+                      className="relative z-10 px-1.5 py-0.5 rounded text-[10px] font-bold"
+                      style={topBarIdle.keycapStyle}
+                    >
+                      V
+                    </span>
+                  )}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setPaused((p) => !p)}
+                className="relative overflow-hidden w-9 h-9 flex items-center justify-center transition-transform hover:brightness-110 active:scale-95"
+                style={topBarIdle.style}
+                title="Pause"
+              >
+                {topBarIdle.burnOverlayStyle && (
+                  <span
+                    className="pointer-events-none absolute inset-0"
+                    style={topBarIdle.burnOverlayStyle}
+                  />
+                )}
+                <Pause size={15} className="relative z-10" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !muted;
+                  setMuted(next);
+                  AudioEngine.setMuted(next);
+                }}
+                className="relative overflow-hidden w-9 h-9 flex items-center justify-center transition-transform hover:brightness-110 active:scale-95"
+                style={topBarIdle.style}
+                title="Toggle sound"
+              >
+                {topBarIdle.burnOverlayStyle && (
+                  <span
+                    className="pointer-events-none absolute inset-0"
+                    style={topBarIdle.burnOverlayStyle}
+                  />
+                )}
+                <span className="relative z-10">
+                  {muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={handleRestart}
+                className="relative overflow-hidden w-9 h-9 flex items-center justify-center transition-transform hover:brightness-110 active:scale-95"
+                style={topBarIdle.style}
+                title="Restart level"
+              >
+                {topBarIdle.burnOverlayStyle && (
+                  <span
+                    className="pointer-events-none absolute inset-0"
+                    style={topBarIdle.burnOverlayStyle}
+                  />
+                )}
+                <RotateCcw size={15} className="relative z-10" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const nextMode =
+                    chatSettings.displayMode === 'bubbles' ? 'bottomPanel' : 'bubbles';
+                  store.updateProject('toggle chat display mode', (p) => ({
+                    ...p,
+                    chatSettings: {
+                      ...resolveChatDisplaySettings(p.chatSettings),
+                      displayMode: nextMode,
+                    },
+                  }));
+                  showToastGlobal(
+                    nextMode === 'bubbles'
+                      ? 'Switched to 3D Chat Bubbles'
+                      : 'Switched to Bottom Chat Panel'
+                  );
+                }}
+                className="relative overflow-hidden px-2.5 h-9 text-xs font-bold inline-flex items-center gap-1.5 transition-transform hover:brightness-110 active:scale-95 whitespace-nowrap"
+                style={topBarIdle.style}
+                title="Switch between 3D Chat Bubbles and Bottom Chat Panel"
+              >
+                {topBarIdle.burnOverlayStyle && (
+                  <span
+                    className="pointer-events-none absolute inset-0"
+                    style={topBarIdle.burnOverlayStyle}
+                  />
+                )}
+                {chatSettings.displayMode === 'bubbles' ? (
+                  <>
+                    <MessageCircle size={14} className="relative z-10" />
+                    <span className="relative z-10 hidden sm:inline">Bubbles</span>
+                  </>
+                ) : (
+                  <>
+                    <PanelBottom size={14} className="relative z-10" />
+                    <span className="relative z-10 hidden sm:inline">Bottom Panel</span>
+                  </>
+                )}
+              </button>
+            </>
           )}
-          <button
-            type="button"
-            onClick={() => setPaused((p) => !p)}
-            className="w-9 h-9 rounded-xl bg-black/70 text-white flex items-center justify-center hover:bg-black/85"
-            title="Pause"
-          >
-            <Pause size={15} />
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              const next = !muted;
-              setMuted(next);
-              AudioEngine.setMuted(next);
-            }}
-            className="w-9 h-9 rounded-xl bg-black/70 text-white flex items-center justify-center hover:bg-black/85"
-            title="Toggle sound"
-          >
-            {muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
-          </button>
-          <button
-            type="button"
-            onClick={handleRestart}
-            className="w-9 h-9 rounded-xl bg-black/70 text-white flex items-center justify-center hover:bg-black/85"
-            title="Restart level"
-          >
-            <RotateCcw size={15} />
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              const nextMode =
-                chatSettings.displayMode === 'bubbles' ? 'bottomPanel' : 'bubbles';
-              store.updateProject('toggle chat display mode', (p) => ({
-                ...p,
-                chatSettings: {
-                  ...resolveChatDisplaySettings(p.chatSettings),
-                  displayMode: nextMode,
-                },
-              }));
-              showToastGlobal(
-                nextMode === 'bubbles'
-                  ? 'Switched to 3D Chat Bubbles'
-                  : 'Switched to Bottom Chat Panel'
-              );
-            }}
-            className="px-2.5 h-9 rounded-xl bg-black/70 border border-white/15 text-white text-xs font-bold inline-flex items-center gap-1.5 hover:bg-black/85 whitespace-nowrap"
-            title="Switch between 3D Chat Bubbles and Bottom Chat Panel"
-          >
-            {chatSettings.displayMode === 'bubbles' ? (
-              <>
-                <MessageCircle size={14} />
-                <span className="hidden sm:inline">Bubbles</span>
-              </>
-            ) : (
-              <>
-                <PanelBottom size={14} />
-                <span className="hidden sm:inline">Bottom Panel</span>
-              </>
-            )}
-          </button>
           <button
             type="button"
             onClick={() => {
@@ -18625,12 +19497,30 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         <div
           className={`fixed ${
             isRpgMode ? 'bottom-28' : unlockedPowers.length > 0 ? 'bottom-32' : 'bottom-24'
-          } left-1/2 -translate-x-1/2 px-4 py-2 rounded-xl bg-[#11141D]/92 border border-[#F59E0B]/50 text-white text-xs font-extrabold shadow-xl z-30 flex items-center gap-2 whitespace-nowrap`}
+          } left-1/2 -translate-x-1/2 px-4 py-2 text-xs font-extrabold z-30 flex items-center gap-2 whitespace-nowrap overflow-hidden`}
+          style={promptBuilt.style}
         >
-          <Anvil size={14} className="text-[#F59E0B]" />
-          <span>
-            Press <span className="px-1.5 py-0.5 mx-0.5 rounded bg-white/15 font-mono text-[11px]">E</span> to use{' '}
-            <span className="text-[#F59E0B]">Crafting Bench</span>
+          {promptBuilt.burnOverlayStyle && (
+            <span
+              className="pointer-events-none absolute inset-0"
+              style={promptBuilt.burnOverlayStyle}
+            />
+          )}
+          <Anvil size={14} className="relative z-10" style={{ color: promptBuilt.accentHex }} />
+          <span className="relative z-10">
+            Press{' '}
+            {resolvedChrome.showKeycapBadges ? (
+              <span
+                className="px-1.5 py-0.5 mx-0.5 rounded font-mono text-[11px] font-black"
+                style={promptBuilt.keycapStyle}
+              >
+                E
+              </span>
+            ) : (
+              <span className="font-black mx-0.5">E</span>
+            )}{' '}
+            to use{' '}
+            <span style={{ color: promptBuilt.accentHex }}>Crafting Bench</span>
           </span>
         </div>
       )}
@@ -18649,10 +19539,12 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         glidePrompt={glidePrompt}
         worldActionPrompt={worldActionPrompt}
         isRpgMode={isRpgMode}
+        promptChrome={resolvedChrome.prompts}
+        showKeycaps={resolvedChrome.showKeycapBadges}
       />
 
       {/* Quick Misfit Powers + Held-Tool Bar + Subtle Control Hint (Non-RPG modes) */}
-      {controlsActive && !activeBottomSpeech && !isDrivingMode && !isRpgMode && (
+      {controlsActive && !activeBottomSpeech && !isDrivingMode && !isRpgMode && !builderHud.active && (
         <div className="fixed bottom-3 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5 z-20">
           {unlockedPowers.length > 0 && (
             <div className="flex items-center gap-1.5 p-1 rounded-xl bg-[#11141D]/88 border border-white/15 shadow-lg">
@@ -18762,21 +19654,34 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             </div>
           )}
 
-          <div className="pointer-events-none text-[10px] font-semibold text-white/80 bg-black/55 px-3 py-1 rounded-lg whitespace-nowrap">
-            {vultureLookoutActive
-              ? 'High Sight Aerial Lookout · Press Q or Space to return to trail'
-              : resolvedCamMode === 'sideScroll'
-              ? `A/D or Stick move · W/Space/Shift jump · F/Ctrl hit · E/Alt use · M map · ${formatKeyCodeLabel(inventoryConfig.toggleKey)} bag`
-              : isBuddiesMode
-              ? `WASD move · Q use power · X switch power · E/Alt gather/talk · M map · ${formatKeyCodeLabel(inventoryConfig.toggleKey)} bag · V view`
-              : resolvedCamMode === 'firstPerson'
-              ? `W/S move · A/D turn · Space/Shift jump · F/Ctrl hit · E/Alt use · M map · ${formatKeyCodeLabel(inventoryConfig.toggleKey)} bag · V view`
-              : resolvedCamMode === 'front'
-              ? `W/S move · A/D turn world · Space/Shift jump · F/Ctrl hit · E/Alt use · M map · ${formatKeyCodeLabel(inventoryConfig.toggleKey)} bag · V view`
-              : resolvedCamMode === 'heroFront'
-              ? `WASD or Stick move · Space/Shift jump · F/Ctrl hit · E/Alt use · M map · ${formatKeyCodeLabel(inventoryConfig.toggleKey)} bag · V view`
-              : `WASD move · Space/Shift jump · F/Ctrl hit · E/Alt use · M map · ${formatKeyCodeLabel(inventoryConfig.toggleKey)} bag · V view`}
-          </div>
+          {resolvedChrome.showControlHints && (
+            <div
+              className="pointer-events-none relative overflow-hidden text-[10px] font-semibold px-3 py-1 whitespace-nowrap"
+              style={hintStripBuilt.style}
+            >
+              {hintStripBuilt.burnOverlayStyle && (
+                <span
+                  className="pointer-events-none absolute inset-0"
+                  style={hintStripBuilt.burnOverlayStyle}
+                />
+              )}
+              <span className="relative z-10">
+                {vultureLookoutActive
+                  ? 'High Sight Aerial Lookout · Press Q or Space to return to trail'
+                  : resolvedCamMode === 'sideScroll'
+                  ? `A/D or Stick move · W/Space/Shift jump · F/Ctrl hit · E/Alt use · M map · ${formatKeyCodeLabel(inventoryConfig.toggleKey)} bag`
+                  : isBuddiesMode
+                  ? `WASD move · Q use power · X switch power · E/Alt gather/talk · M map · ${formatKeyCodeLabel(inventoryConfig.toggleKey)} bag · V view`
+                  : resolvedCamMode === 'firstPerson'
+                  ? `W/S move · A/D turn · Space/Shift jump · F/Ctrl hit · E/Alt use · M map · ${formatKeyCodeLabel(inventoryConfig.toggleKey)} bag · V view`
+                  : resolvedCamMode === 'front'
+                  ? `W/S move · A/D turn world · Space/Shift jump · F/Ctrl hit · E/Alt use · M map · ${formatKeyCodeLabel(inventoryConfig.toggleKey)} bag · V view`
+                  : resolvedCamMode === 'heroFront'
+                  ? `WASD or Stick move · Space/Shift jump · F/Ctrl hit · E/Alt use · M map · ${formatKeyCodeLabel(inventoryConfig.toggleKey)} bag · V view`
+                  : `WASD move · Space/Shift jump · F/Ctrl hit · E/Alt use · M map · ${formatKeyCodeLabel(inventoryConfig.toggleKey)} bag · V view`}
+              </span>
+            </div>
+          )}
         </div>
       )}
 
@@ -18830,8 +19735,17 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
 
       {/* Toast message */}
       {toast && (
-        <div className="fixed top-18 left-1/2 -translate-x-1/2 px-4 py-2 rounded-xl bg-[#171A23]/95 border border-white/10 text-white text-xs font-bold shadow-lg z-30">
-          {toast}
+        <div
+          className="fixed top-18 left-1/2 -translate-x-1/2 px-4 py-2 text-xs font-bold z-30 overflow-hidden"
+          style={promptBuilt.style}
+        >
+          {promptBuilt.burnOverlayStyle && (
+            <span
+              className="pointer-events-none absolute inset-0"
+              style={promptBuilt.burnOverlayStyle}
+            />
+          )}
+          <span className="relative z-10">{toast}</span>
         </div>
       )}
 
@@ -19259,6 +20173,111 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             store.setPlayFromPoint(null);
             store.setIsPlaying(false);
           }}
+          playerBuildingEnabled={playerBuildingEnabled}
+          buildModeActive={builderHud.active}
+          onToggleBuildMode={toggleBuildMode}
+        />
+      )}
+
+      {/* Subtle Cottage Interior Banner (when walking inside a roofed player-built cottage) */}
+      {builderHud.insideCottageName && !showTitle && !dead && !finished && !builderHud.active && (
+        <div
+          className="pointer-events-none fixed top-16 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1 rounded-lg border text-xs font-semibold tracking-wide"
+          style={{
+            backgroundColor: 'rgba(22, 19, 16, 0.86)',
+            borderColor: 'rgba(235, 224, 206, 0.18)',
+            color: '#F4EDE0',
+          }}
+        >
+          Inside {builderHud.insideCottageName}
+        </div>
+      )}
+
+      {/* Nearby Player-Built Door, Picket Gate, or Woodland Villager Prompt */}
+      {villagePrompt && !builderHud.active && !showTitle && !dead && !finished && !paused && (
+        <div
+          className="pointer-events-none fixed bottom-24 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-lg border text-xs font-semibold shadow-lg"
+          style={{
+            backgroundColor: 'rgba(22, 19, 16, 0.90)',
+            borderColor: 'rgba(224, 159, 62, 0.45)',
+            color: '#F4EDE0',
+          }}
+        >
+          {villagePrompt}
+        </div>
+      )}
+
+      {/* Cozy Woodland Villager Greeting Banner */}
+      {villagerGreeting && !showTitle && !dead && !finished && (
+        <div
+          className="fixed bottom-28 left-1/2 -translate-x-1/2 z-40 max-w-md rounded-xl border px-4 py-3 shadow-2xl"
+          style={{
+            backgroundColor: 'rgba(22, 19, 16, 0.94)',
+            borderColor: 'rgba(224, 159, 62, 0.4)',
+            color: '#F4EDE0',
+          }}
+        >
+          <div className="flex items-center justify-between gap-4 mb-1">
+            <span className="text-xs font-bold text-[#E09F3E]">
+              {villagerGreeting.name} · {villagerGreeting.role}
+            </span>
+            <button
+              type="button"
+              onClick={() => setVillagerGreeting(null)}
+              className="text-stone-400 hover:text-white text-xs"
+            >
+              ×
+            </button>
+          </div>
+          <p className="text-xs leading-relaxed text-stone-100">{villagerGreeting.text}</p>
+        </div>
+      )}
+
+      {/* In-Game Organic Cottage & Village Builder Dock */}
+      {playerBuildingEnabled && builderHud.active && !showTitle && !dead && !finished && !paused && (
+        <PlayerBuilderDock
+          snapshot={builderHud}
+          clusters={builderClusters}
+          inventoryStacks={inventoryStacks}
+          onSelectCategory={(cat) => playerBuilderRef.current?.selectCategory(cat)}
+          onSelectPiece={(id) => playerBuilderRef.current?.selectPiece(id)}
+          onSelectMaterial={(mat) => playerBuilderRef.current?.selectMaterial(mat)}
+          onSelectStylePack={(pack) => playerBuilderRef.current?.selectStylePack(pack)}
+          onToggleBirdEye={() => {
+            const pose = heroPoseForBuilderRef.current;
+            playerBuilderRef.current?.toggleBirdEye(pose.x, pose.z, inputRef.current.cameraYaw);
+          }}
+          onToggleDetachedCam={() => {
+            const pose = heroPoseForBuilderRef.current;
+            playerBuilderRef.current?.toggleDetachedCam(pose.x, pose.y, pose.z, inputRef.current.cameraYaw);
+          }}
+          onFocusStructure={() => {
+            const pose = heroPoseForBuilderRef.current;
+            playerBuilderRef.current?.focusStructure(pose.x, pose.y, pose.z);
+          }}
+          onToggleFreePlace={() => playerBuilderRef.current?.toggleFreePlace()}
+          onRotate={() => playerBuilderRef.current?.rotateStep(1)}
+          onCycleVariant={() => playerBuilderRef.current?.cycleVariantSeed()}
+          onStepElevation={(delta) => playerBuilderRef.current?.stepElevation(delta)}
+          onToggleResizeMode={() => playerBuilderRef.current?.toggleResizeMode()}
+          onAutoFitRoof={() => playerBuilderRef.current?.autoFitSelectedRoof()}
+          onResizeRoofDims={(patch) => playerBuilderRef.current?.setSelectedRoofDimensions(patch)}
+          onDoneResizeRoof={() => playerBuilderRef.current?.clearSelectedRoof()}
+          onCopy={() => playerBuilderRef.current?.toggleCopyMode()}
+          onPaste={() => playerBuilderRef.current?.pasteFromClipboard(false)}
+          onToggleRemove={() => playerBuilderRef.current?.toggleRemoveMode()}
+          onUndo={() => playerBuilderRef.current?.undo()}
+          onCloseBuildMode={() => playerBuilderRef.current?.setActive(false)}
+          onPromoteToLevel={() => {
+            const pieces = playerBuilderRef.current?.getPieces() ?? [];
+            if (pieces.length === 0) return;
+            store.updateLevel('promote player-built village into level', (lvl) => ({
+              ...lvl,
+              promotedVillagePieces: pieces,
+            }));
+            showToastGlobal(`Saved ${pieces.length} cottage pieces permanently into ${currentLevel.name}!`);
+          }}
+          onResetVillage={() => playerBuilderRef.current?.resetVillage()}
         />
       )}
 

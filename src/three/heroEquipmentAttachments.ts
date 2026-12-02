@@ -681,20 +681,16 @@ function buildHeldItemsInAnchor(anchor: THREE.Group, heroScale: number): {
   const rodGrip = new THREE.Mesh(new THREE.CylinderGeometry(0.028 * hs, 0.032 * hs, 0.26 * hs, 6), rodCorkMat);
   rodGrip.rotation.x = Math.PI / 2;
   rodGrip.position.z = 0.06 * hs;
-  const rodLower = new THREE.Mesh(new THREE.CylinderGeometry(0.016 * hs, 0.025 * hs, 0.92 * hs, 6), bambooMat);
-  rodLower.rotation.x = Math.PI / 2;
-  rodLower.position.z = 0.62 * hs;
-  rodLower.castShadow = true;
-  const rodUpper = new THREE.Mesh(new THREE.CylinderGeometry(0.008 * hs, 0.016 * hs, 0.88 * hs, 5), bambooMat);
-  rodUpper.rotation.x = Math.PI / 2 + 0.09;
-  rodUpper.position.set(0, 0.04 * hs, 1.48 * hs);
-  rodUpper.castShadow = true;
+  const rodShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.008 * hs, 0.025 * hs, 1.78 * hs, 8), bambooMat);
+  rodShaft.rotation.x = Math.PI / 2;
+  rodShaft.position.set(0, 0, 1.03 * hs);
+  rodShaft.castShadow = true;
   const reel = new THREE.Mesh(new THREE.CylinderGeometry(0.05 * hs, 0.05 * hs, 0.04 * hs, 10), goldMat);
   reel.rotation.z = Math.PI / 2;
   reel.position.set(0.038 * hs, -0.045 * hs, 0.23 * hs);
   const fishingRodTip = new THREE.Object3D();
-  fishingRodTip.position.set(0, 0.08 * hs, 1.92 * hs);
-  fishingPole.add(rodGrip, rodLower, rodUpper, reel, fishingRodTip);
+  fishingRodTip.position.set(0, 0, 1.92 * hs);
+  fishingPole.add(rodGrip, rodShaft, reel, fishingRodTip);
   anchor.add(fishingPole);
 
   // 4. Pine Torch (angled upward ~32° from fist)

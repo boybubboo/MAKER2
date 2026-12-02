@@ -7,6 +7,7 @@ import {
   resolveChatDisplaySettings,
 } from '../../data/chatBubblePresets';
 import type { ChatBubbleStyle, ChatDisplaySettings, EntityKind, HudWidgetShape } from '../../types/maker';
+import { useCustomFontsVersion } from '../../utils/customFontVault';
 import { buildSurfaceVisualStyles } from '../../utils/hudMaterials';
 
 export interface ChatHistoryEntry {
@@ -155,8 +156,12 @@ export const ChatBubbleView: React.FC<ChatBubbleViewProps> = ({
   onClick,
   onDismiss,
 }) => {
+  const customFontsVersion = useCustomFontsVersion();
   const style = useMemo(() => resolveChatBubbleStyle(rawStyle, kind), [rawStyle, kind]);
-  const font = useMemo(() => getChatFontOption(style.fontFamily), [style.fontFamily]);
+  const font = useMemo(
+    () => getChatFontOption(style.fontFamily),
+    [style.fontFamily, customFontsVersion]
+  );
   const { visibleText, isTyping, revealAll } = useTypewriterText(
     text,
     !compact && style.typewriterEffect,
@@ -569,7 +574,11 @@ export const BottomChatPanelView: React.FC<BottomChatPanelViewProps> = ({
         ? 'cinzel'
         : 'sans');
 
-  const font = useMemo(() => getChatFontOption(resolvedFontId), [resolvedFontId]);
+  const customFontsVersion = useCustomFontsVersion();
+  const font = useMemo(
+    () => getChatFontOption(resolvedFontId),
+    [resolvedFontId, customFontsVersion]
+  );
 
   const { visibleText, isTyping, revealAll } = useTypewriterText(
     text,

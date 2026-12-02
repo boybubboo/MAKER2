@@ -11,18 +11,19 @@ import {
 import {
   CHAT_ANIM_OPTIONS,
   CHAT_BUBBLE_PRESETS,
-  CHAT_FONT_OPTIONS,
   CHAT_PANEL_THEMES,
   CHAT_SHADOW_OPTIONS,
   CHAT_SHAPE_OPTIONS,
   CHAT_TAIL_OPTIONS,
   createDefaultChatBubbleStyle,
+  getAllChatFontOptions,
   getPresetStyle,
   resolveChatBubbleStyle,
   resolveChatDisplaySettings,
   resolveEffectiveDialogueMode,
   resolveVoiceClipForLine,
 } from '../../data/chatBubblePresets';
+import { useCustomFontsVersion } from '../../utils/customFontVault';
 import { EntityKindMeta } from '../../data/registries';
 import type { MakerStore } from '../../store/useMakerStore';
 import type {
@@ -52,6 +53,7 @@ export const ChatBubbleStudioModal: React.FC<ChatBubbleStudioModalProps> = ({
   initialTab = 'bubble',
   onClose,
 }) => {
+  useCustomFontsVersion();
   const { currentProject, currentLevel } = store;
   const [target, setTarget] = useState<ChatStudioTarget>(initialTarget);
   const [activeTab, setActiveTab] = useState<'bubble' | 'panel'>(initialTab);
@@ -780,7 +782,7 @@ export const ChatBubbleStudioModal: React.FC<ChatBubbleStudioModalProps> = ({
                   <section className="space-y-3 pt-4 border-t border-slate-200/70 dark:border-white/[0.08]">
                     <FieldLabel text="Font & Typography" />
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-                      {CHAT_FONT_OPTIONS.map((f) => (
+                      {getAllChatFontOptions().map((f) => (
                         <button
                           key={f.id}
                           type="button"

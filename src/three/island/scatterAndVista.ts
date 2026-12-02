@@ -532,37 +532,42 @@ export function createScatterBuildPlan(
       const rec = records[rIdx];
       const kind = rec.item.kind === 'pine' ? 'pine' : rec.item.kind === 'birch' ? 'birch' : 'oak';
       const oakOrdinal = kind === 'oak' ? forestOakOrdinal++ : -1;
-      const treeScale = rec.treeGroup.scale.y || 1;
+      const treeScale = rec.baseScale ?? rec.treeGroup?.scale.y ?? 1;
 
       let hasFruit = false;
       let fruitMeshes: THREE.InstancedMesh[] = [];
       let fruitStemMesh: THREE.InstancedMesh | null = null;
       let fruitInstanceCount = 0;
-      rec.treeGroup.traverse((ch) => {
-        if (ch.name === 'canopy-fruit-group') {
-          if (kind !== 'oak') {
-            // Restrict orchard fruit strictly to default oak trees
-            ch.visible = false;
-            return;
+      const fruitSearchRoot = rec.fruitGroup ?? rec.treeGroup;
+      if (fruitSearchRoot) {
+        fruitSearchRoot.traverse((ch) => {
+          if (ch.name === 'canopy-fruit-group') {
+            if (kind !== 'oak') {
+              // Restrict orchard fruit strictly to default oak trees
+              ch.visible = false;
+              return;
+            }
+            hasFruit = true;
+            const ims = ch.userData.fruitInstMeshes as THREE.InstancedMesh[] | undefined;
+            if (ims && ims.length > 0) {
+              fruitMeshes = ims;
+              fruitInstanceCount = ims[0].count;
+            }
+            const sm = ch.userData.fruitStemInst as THREE.InstancedMesh | null | undefined;
+            if (sm) fruitStemMesh = sm;
           }
-          hasFruit = true;
-          const ims = ch.userData.fruitInstMeshes as THREE.InstancedMesh[] | undefined;
-          if (ims && ims.length > 0) {
-            fruitMeshes = ims;
-            fruitInstanceCount = ims[0].count;
-          }
-          const sm = ch.userData.fruitStemInst as THREE.InstancedMesh | null | undefined;
-          if (sm) fruitStemMesh = sm;
-        }
-      });
+        });
+      }
 
       // Compute raised canopy local vertical bounds for accurate fruit placement & Play Mode climbing
-      const storedBounds = rec.treeGroup.userData.canopyBounds as
-        | { minY: number; maxY: number }
-        | undefined;
-      const storedPuffs = rec.treeGroup.userData.canopyPuffs as
-        | { x: number; y: number; z: number; scaleX: number; scaleY: number; scaleZ: number }[]
-        | undefined;
+      const storedBounds =
+        rec.canopyBounds ??
+        (rec.treeGroup?.userData.canopyBounds as { minY: number; maxY: number } | undefined);
+      const storedPuffs =
+        rec.canopyPuffs ??
+        (rec.treeGroup?.userData.canopyPuffs as
+          | { x: number; y: number; z: number; scaleX: number; scaleY: number; scaleZ: number }[]
+          | undefined);
 
       let localCanopyMinY = storedBounds?.minY ?? 4.65;
       let localCanopyMaxY = storedBounds?.maxY ?? 6.85;
@@ -570,7 +575,7 @@ export function createScatterBuildPlan(
       let localCanopyCenterZ = 0;
       let localCanopyRadius = 1.45;
 
-      if (!storedBounds || !storedPuffs || storedPuffs.length === 0) {
+      if (rec.treeGroup && (!storedBounds || !storedPuffs || storedPuffs.length === 0)) {
         // Measure leaf meshes directly in local tree space (handles EZ-Tree leaf cards & custom GLB oaks)
         const prevPos = rec.treeGroup.position.clone();
         const prevRot = rec.treeGroup.rotation.clone();
@@ -619,6 +624,7 @@ export function createScatterBuildPlan(
       }
 
       // Populate ~30% of default oak trees with crisp, slightly smaller apples nestled inside the raised canopy!
+      let attachedFruitHolder = rec.fruitHolder;
       const naturalOrchard = !hasFruit && kind === 'oak' && isOrchardOakIndex(oakOrdinal);
       if (naturalOrchard) {
         ensureSharedOrchardAssets();
@@ -627,7 +633,7 @@ export function createScatterBuildPlan(
         orchardGrp.name = 'canopy-fruit-group';
         const appleIm = new THREE.InstancedMesh(sharedAppleGeo!, sharedAppleMat!, appleCount);
         const stemIm = new THREE.InstancedMesh(sharedStemGeo!, sharedStemMat!, appleCount);
-        appleIm.castShadow = true;
+        appleIm.castShadow = false;
         appleIm.userData.noVertexPaint = true;
         stemIm.userData.noVertexPaint = true;
 
@@ -679,7 +685,19 @@ export function createScatterBuildPlan(
         appleIm.computeBoundingSphere();
         stemIm.computeBoundingSphere();
         orchardGrp.add(appleIm, stemIm);
-        rec.treeGroup.add(orchardGrp);
+        if (rec.treeGroup) {
+          rec.treeGroup.add(orchardGrp);
+        } else {
+          if (!attachedFruitHolder) {
+            attachedFruitHolder = new THREE.Group();
+            attachedFruitHolder.name = 'canopy-fruit-holder';
+            attachedFruitHolder.position.set(rec.item.x, rec.y, rec.item.z);
+            attachedFruitHolder.rotation.set(0, rec.item.rotation, 0);
+            attachedFruitHolder.scale.setScalar(treeScale);
+            instancedGroup.add(attachedFruitHolder);
+          }
+          attachedFruitHolder.add(orchardGrp);
+        }
         fruitMeshes = [appleIm];
         fruitStemMesh = stemIm;
         fruitInstanceCount = appleCount;
@@ -700,7 +718,10 @@ export function createScatterBuildPlan(
         colorHex: rec.colorHex,
         instanceIndex: -1,
         meshes: [],
+        batchedEntries: rec.batchedEntries,
+        baseScale: rec.baseScale,
         treeGroup: rec.treeGroup,
+        fruitHolder: attachedFruitHolder,
         hp: 3,
         maxHp: 3,
         chopped: false,

@@ -1,18 +1,25 @@
 import React, { useRef, useState } from 'react';
 import {
+  Anvil,
   Backpack,
   Copy,
+  Eye,
   Gamepad2,
   Layers,
+  Map as MapIcon,
   MessageCircle,
   Palette,
   PanelBottom,
+  PanelTop,
+  Pause,
   Plus,
   RotateCcw,
   Scissors,
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  Upload,
+  Volume2,
   X,
 } from 'lucide-react';
 import {
@@ -20,6 +27,11 @@ import {
   resolveChatBubbleStyle,
   resolveChatDisplaySettings,
 } from '../../data/chatBubblePresets';
+import {
+  importCustomFontFile,
+  removeCustomFont,
+  useCustomFonts,
+} from '../../utils/customFontVault';
 import {
   applyHudThemeToWidgets,
   HUD_THEME_PRESETS,
@@ -38,10 +50,16 @@ import type {
   ActionButtonBinding,
   ChatFontId,
   DialogueOutputMode,
+  HudChromeConfig,
+  HudChromeElementStyle,
   HUDWidget,
   WidgetAnchor,
   WidgetKind,
 } from '../../types/maker';
+import {
+  buildChromeElementStyles,
+  resolveHudChrome,
+} from '../../utils/hudChromeStyle';
 import {
   HUD_BAR_STYLES,
   HUD_BORDER_STYLES,
@@ -61,6 +79,7 @@ import {
   useContextualAiPanelState,
 } from '../../ai/studioBridge';
 import { ContextualAiPanel } from '../shared/ContextualAiModal';
+import { HudChromeInspector, type ChromeSectionId } from './HudChromeInspector';
 
 const SWATCHES = [
   '#F2545B',
@@ -154,6 +173,11 @@ export const InterfaceStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   const { currentProject, currentLevel, currentWidget } = store;
   const aiPanelState = useContextualAiPanelState();
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const fontFileInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingFontScopeRef = useRef<'widget' | 'global' | 'topBar' | 'prompts'>('widget');
+  const customFonts = useCustomFonts();
+  const [loadingCustomFont, setLoadingCustomFont] = useState(false);
+  const [selectedChrome, setSelectedChrome] = useState<ChromeSectionId | null>(null);
   const [showingChatStudio, setShowingChatStudio] = useState(false);
   const [showingInventoryStudio, setShowingInventoryStudio] = useState(false);
   const [backdrop, setBackdrop] = useState<PreviewBackdropId>('meadow');
@@ -164,6 +188,22 @@ export const InterfaceStage: React.FC<{ store: MakerStore }> = ({ store }) => {
 
   const invConfig = resolveGameInventoryConfig(currentProject);
   const chatSettings = resolveChatDisplaySettings(currentProject.chatSettings);
+  const resolvedChrome = resolveHudChrome(currentProject.hud);
+  const topBarPreview = buildChromeElementStyles(resolvedChrome.topBar, {
+    seed: 11,
+    defaultFontSizePx: 10,
+    fontSizeOffset: -1,
+  });
+  const promptPreview = buildChromeElementStyles(resolvedChrome.prompts, {
+    seed: 23,
+    defaultFontSizePx: 10,
+    fontSizeOffset: -1,
+  });
+  const hintPreview = buildChromeElementStyles(resolvedChrome.prompts, {
+    seed: 29,
+    defaultFontSizePx: 9,
+    fontSizeOffset: -2,
+  });
   const sampleNpc = currentLevel?.entities.find((e) => e.kind === 'npc' || e.kind === 'sign');
   const sampleStyle = resolveChatBubbleStyle(sampleNpc?.chatBubble, sampleNpc?.kind ?? 'npc');
   const sampleSpeaker = sampleNpc?.name ?? 'Mira';
@@ -176,9 +216,137 @@ export const InterfaceStage: React.FC<{ store: MakerStore }> = ({ store }) => {
   const activeBackdrop =
     PREVIEW_BACKDROPS.find((b) => b.id === backdrop) ?? PREVIEW_BACKDROPS[0];
 
+  const selectChromeSection = (section: ChromeSectionId) => {
+    store.setSelectedWidgetID(null);
+    setSelectedChrome(section);
+  };
+
+  const selectWidget = (widgetId: string | null) => {
+    if (widgetId) setSelectedChrome(null);
+    store.setSelectedWidgetID(widgetId);
+  };
+
   const flashNotice = (msg: string) => {
     setNotice(msg);
     window.setTimeout(() => setNotice(null), 2600);
+  };
+
+  const triggerLoadTypeface = (scope: 'widget' | 'global' | 'topBar' | 'prompts') => {
+    pendingFontScopeRef.current = scope;
+    fontFileInputRef.current?.click();
+  };
+
+  const updateChromeElement = (
+    section: ChromeSectionId,
+    label: string,
+    updater: (prev: HudChromeElementStyle) => HudChromeElementStyle,
+    recordUndo = true
+  ) => {
+    store.updateProject(
+      label,
+      (p) => {
+        const prevChrome = p.hud.chrome ?? {};
+        const prevSection = prevChrome[section] ?? {};
+        return {
+          ...p,
+          hud: {
+            ...p.hud,
+            chrome: {
+              ...prevChrome,
+              [section]: updater(prevSection),
+            },
+          },
+        };
+      },
+      recordUndo
+    );
+  };
+
+  const updateChromeFlags = (
+    label: string,
+    updater: (prev: HudChromeConfig) => HudChromeConfig
+  ) => {
+    store.updateProject(label, (p) => ({
+      ...p,
+      hud: {
+        ...p.hud,
+        chrome: updater(p.hud.chrome ?? {}),
+      },
+    }));
+  };
+
+  const handleFontFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setLoadingCustomFont(true);
+    try {
+      const imported = await importCustomFontFile(file);
+      const scope = pendingFontScopeRef.current;
+      if (scope === 'topBar' || scope === 'prompts') {
+        updateChromeElement(scope, `use custom typeface ${imported.label}`, (prev) => ({
+          ...prev,
+          fontFamily: imported.id,
+        }));
+      } else if (scope === 'widget' && currentWidget) {
+        store.updateProject(`use custom typeface ${imported.label}`, (p) => ({
+          ...p,
+          hud: {
+            ...p.hud,
+            widgets: p.hud.widgets.map((w) =>
+              w.id === currentWidget.id ? { ...w, fontFamily: imported.id } : w
+            ),
+          },
+        }));
+      } else {
+        store.updateProject(`set global custom typeface ${imported.label}`, (p) => ({
+          ...p,
+          hud: {
+            ...p.hud,
+            defaultFontFamily: imported.id,
+            widgets: p.hud.widgets.map((w) => ({ ...w, fontFamily: imported.id })),
+          },
+        }));
+      }
+      flashNotice(`Loaded typeface "${imported.label}" into typeface list`);
+    } catch (err) {
+      flashNotice(err instanceof Error ? err.message : 'Could not load typeface file');
+    } finally {
+      setLoadingCustomFont(false);
+    }
+  };
+
+  const handleRemoveCustomFont = async (fontId: string, label: string) => {
+    await removeCustomFont(fontId);
+    store.updateProject(`remove custom typeface ${label}`, (p) => {
+      const prevChrome = p.hud.chrome;
+      const nextChrome = prevChrome
+        ? {
+            ...prevChrome,
+            topBar:
+              prevChrome.topBar?.fontFamily === fontId
+                ? { ...prevChrome.topBar, fontFamily: 'sans' as ChatFontId }
+                : prevChrome.topBar,
+            prompts:
+              prevChrome.prompts?.fontFamily === fontId
+                ? { ...prevChrome.prompts, fontFamily: 'sans' as ChatFontId }
+                : prevChrome.prompts,
+          }
+        : undefined;
+      return {
+        ...p,
+        hud: {
+          ...p.hud,
+          defaultFontFamily:
+            p.hud.defaultFontFamily === fontId ? 'sans' : p.hud.defaultFontFamily,
+          chrome: nextChrome,
+          widgets: p.hud.widgets.map((w) =>
+            w.fontFamily === fontId ? { ...w, fontFamily: 'sans' } : w
+          ),
+        },
+      };
+    });
+    flashNotice(`Removed custom typeface "${label}"`);
   };
 
   const applyFullInterfaceTheme = (preset: HudThemePreset) => {
@@ -215,6 +383,12 @@ export const InterfaceStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           defaultFontFamily: preset.fontFamily,
           defaultTexture: preset.surfaceTexture,
           defaultOpacity: preset.opacity,
+          chrome: {
+            ...p.hud.chrome,
+            matchHudTheme: true,
+            topBar: undefined,
+            prompts: undefined,
+          },
           widgets: styledWidgets,
         },
         heroChatBubble: nextHeroBubble,
@@ -222,7 +396,7 @@ export const InterfaceStage: React.FC<{ store: MakerStore }> = ({ store }) => {
         levels: nextLevels,
       };
     });
-    flashNotice(`Applied "${preset.name}" across HUD, controls & speech bubbles`);
+    flashNotice(`Applied "${preset.name}" across HUD, top bar, prompts & speech bubbles`);
   };
 
   const handleCopyStyleToAllWidgets = () => {
@@ -249,6 +423,8 @@ export const InterfaceStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           shadowDepth: currentWidget.shadowDepth,
           opacity: currentWidget.opacity,
           fontFamily: currentWidget.fontFamily,
+          fontSize: currentWidget.fontSize,
+          letterSpacing: currentWidget.letterSpacing,
           uppercase: currentWidget.uppercase,
           textGlow: currentWidget.textGlow,
           ...(w.kind === 'actionButton' || w.kind === 'pauseButton'
@@ -289,7 +465,7 @@ export const InterfaceStage: React.FC<{ store: MakerStore }> = ({ store }) => {
 
   const handleWidgetDragStart = (widget: HUDWidget, e: React.PointerEvent) => {
     e.stopPropagation();
-    store.setSelectedWidgetID(widget.id);
+    selectWidget(widget.id);
     const stageRect = stageRef.current?.getBoundingClientRect();
     const scaleX = stageRect ? stageWidth / Math.max(1, stageRect.width) : 1;
     const scaleY = stageRect ? stageHeight / Math.max(1, stageRect.height) : 1;
@@ -537,6 +713,61 @@ export const InterfaceStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             </div>
           </div>
 
+          {/* Play Bar, Prompts & Hints Customizer */}
+          <div className="p-3 rounded-2xl bg-slate-100 dark:bg-[#1F2430] space-y-2">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5">
+                <PanelTop size={13} className="text-[#7C5CFF]" />
+                <FieldLabel text="Play Bar & Prompts" />
+              </div>
+              <span className="text-[10px] font-bold text-slate-500 dark:text-[#949BB0]">
+                {currentProject.hud.chrome?.topBar || currentProject.hud.chrome?.prompts
+                  ? 'Custom'
+                  : 'Theme'}
+              </span>
+            </div>
+            <div className="space-y-1">
+              <button
+                type="button"
+                onClick={() => selectChromeSection('topBar')}
+                className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border text-left transition-colors ${
+                  selectedChrome === 'topBar'
+                    ? 'bg-[#7C5CFF]/15 border-[#7C5CFF]/60 text-[#7C5CFF]'
+                    : 'bg-white dark:bg-[#171A23] border-transparent hover:border-[#7C5CFF]/35'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="text-xs font-bold truncate">Top Action Bar</div>
+                  <div className="text-[10px] text-slate-500 dark:text-[#949BB0] truncate">
+                    Map · Bag · View · Pause · Sound · Bubbles
+                  </div>
+                </div>
+                <span className="text-[10px] font-bold shrink-0 text-slate-500 dark:text-[#949BB0]">
+                  {resolvedChrome.showTopBar ? 'On' : 'Off'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => selectChromeSection('prompts')}
+                className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border text-left transition-colors ${
+                  selectedChrome === 'prompts'
+                    ? 'bg-[#7C5CFF]/15 border-[#7C5CFF]/60 text-[#7C5CFF]'
+                    : 'bg-white dark:bg-[#171A23] border-transparent hover:border-[#7C5CFF]/35'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="text-xs font-bold truncate">Prompts, Hints & Toasts</div>
+                  <div className="text-[10px] text-slate-500 dark:text-[#949BB0] truncate">
+                    &ldquo;Press E…&rdquo; · Control Strip · Banners
+                  </div>
+                </div>
+                <span className="text-[10px] font-bold shrink-0 text-slate-500 dark:text-[#949BB0]">
+                  Style
+                </span>
+              </button>
+            </div>
+          </div>
+
           {/* On-Screen Widgets List */}
           <div className="space-y-1.5">
             <FieldLabel text={`On-Screen Elements (${widgets.length})`} />
@@ -555,7 +786,7 @@ export const InterfaceStage: React.FC<{ store: MakerStore }> = ({ store }) => {
               return (
                 <div
                   key={w.id}
-                  onClick={() => store.setSelectedWidgetID(w.id)}
+                  onClick={() => selectWidget(w.id)}
                   className={`flex items-center gap-2.5 p-2 rounded-xl border cursor-pointer ${
                     selected
                       ? 'bg-[#7C5CFF]/15 border-[#7C5CFF]/50'
@@ -639,11 +870,115 @@ export const InterfaceStage: React.FC<{ store: MakerStore }> = ({ store }) => {
 
           <div
             ref={stageRef}
-            onClick={() => store.setSelectedWidgetID(null)}
+            onClick={() => {
+              store.setSelectedWidgetID(null);
+              setSelectedChrome(null);
+            }}
             className="relative w-full aspect-[16/10] rounded-3xl overflow-hidden shadow-xl border border-black/25 dark:border-white/[0.12] select-none"
             style={{ background: activeBackdrop.bg }}
           >
             <div className="absolute left-1/2 top-[56%] -translate-x-1/2 -translate-y-1/2 w-32 h-32 rounded-full bg-white/10 pointer-events-none" />
+
+            {/* Live Clickable Preview of Play Mode Top Action Bar */}
+            {resolvedChrome.showTopBar && (
+              <div
+                onClick={(e) => {
+                  e.stopPropagation();
+                  selectChromeSection('topBar');
+                }}
+                title="Click to customize Play Mode Top Bar (Map, Bag, View, Pause, Sound, Bubbles)"
+                className={`absolute top-2.5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1 p-1 rounded-xl cursor-pointer transition-transform hover:scale-[1.02] ${
+                  selectedChrome === 'topBar' ? 'ring-2 ring-[#7C5CFF] ring-offset-2 ring-offset-transparent' : ''
+                }`}
+              >
+                <div
+                  className="relative overflow-hidden px-2 py-1 font-extrabold whitespace-nowrap"
+                  style={topBarPreview.style}
+                >
+                  {topBarPreview.burnOverlayStyle && (
+                    <span
+                      className="pointer-events-none absolute inset-0"
+                      style={topBarPreview.burnOverlayStyle}
+                    />
+                  )}
+                  <span className="relative z-10">{currentLevel?.name ?? 'Island'}</span>
+                </div>
+                <div
+                  className="relative overflow-hidden px-2 py-1 font-extrabold inline-flex items-center gap-1 whitespace-nowrap"
+                  style={topBarPreview.style}
+                >
+                  {topBarPreview.burnOverlayStyle && (
+                    <span
+                      className="pointer-events-none absolute inset-0"
+                      style={topBarPreview.burnOverlayStyle}
+                    />
+                  )}
+                  <MapIcon size={10} className="relative z-10" />
+                  <span className="relative z-10">Map</span>
+                  {resolvedChrome.showKeycapBadges && (
+                    <span
+                      className="relative z-10 px-1 py-0.2 rounded text-[8px] font-bold"
+                      style={topBarPreview.keycapStyle}
+                    >
+                      M
+                    </span>
+                  )}
+                </div>
+                <div
+                  className="relative overflow-hidden px-2 py-1 font-extrabold inline-flex items-center gap-1 whitespace-nowrap"
+                  style={topBarPreview.style}
+                >
+                  {topBarPreview.burnOverlayStyle && (
+                    <span
+                      className="pointer-events-none absolute inset-0"
+                      style={topBarPreview.burnOverlayStyle}
+                    />
+                  )}
+                  <Backpack size={10} className="relative z-10" />
+                  <span className="relative z-10">Bag</span>
+                  {resolvedChrome.showKeycapBadges && (
+                    <span
+                      className="relative z-10 px-1 py-0.2 rounded text-[8px] font-bold"
+                      style={topBarPreview.keycapStyle}
+                    >
+                      {formatKeyCodeLabel(invConfig.toggleKey)}
+                    </span>
+                  )}
+                </div>
+                <div
+                  className="relative overflow-hidden px-2 py-1 font-extrabold inline-flex items-center gap-1 whitespace-nowrap"
+                  style={topBarPreview.style}
+                >
+                  {topBarPreview.burnOverlayStyle && (
+                    <span
+                      className="pointer-events-none absolute inset-0"
+                      style={topBarPreview.burnOverlayStyle}
+                    />
+                  )}
+                  <Eye size={10} className="relative z-10" />
+                  <span className="relative z-10">Front</span>
+                </div>
+                <div
+                  className="relative overflow-hidden w-6 h-6 flex items-center justify-center"
+                  style={topBarPreview.style}
+                >
+                  <Pause size={10} className="relative z-10" />
+                </div>
+                <div
+                  className="relative overflow-hidden w-6 h-6 flex items-center justify-center"
+                  style={topBarPreview.style}
+                >
+                  <Volume2 size={10} className="relative z-10" />
+                </div>
+                <div
+                  className="relative overflow-hidden px-1.5 py-1 font-bold inline-flex items-center gap-1 whitespace-nowrap"
+                  style={topBarPreview.style}
+                >
+                  <MessageCircle size={10} className="relative z-10" />
+                  <span className="relative z-10">Bubbles</span>
+                </div>
+              </div>
+            )}
 
             {/* Live preview of either overhead Chat Bubble or docked Bottom Chat Panel */}
             {chatSettings.displayMode === 'bubbles' ? (
@@ -652,7 +987,7 @@ export const InterfaceStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                   e.stopPropagation();
                   setShowingChatStudio(true);
                 }}
-                className="absolute left-1/2 top-[34%] -translate-x-1/2 -translate-y-1/2 z-10 cursor-pointer hover:scale-[1.02] transition-transform"
+                className="absolute left-1/2 top-[40%] -translate-x-1/2 -translate-y-1/2 z-10 cursor-pointer hover:scale-[1.02] transition-transform"
                 title="Click to customize character speech bubbles"
               >
                 <ChatBubbleView
@@ -681,6 +1016,68 @@ export const InterfaceStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                   settings={chatSettings}
                   previewMode
                 />
+              </div>
+            )}
+
+            {/* Live Clickable Preview of Bottom Interaction Prompt & Control Hints */}
+            {chatSettings.displayMode === 'bubbles' && (
+              <div
+                onClick={(e) => {
+                  e.stopPropagation();
+                  selectChromeSection('prompts');
+                }}
+                title="Click to customize interaction prompts, control hints & toast banners"
+                className={`absolute bottom-2.5 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1 p-1 rounded-xl cursor-pointer transition-transform hover:scale-[1.02] ${
+                  selectedChrome === 'prompts' ? 'ring-2 ring-[#7C5CFF] ring-offset-2 ring-offset-transparent' : ''
+                }`}
+              >
+                <div
+                  className="relative overflow-hidden px-3 py-1 font-extrabold inline-flex items-center gap-1.5 whitespace-nowrap"
+                  style={promptPreview.style}
+                >
+                  {promptPreview.burnOverlayStyle && (
+                    <span
+                      className="pointer-events-none absolute inset-0"
+                      style={promptPreview.burnOverlayStyle}
+                    />
+                  )}
+                  <Anvil
+                    size={11}
+                    className="relative z-10"
+                    style={{ color: promptPreview.accentHex }}
+                  />
+                  <span className="relative z-10">
+                    Press{' '}
+                    {resolvedChrome.showKeycapBadges ? (
+                      <span
+                        className="px-1 py-0.2 mx-0.5 rounded font-mono text-[9px] font-black"
+                        style={promptPreview.keycapStyle}
+                      >
+                        E
+                      </span>
+                    ) : (
+                      <span className="font-black mx-0.5">E</span>
+                    )}{' '}
+                    to use{' '}
+                    <span style={{ color: promptPreview.accentHex }}>Crafting Bench</span>
+                  </span>
+                </div>
+                {resolvedChrome.showControlHints && (
+                  <div
+                    className="relative overflow-hidden px-2.5 py-0.5 font-semibold whitespace-nowrap"
+                    style={hintPreview.style}
+                  >
+                    {hintPreview.burnOverlayStyle && (
+                      <span
+                        className="pointer-events-none absolute inset-0"
+                        style={hintPreview.burnOverlayStyle}
+                      />
+                    )}
+                    <span className="relative z-10">
+                      WASD move · Space jump · E use · M map · V view
+                    </span>
+                  </div>
+                )}
               </div>
             )}
 
@@ -713,7 +1110,9 @@ export const InterfaceStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           </div>
 
           <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-[#949BB0] px-1">
-            <span>Drag any control or HUD panel to place it. Click speech bubble to style dialogue.</span>
+            <span>
+              Drag HUD panels, or click the top bar, prompt hints, or speech bubble to style them.
+            </span>
             <span className="font-semibold tabular-nums">
               Theme: {currentProject.hud.themeName || 'Custom'}
             </span>
@@ -723,7 +1122,68 @@ export const InterfaceStage: React.FC<{ store: MakerStore }> = ({ store }) => {
 
       {/* Right Inspector: Unrestricted Material, Shape & Wear, 3D Controls & Layout Studio */}
       <aside className="w-full lg:w-84 shrink-0 lg:h-full lg:min-h-0 bg-white dark:bg-[#171A23] border-t lg:border-t-0 lg:border-l border-slate-200/80 dark:border-white/[0.08] flex flex-col overflow-hidden">
-        {currentWidget ? (
+        {selectedChrome ? (
+          <HudChromeInspector
+            section={selectedChrome}
+            resolvedChrome={resolvedChrome}
+            chromeConfig={currentProject.hud.chrome}
+            customFonts={customFonts}
+            loadingCustomFont={loadingCustomFont}
+            onUpdateElement={(label, updater, recordUndo) =>
+              updateChromeElement(selectedChrome, label, updater, recordUndo)
+            }
+            onUpdateChromeFlags={updateChromeFlags}
+            onResetToTheme={() => {
+              store.updateProject(`sync ${selectedChrome} to HUD theme`, (p) => ({
+                ...p,
+                hud: {
+                  ...p.hud,
+                  chrome: {
+                    ...p.hud.chrome,
+                    [selectedChrome]: undefined,
+                  },
+                },
+              }));
+              flashNotice('Synced back to active HUD theme');
+            }}
+            onCopyToOtherSection={() => {
+              const target: ChromeSectionId =
+                selectedChrome === 'topBar' ? 'prompts' : 'topBar';
+              const src =
+                selectedChrome === 'topBar' ? resolvedChrome.topBar : resolvedChrome.prompts;
+              updateChromeElement(target, `copy chrome style to ${target}`, () => ({
+                surfaceTexture: src.surfaceTexture,
+                shape: src.shape,
+                bgHex: src.bgHex,
+                borderHex: src.borderHex,
+                textHex: src.textHex,
+                accentHex: src.accentHex,
+                glowHex: src.glowHex,
+                borderStyle: src.borderStyle,
+                borderWidth: src.borderWidth,
+                cornerRadius: src.cornerRadius,
+                opacity: src.opacity,
+                burnedEdges: src.burnedEdges,
+                paperTears: src.paperTears,
+                glowIntensity: src.glowIntensity,
+                shadowDepth: src.shadowDepth,
+                fontFamily: src.fontFamily,
+                fontSize: src.fontSize,
+                letterSpacing: src.letterSpacing,
+                uppercase: src.uppercase,
+                textGlow: src.textGlow,
+              }));
+              flashNotice(
+                target === 'prompts'
+                  ? 'Copied Top Bar style to Prompts & Hints'
+                  : 'Copied Prompts style to Top Action Bar'
+              );
+            }}
+            onTriggerLoadFont={() => triggerLoadTypeface(selectedChrome)}
+            onRemoveCustomFont={(fontId, label) => void handleRemoveCustomFont(fontId, label)}
+            onBackToGlobal={() => setSelectedChrome(null)}
+          />
+        ) : currentWidget ? (
           <>
             <div className="p-4 pb-2 border-b border-slate-200/80 dark:border-white/[0.08] space-y-2.5 shrink-0">
               <div className="flex items-center justify-between gap-2">
@@ -957,24 +1417,152 @@ export const InterfaceStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                   </div>
 
                   {/* Typography */}
-                  <div className="space-y-2 pt-3 border-t border-slate-200/70 dark:border-white/[0.08]">
-                    <FieldLabel text="Typeface & Lettering" />
-                    <select
-                      value={currentWidget.fontFamily ?? 'sans'}
-                      onChange={(e) =>
-                        updateCurrent('widget font', (w) => ({
-                          ...w,
-                          fontFamily: e.target.value as ChatFontId,
-                        }))
-                      }
-                      className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#1F2430] text-xs font-semibold"
-                    >
-                      {CHAT_FONT_OPTIONS.map((f) => (
-                        <option key={f.id} value={f.id}>
-                          {f.label} — {f.sample}
-                        </option>
-                      ))}
-                    </select>
+                  <div className="space-y-2.5 pt-3 border-t border-slate-200/70 dark:border-white/[0.08]">
+                    <div className="flex items-center justify-between gap-2">
+                      <FieldLabel text="Typeface & Lettering" />
+                      <button
+                        type="button"
+                        disabled={loadingCustomFont}
+                        onClick={() => triggerLoadTypeface('widget')}
+                        title="Load a .ttf, .otf, .woff, or .woff2 typeface into the list"
+                        className="px-2 py-1 rounded-lg bg-[#7C5CFF]/15 hover:bg-[#7C5CFF]/25 text-[#7C5CFF] text-[10.5px] font-bold inline-flex items-center gap-1 transition-colors disabled:opacity-50"
+                      >
+                        <Upload size={11} />
+                        <span>{loadingCustomFont ? 'Loading...' : 'Load Font'}</span>
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        value={currentWidget.fontFamily ?? 'sans'}
+                        onChange={(e) =>
+                          updateCurrent('widget font', (w) => ({
+                            ...w,
+                            fontFamily: e.target.value as ChatFontId,
+                          }))
+                        }
+                        className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#1F2430] text-xs font-semibold"
+                      >
+                        {customFonts.length > 0 && (
+                          <optgroup label="Loaded Custom Typefaces">
+                            {customFonts.map((f) => (
+                              <option key={f.id} value={f.id}>
+                                {f.label} (Custom)
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        <optgroup label="Built-in Typefaces">
+                          {CHAT_FONT_OPTIONS.map((f) => (
+                            <option key={f.id} value={f.id}>
+                              {f.label} — {f.sample}
+                            </option>
+                          ))}
+                        </optgroup>
+                      </select>
+                      {customFonts.some((f) => f.id === currentWidget.fontFamily) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const cf = customFonts.find((f) => f.id === currentWidget.fontFamily);
+                            if (cf) void handleRemoveCustomFont(cf.id, cf.label);
+                          }}
+                          title="Remove selected custom typeface"
+                          className="p-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-500 transition-colors shrink-0"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Typeface Size */}
+                    <label className="block space-y-1">
+                      <div className="flex items-center justify-between text-[11px] font-semibold">
+                        <span>Typeface Size</span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="tabular-nums text-slate-500">
+                            {currentWidget.fontSize ? `${currentWidget.fontSize}px` : 'Auto'}
+                          </span>
+                          {currentWidget.fontSize !== undefined && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.preventDefault();
+                                updateCurrent('reset widget font size', (w) => ({
+                                  ...w,
+                                  fontSize: undefined,
+                                }));
+                              }}
+                              title="Reset to Auto size"
+                              className="text-[10px] font-bold text-[#7C5CFF] hover:underline"
+                            >
+                              Auto
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <input
+                        type="range"
+                        min={8}
+                        max={32}
+                        step={1}
+                        value={currentWidget.fontSize ?? 12}
+                        onChange={(e) =>
+                          updateCurrent(
+                            'widget typeface size',
+                            (w) => ({ ...w, fontSize: Number(e.target.value) }),
+                            false
+                          )
+                        }
+                        className="w-full accent-[#7C5CFF]"
+                      />
+                    </label>
+
+                    {/* Kerning (Letter Spacing) */}
+                    <label className="block space-y-1">
+                      <div className="flex items-center justify-between text-[11px] font-semibold">
+                        <span>Kerning</span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="tabular-nums text-slate-500">
+                            {(currentWidget.letterSpacing ?? 0) > 0
+                              ? `+${(currentWidget.letterSpacing ?? 0).toFixed(2).replace(/\.00$/, '')}px`
+                              : `${(currentWidget.letterSpacing ?? 0).toFixed(2).replace(/\.00$/, '')}px`}
+                          </span>
+                          {currentWidget.letterSpacing !== undefined &&
+                            currentWidget.letterSpacing !== 0 && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  updateCurrent('reset widget kerning', (w) => ({
+                                    ...w,
+                                    letterSpacing: 0,
+                                  }));
+                                }}
+                                title="Reset kerning to 0px"
+                                className="text-[10px] font-bold text-[#7C5CFF] hover:underline"
+                              >
+                                Reset
+                              </button>
+                            )}
+                        </div>
+                      </div>
+                      <input
+                        type="range"
+                        min={-2}
+                        max={6}
+                        step={0.25}
+                        value={currentWidget.letterSpacing ?? 0}
+                        onChange={(e) =>
+                          updateCurrent(
+                            'widget kerning',
+                            (w) => ({ ...w, letterSpacing: Number(e.target.value) }),
+                            false
+                          )
+                        }
+                        className="w-full accent-[#7C5CFF]"
+                      />
+                    </label>
 
                     <div className="grid grid-cols-2 gap-1.5">
                       <button
@@ -1645,8 +2233,20 @@ export const InterfaceStage: React.FC<{ store: MakerStore }> = ({ store }) => {
             </div>
 
             {/* Global Typeface */}
-            <div className="p-3 rounded-2xl bg-slate-100 dark:bg-[#1F2430] space-y-2">
-              <FieldLabel text="Global HUD Typeface" />
+            <div className="p-3 rounded-2xl bg-slate-100 dark:bg-[#1F2430] space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <FieldLabel text="Global HUD Typeface" />
+                <button
+                  type="button"
+                  disabled={loadingCustomFont}
+                  onClick={() => triggerLoadTypeface('global')}
+                  title="Load a .ttf, .otf, .woff, or .woff2 typeface into the list"
+                  className="px-2 py-1 rounded-lg bg-[#7C5CFF]/15 hover:bg-[#7C5CFF]/25 text-[#7C5CFF] text-[10.5px] font-bold inline-flex items-center gap-1 transition-colors disabled:opacity-50"
+                >
+                  <Upload size={11} />
+                  <span>{loadingCustomFont ? 'Loading...' : 'Load Font'}</span>
+                </button>
+              </div>
               <select
                 value={currentProject.hud.defaultFontFamily ?? 'sans'}
                 onChange={(e) => {
@@ -1662,12 +2262,180 @@ export const InterfaceStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                 }}
                 className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#171A23] text-xs font-semibold"
               >
-                {CHAT_FONT_OPTIONS.map((f) => (
-                  <option key={f.id} value={f.id}>
-                    {f.label} — {f.sample}
-                  </option>
-                ))}
+                {customFonts.length > 0 && (
+                  <optgroup label="Loaded Custom Typefaces">
+                    {customFonts.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.label} (Custom)
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                <optgroup label="Built-in Typefaces">
+                  {CHAT_FONT_OPTIONS.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.label} — {f.sample}
+                    </option>
+                  ))}
+                </optgroup>
               </select>
+
+              {customFonts.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                  {customFonts.map((cf) => {
+                    const isActive = (currentProject.hud.defaultFontFamily ?? 'sans') === cf.id;
+                    return (
+                      <div
+                        key={cf.id}
+                        className={`inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-lg text-[10.5px] font-bold border ${
+                          isActive
+                            ? 'bg-[#7C5CFF]/15 border-[#7C5CFF] text-[#7C5CFF]'
+                            : 'bg-white dark:bg-[#171A23] border-slate-200/70 dark:border-white/[0.08] text-slate-600 dark:text-[#949BB0]'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            store.updateProject(`set global HUD typeface ${cf.label}`, (p) => ({
+                              ...p,
+                              hud: {
+                                ...p.hud,
+                                defaultFontFamily: cf.id,
+                                widgets: p.hud.widgets.map((w) => ({ ...w, fontFamily: cf.id })),
+                              },
+                            }))
+                          }
+                          style={{ fontFamily: cf.cssFamily }}
+                          className="truncate max-w-[130px]"
+                        >
+                          {cf.label}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleRemoveCustomFont(cf.id, cf.label)}
+                          title={`Remove ${cf.label}`}
+                          className="p-0.5 rounded hover:bg-rose-500/20 hover:text-rose-500 transition-colors"
+                        >
+                          <X size={10} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Global Typeface Size */}
+              <label className="block space-y-1 pt-1">
+                <div className="flex items-center justify-between text-[11px] font-semibold">
+                  <span>Typeface Size</span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="tabular-nums text-slate-500">
+                      {currentProject.hud.defaultFontSize
+                        ? `${currentProject.hud.defaultFontSize}px`
+                        : 'Auto'}
+                    </span>
+                    {currentProject.hud.defaultFontSize !== undefined && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          store.updateProject('reset global HUD typeface size', (p) => ({
+                            ...p,
+                            hud: {
+                              ...p.hud,
+                              defaultFontSize: undefined,
+                              widgets: p.hud.widgets.map((w) => ({ ...w, fontSize: undefined })),
+                            },
+                          }));
+                        }}
+                        className="text-[10px] font-bold text-[#7C5CFF] hover:underline"
+                      >
+                        Auto
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <input
+                  type="range"
+                  min={8}
+                  max={32}
+                  step={1}
+                  value={currentProject.hud.defaultFontSize ?? 12}
+                  onChange={(e) => {
+                    const nextSize = Number(e.target.value);
+                    store.updateProject(
+                      'set global HUD typeface size',
+                      (p) => ({
+                        ...p,
+                        hud: {
+                          ...p.hud,
+                          defaultFontSize: nextSize,
+                          widgets: p.hud.widgets.map((w) => ({ ...w, fontSize: nextSize })),
+                        },
+                      }),
+                      false
+                    );
+                  }}
+                  className="w-full accent-[#7C5CFF]"
+                />
+              </label>
+
+              {/* Global Kerning */}
+              <label className="block space-y-1">
+                <div className="flex items-center justify-between text-[11px] font-semibold">
+                  <span>Kerning</span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="tabular-nums text-slate-500">
+                      {(currentProject.hud.defaultLetterSpacing ?? 0) > 0
+                        ? `+${(currentProject.hud.defaultLetterSpacing ?? 0).toFixed(2).replace(/\.00$/, '')}px`
+                        : `${(currentProject.hud.defaultLetterSpacing ?? 0).toFixed(2).replace(/\.00$/, '')}px`}
+                    </span>
+                    {currentProject.hud.defaultLetterSpacing !== undefined &&
+                      currentProject.hud.defaultLetterSpacing !== 0 && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            store.updateProject('reset global HUD kerning', (p) => ({
+                              ...p,
+                              hud: {
+                                ...p.hud,
+                                defaultLetterSpacing: 0,
+                                widgets: p.hud.widgets.map((w) => ({ ...w, letterSpacing: 0 })),
+                              },
+                            }));
+                          }}
+                          className="text-[10px] font-bold text-[#7C5CFF] hover:underline"
+                        >
+                          Reset
+                        </button>
+                      )}
+                  </div>
+                </div>
+                <input
+                  type="range"
+                  min={-2}
+                  max={6}
+                  step={0.25}
+                  value={currentProject.hud.defaultLetterSpacing ?? 0}
+                  onChange={(e) => {
+                    const nextKerning = Number(e.target.value);
+                    store.updateProject(
+                      'set global HUD kerning',
+                      (p) => ({
+                        ...p,
+                        hud: {
+                          ...p.hud,
+                          defaultLetterSpacing: nextKerning,
+                          widgets: p.hud.widgets.map((w) => ({ ...w, letterSpacing: nextKerning })),
+                        },
+                      }),
+                      false
+                    );
+                  }}
+                  className="w-full accent-[#7C5CFF]"
+                />
+              </label>
             </div>
 
             <button
@@ -1681,6 +2449,14 @@ export const InterfaceStage: React.FC<{ store: MakerStore }> = ({ store }) => {
           </div>
         )}
       </aside>
+
+      <input
+        ref={fontFileInputRef}
+        type="file"
+        accept=".ttf,.otf,.woff,.woff2,font/ttf,font/otf,font/woff,font/woff2"
+        onChange={handleFontFileSelected}
+        className="hidden"
+      />
 
       {showingChatStudio && (
         <ChatBubbleStudioModal

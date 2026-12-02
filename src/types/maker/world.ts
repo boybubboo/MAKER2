@@ -1,5 +1,6 @@
 import type { CreatureBodyId, CustomClipSlot, CustomMotionPreset, MotionSequencePreset, SavedPosePreset } from '../motion';
 import type { CraftingRecipe, GameInventoryConfig, InventoryItemDef } from '../inventory';
+import type { PlayerBuildingConfig, PlayerBuiltPiece } from '../playerBuilding';
 import type { VisualStyleId, CameraMode, EnvironmentType, ObjectInteractionAttributeId, ObjectInteractionCalibration, BuiltinMechanismTemplate, ObjectMechanism, ExportedAssetBundle, ExportedVoiceBundle, SceneryTextureSlot, EntityMaterialVariant, SurfaceTextureSettings, ExportedTextureBundle, VertexPaintStroke, StageTab, MotionStudioSection, BiomeId, SkyPresetId, WeatherKind, MoonVisibilityMode, StarTintMode, VistaPresetId, VistaPropItem, LevelStyle, CompleteCondition, TemplateCategory, CritterAttitude, CritterWarmTrigger, MisfitAbilityId, PropPresetId, GameplayMode, RpgLevelConfig, BuildingBlockConfig, DoorConfig, WallColliderBox, RoguelikeTorchAnchor, DungeonPropStyle, DungeonTrapStyle, DungeonStyleConfig, DungeonRoomSpec, RoguelikeConfig, DrivingConfig, EntityKind, FxEmitterConfig, StylizedCanopyConfig, AudioAssetKind } from './assets';
 import type { BaddieAIConfig, MonsterBlueprint, HeroProfileConfig } from './creatureAndHero';
 
@@ -948,9 +949,9 @@ export interface HUDWidget {
   shadowDepth?: number; // 0..1 3D extrusion & drop depth
   rotationDeg?: number; // -25..25
   fontFamily?: ChatFontId;
-  fontSize?: number; // optional override
+  fontSize?: number; // optional override (8..32 px)
   uppercase?: boolean;
-  letterSpacing?: number; // 0..4 px
+  letterSpacing?: number; // kerning / tracking in px (-2..6)
   textGlow?: boolean;
   buttonStyle?: HudButtonStyle;
   joystickStyle?: HudJoystickStyle;
@@ -959,14 +960,56 @@ export interface HUDWidget {
   barStyle?: HudBarStyle;
 }
 
+export interface HudChromeElementStyle {
+  surfaceTexture?: HudSurfaceTexture;
+  shape?: HudWidgetShape;
+  bgHex?: string;
+  borderHex?: string;
+  textHex?: string;
+  accentHex?: string;
+  glowHex?: string;
+  borderStyle?: HudBorderStyle;
+  borderWidth?: number; // 0..6
+  cornerRadius?: number; // 0..32
+  opacity?: number; // 0.15..1.0
+  edgeWear?: number; // 0..1
+  burnedEdges?: number; // 0..1
+  paperTears?: number; // 0..1
+  glowIntensity?: number; // 0..1
+  shadowDepth?: number; // 0..1
+  fontFamily?: ChatFontId;
+  fontSize?: number; // 8..24
+  letterSpacing?: number; // -2..6
+  uppercase?: boolean;
+  textGlow?: boolean;
+}
+
+export interface HudChromeConfig {
+  /** When true (default), top bar & prompts inherit the active HUD theme unless overridden */
+  matchHudTheme?: boolean;
+  /** Style overrides for the Play Mode Top Action Bar (Level title, Map, Bag, View, Pause, Sound, Restart, Bubbles) */
+  topBar?: HudChromeElementStyle;
+  /** Style overrides for Interaction Prompts ("Press E..."), Control Hint strip, Tool/Power strip & Toasts */
+  prompts?: HudChromeElementStyle;
+  /** Toggle visibility of the player-facing top bar buttons (Back to Editor stays accessible) */
+  showTopBar?: boolean;
+  /** Toggle visibility of the bottom keyboard control hint strip */
+  showControlHints?: boolean;
+  /** Toggle visibility of inline keycap badges like [E], [M], [I], [V] */
+  showKeycapBadges?: boolean;
+}
+
 export interface HUDProfile {
   id: string;
   name: string;
   themeName: string;
   presetId?: HudThemePresetId;
   defaultFontFamily?: ChatFontId;
+  defaultFontSize?: number;
+  defaultLetterSpacing?: number;
   defaultTexture?: HudSurfaceTexture;
   defaultOpacity?: number;
+  chrome?: HudChromeConfig;
   widgets: HUDWidget[];
 }
 
@@ -1267,6 +1310,8 @@ export interface GameLevel {
   customWallBoxes?: WallColliderBox[];
   roguelikeTorchAnchors?: RoguelikeTorchAnchor[];
   sideScrollerConfig?: SideScrollerConfig;
+  playerBuilding?: PlayerBuildingConfig;
+  promotedVillagePieces?: PlayerBuiltPiece[];
   storyShots?: StoryCameraShot[];
   storySkits?: StorySkit[];
 }
@@ -1432,7 +1477,8 @@ export type ChatFontId =
   | 'orbitron'
   | 'arcade'
   | 'garamond'
-  | 'tactical';
+  | 'tactical'
+  | (string & {});
 
 export type ChatBubbleShadow = 'none' | 'soft' | 'hard' | 'glow';
 export type ChatBubbleAnim = 'pop' | 'float' | 'fade' | 'none';

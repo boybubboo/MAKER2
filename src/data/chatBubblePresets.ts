@@ -12,6 +12,7 @@ import type {
   DialogueVoiceConfig,
   EntityKind,
 } from '../types/maker';
+import { getCustomFontByIdSync, getCustomFontsSync } from '../utils/customFontVault';
 
 export interface ChatFontOption {
   id: ChatFontId;
@@ -19,6 +20,7 @@ export interface ChatFontOption {
   sample: string;
   cssFamily: string;
   letterSpacing?: string;
+  isCustom?: boolean;
 }
 
 export const CHAT_FONT_OPTIONS: ChatFontOption[] = [
@@ -117,7 +119,28 @@ export const CHAT_FONT_OPTIONS: ChatFontOption[] = [
   },
 ];
 
+export function getAllChatFontOptions(): ChatFontOption[] {
+  const custom = getCustomFontsSync().map<ChatFontOption>((f) => ({
+    id: f.id,
+    label: f.label,
+    sample: f.sample,
+    cssFamily: f.cssFamily,
+    isCustom: true,
+  }));
+  return [...CHAT_FONT_OPTIONS, ...custom];
+}
+
 export function getChatFontOption(id: ChatFontId): ChatFontOption {
+  const custom = getCustomFontByIdSync(id);
+  if (custom) {
+    return {
+      id: custom.id,
+      label: custom.label,
+      sample: custom.sample,
+      cssFamily: custom.cssFamily,
+      isCustom: true,
+    };
+  }
   return CHAT_FONT_OPTIONS.find((f) => f.id === id) ?? CHAT_FONT_OPTIONS[0];
 }
 

@@ -17,6 +17,7 @@ import {
   getShapeGeometry,
   hexToRgba,
 } from '../../utils/hudMaterials';
+import { useCustomFontsVersion } from '../../utils/customFontVault';
 import { MakerIcon } from '../shared/IconMap';
 import { InventoryItemIcon } from '../shared/InventoryItemIcon';
 
@@ -642,12 +643,14 @@ function CustomButtonRenderer({
 
   const labelEl = !isPause && widget.label && (
     <span
-      className="leading-none tracking-tight relative z-10 px-1 truncate max-w-full"
+      className={`leading-none relative z-10 px-1 truncate max-w-full ${
+        widget.letterSpacing === undefined ? 'tracking-tight' : ''
+      }`}
       style={{
         fontFamily: fontStack,
         fontSize: `${widget.fontSize ?? Math.max(9, Math.min(12, Math.round(widget.height * 0.17)))}px`,
         textTransform: widget.uppercase ? 'uppercase' : undefined,
-        letterSpacing: widget.letterSpacing ? `${widget.letterSpacing}px` : undefined,
+        letterSpacing: widget.letterSpacing !== undefined ? `${widget.letterSpacing}px` : undefined,
         textShadow: widget.textGlow ? `0 0 8px ${glowHex}` : '0 1px 2px rgba(0,0,0,0.55)',
       }}
     >
@@ -824,6 +827,7 @@ export const HUDWidgetView: React.FC<{
   onPauseTrigger,
   onOpenInventory,
 }) => {
+  useCustomFontsVersion();
   const stat = StatLibrary.find((s) => s.id === widget.binding);
   const seed = hashWidgetSeed(widget.id);
   const opacity = Math.max(0.08, Math.min(1, widget.opacity ?? 0.92));
@@ -835,6 +839,9 @@ export const HUDWidgetView: React.FC<{
   const textHex = widget.textHex ?? '#FFFFFF';
   const glowHex = widget.glowHex ?? widget.fillHex ?? borderHex;
   const fontStack = getHudFontStack(widget.fontFamily);
+  const customFontSize = widget.fontSize;
+  const customLetterSpacing =
+    widget.letterSpacing !== undefined ? `${widget.letterSpacing}px` : undefined;
 
   const defaultShape =
     widget.kind === 'counter' || widget.kind === 'timer' || widget.kind === 'tutorial'
@@ -867,8 +874,9 @@ export const HUDWidgetView: React.FC<{
   const textStyle: React.CSSProperties = {
     fontFamily: fontStack,
     color: textHex,
+    fontSize: customFontSize ? `${customFontSize}px` : undefined,
     textTransform: widget.uppercase ? 'uppercase' : undefined,
-    letterSpacing: widget.letterSpacing ? `${widget.letterSpacing}px` : undefined,
+    letterSpacing: customLetterSpacing,
     textShadow: widget.textGlow ? `0 0 8px ${glowHex}` : undefined,
   };
 
@@ -962,7 +970,12 @@ export const HUDWidgetView: React.FC<{
                   {widget.kind === 'bossBar' ? state.bossName || widget.label : widget.label}
                 </span>
               </span>
-              <span className="tabular-nums text-[10px] shrink-0">{Math.round(fraction * 100)}%</span>
+              <span
+                className="tabular-nums text-[10px] shrink-0"
+                style={{ fontSize: customFontSize ? `${Math.max(8, customFontSize - 1)}px` : undefined }}
+              >
+                {Math.round(fraction * 100)}%
+              </span>
             </div>
           </div>
         )}
@@ -1004,6 +1017,7 @@ export const HUDWidgetView: React.FC<{
                     borderColor: item?.held ? '#38BDF8' : borderHex,
                     color: textHex,
                     fontFamily: fontStack,
+                    letterSpacing: customLetterSpacing,
                   }}
                 >
                   {surface.burnOverlayStyle && (
@@ -1015,7 +1029,12 @@ export const HUDWidgetView: React.FC<{
                       {item.qty > 1 && (
                         <span
                           className="absolute bottom-0 right-0.5 text-[8px] font-black"
-                          style={{ color: textHex }}
+                          style={{
+                            color: textHex,
+                            fontSize: customFontSize
+                              ? `${Math.max(8, Math.round(customFontSize * 0.75))}px`
+                              : undefined,
+                          }}
                         >
                           {item.qty}
                         </span>
@@ -1111,25 +1130,44 @@ export const HUDWidgetView: React.FC<{
             />
             <div className="relative z-10 flex items-center justify-between gap-2 mb-0.5">
               <div
-                className="flex items-center gap-1 text-[9px] font-black tracking-wider uppercase"
-                style={{ color: widget.fillHex }}
+                className={`flex items-center gap-1 text-[9px] font-black uppercase ${
+                  customLetterSpacing === undefined ? 'tracking-wider' : ''
+                }`}
+                style={{
+                  color: widget.fillHex,
+                  fontSize: customFontSize
+                    ? `${Math.max(8, Math.round(customFontSize * 0.85))}px`
+                    : undefined,
+                }}
               >
                 <List size={10} />
                 <span>{widget.label || 'TO DO'}</span>
               </div>
               {(state.buddiesTotal ?? 0) > 0 && (
-                <span className="text-[10px] font-extrabold tabular-nums text-[#FACC15]">
+                <span
+                  className="text-[10px] font-extrabold tabular-nums text-[#FACC15]"
+                  style={{
+                    fontSize: customFontSize ? `${Math.max(8, customFontSize - 1)}px` : undefined,
+                  }}
+                >
                   Buddies {state.buddiesFound ?? 0}/{state.buddiesTotal}
                 </span>
               )}
             </div>
             {state.objectives.length === 0 ? (
-              <div className="relative z-10 text-[11px] font-semibold opacity-80 leading-snug">
+              <div
+                className="relative z-10 text-[11px] font-semibold opacity-80 leading-snug"
+                style={{ fontSize: customFontSize ? `${customFontSize}px` : undefined }}
+              >
                 Explore the world
               </div>
             ) : (
               state.objectives.slice(0, 3).map((goal, idx) => (
-                <div key={idx} className="relative z-10 text-[11px] font-semibold leading-snug break-words">
+                <div
+                  key={idx}
+                  className="relative z-10 text-[11px] font-semibold leading-snug break-words"
+                  style={{ fontSize: customFontSize ? `${customFontSize}px` : undefined }}
+                >
                   • {goal}
                 </div>
               ))
@@ -1150,10 +1188,19 @@ export const HUDWidgetView: React.FC<{
               borderHex={borderHex}
               texture={widget.surfaceTexture}
             />
-            <div className="relative z-10 text-[11px] font-extrabold" style={{ color: widget.fillHex }}>
+            <div
+              className="relative z-10 text-[11px] font-extrabold"
+              style={{
+                color: widget.fillHex,
+                fontSize: customFontSize ? `${customFontSize}px` : undefined,
+              }}
+            >
               Mira
             </div>
-            <div className="relative z-10 text-[11px] line-clamp-2 opacity-90">
+            <div
+              className="relative z-10 text-[11px] line-clamp-2 opacity-90"
+              style={{ fontSize: customFontSize ? `${customFontSize}px` : undefined }}
+            >
               A key? The guard dropped one by the well.
             </div>
           </div>

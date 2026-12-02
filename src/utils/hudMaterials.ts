@@ -8,6 +8,7 @@ import type {
   HudSurfaceTexture,
   HudWidgetShape,
 } from '../types/maker';
+import { getCustomFontByIdSync } from './customFontVault';
 
 export interface HudTextureOption {
   id: HudSurfaceTexture;
@@ -396,6 +397,10 @@ export function hexToRgba(hex: string, alpha: number): string {
 }
 
 export function getHudFontStack(fontId?: ChatFontId): string {
+  const customFont = getCustomFontByIdSync(fontId);
+  if (customFont) {
+    return customFont.cssFamily;
+  }
   switch (fontId) {
     case 'display':
       return "'Outfit', 'Plus Jakarta Sans', system-ui, sans-serif";

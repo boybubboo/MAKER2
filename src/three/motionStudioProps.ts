@@ -621,13 +621,9 @@ function buildFishingPoleProp(): THREE.Group {
   grip.rotation.x = Math.PI / 2;
   grip.position.set(0, 0, 0.06);
 
-  const lower = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.026, 0.88, 7), bambooMat);
-  lower.rotation.x = Math.PI / 2;
-  lower.position.set(0, 0, 0.6);
-
-  const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.017, 0.82, 6), bambooMat);
-  upper.rotation.x = Math.PI / 2 + 0.14;
-  upper.position.set(0, 0.06, 1.4);
+  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.026, 1.66, 8), bambooMat);
+  shaft.rotation.x = Math.PI / 2;
+  shaft.position.set(0, 0, 0.97);
 
   const reel = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.044, 10), goldMat);
   reel.rotation.z = Math.PI / 2;
@@ -635,7 +631,7 @@ function buildFishingPoleProp(): THREE.Group {
 
   // Hanging line & bobber + hooked fish below rod tip
   const linePivot = new THREE.Group();
-  linePivot.position.set(0, 0.12, 1.8);
+  linePivot.position.set(0, 0, 1.8);
   linePivot.name = 'FishingLinePivot';
 
   const line = new THREE.Mesh(
@@ -661,7 +657,7 @@ function buildFishingPoleProp(): THREE.Group {
   hookedFish.position.set(0, -0.78, 0);
 
   linePivot.add(line, bobberTop, bobberBot, hookedFish);
-  g.add(grip, lower, upper, reel, linePivot);
+  g.add(grip, shaft, reel, linePivot);
   enableShadows(g, true, false);
   return g;
 }

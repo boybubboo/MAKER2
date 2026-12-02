@@ -37,6 +37,11 @@ export const BUILDING_MATERIALS: BuildingMaterialMeta[] = [
   { id: 'clayTile', label: 'Clay Tile', swatch: '#B8553B', roughness: 0.8, metalness: 0.04, category: 'roof' },
   { id: 'woodShingle', label: 'Wood Shingle', swatch: '#7A573B', roughness: 0.87, metalness: 0.02, category: 'roof' },
   { id: 'rustedIron', label: 'Forged Iron', swatch: '#464C54', roughness: 0.52, metalness: 0.72, category: 'metal' },
+  { id: 'agedWhitewash', label: 'Aged Whitewash', swatch: '#EAE5D8', roughness: 0.91, metalness: 0.0, category: 'wood' },
+  { id: 'blueScallopSlate', label: 'Blue Scallop Slate', swatch: '#527396', roughness: 0.78, metalness: 0.08, category: 'roof' },
+  { id: 'mossyThatch', label: 'Mossy Thatch', swatch: '#7E8C44', roughness: 0.96, metalness: 0.0, category: 'roof' },
+  { id: 'mossyFieldstone', label: 'Mossy Fieldstone', swatch: '#7A8374', roughness: 0.92, metalness: 0.02, category: 'stone' },
+  { id: 'cedarShingle', label: 'Cedar Shingle', swatch: '#7D5C40', roughness: 0.86, metalness: 0.02, category: 'roof' },
 ];
 
 export interface BuildingShapeMeta {
@@ -784,6 +789,300 @@ function getSandstoneTextures(): CachedMaterialTexturePair {
   return pair;
 }
 
+function getAgedWhitewashTextures(): CachedMaterialTexturePair {
+  const cached = extraMaterialTextures.get('agedWhitewash');
+  if (cached) return cached;
+  const size = 256;
+  const [c, ctx] = makeCanvas(size);
+  const [b, bCtx] = makeCanvas(size);
+  const rand = mulberry32(5111);
+
+  ctx.fillStyle = '#E8E3D5';
+  ctx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#B8B8B8';
+  bCtx.fillRect(0, 0, size, size);
+
+  // Subtle vertical wood grain showing softly beneath hand-brushed whitewash
+  for (let i = 0; i < 120; i++) {
+    const x = rand() * size;
+    const w = 1.2 + rand() * 3.2;
+    const worn = rand() > 0.74;
+    ctx.fillStyle = worn ? 'rgba(176, 160, 134, 0.28)' : 'rgba(250, 248, 242, 0.34)';
+    ctx.fillRect(x, 0, w, size);
+    bCtx.fillStyle = worn ? 'rgba(140, 140, 140, 0.35)' : 'rgba(218, 218, 218, 0.3)';
+    bCtx.fillRect(x, 0, w, size);
+  }
+  // Soft weathered smudges & faint moss/earth flecks near lower edge
+  for (let i = 0; i < 110; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const rad = 5 + rand() * 16;
+    const isLowerMoss = y > size * 0.72 && rand() > 0.55;
+    ctx.fillStyle = isLowerMoss
+      ? 'rgba(112, 126, 86, 0.16)'
+      : rand() > 0.5
+      ? 'rgba(204, 194, 174, 0.18)'
+      : 'rgba(255, 253, 248, 0.2)';
+    ctx.beginPath();
+    ctx.arc(x, y, rad, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const pair = { map: toColorTex(c), bump: toDataTex(b) };
+  extraMaterialTextures.set('agedWhitewash', pair);
+  return pair;
+}
+
+function getBlueScallopSlateTextures(): CachedMaterialTexturePair {
+  const cached = extraMaterialTextures.get('blueScallopSlate');
+  if (cached) return cached;
+  const size = 256;
+  const [c, ctx] = makeCanvas(size);
+  const [b, bCtx] = makeCanvas(size);
+  const rand = mulberry32(5212);
+
+  ctx.fillStyle = '#2B3D52';
+  ctx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#262626';
+  bCtx.fillRect(0, 0, size, size);
+
+  const rows = 7;
+  const cols = 6;
+  const rh = size / rows;
+  const cw = size / cols;
+  for (let r = 0; r <= rows; r++) {
+    const off = (r % 2) * (cw * 0.5);
+    const y = r * rh;
+    for (let col = -1; col <= cols; col++) {
+      const cx = col * cw + off + cw * 0.5;
+      const tone = Math.round((rand() - 0.5) * 28);
+      const rCol = THREE.MathUtils.clamp(76 + tone, 48, 120);
+      const gCol = THREE.MathUtils.clamp(112 + tone, 76, 152);
+      const bCol = THREE.MathUtils.clamp(152 + tone, 108, 192);
+
+      // Scalloped fish-scale slate shingle with rounded tip & dark shadow underlap
+      ctx.fillStyle = `rgb(${rCol}, ${gCol}, ${bCol})`;
+      ctx.beginPath();
+      ctx.moveTo(cx - cw * 0.48, y - rh * 0.15);
+      ctx.lineTo(cx + cw * 0.48, y - rh * 0.15);
+      ctx.lineTo(cx + cw * 0.48, y + rh * 0.52);
+      ctx.arc(cx, y + rh * 0.52, cw * 0.48, 0, Math.PI, false);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = 'rgba(20, 30, 44, 0.62)';
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+
+      // Subtle highlight along bottom scallop lip
+      ctx.strokeStyle = 'rgba(176, 206, 236, 0.25)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(cx, y + rh * 0.48, cw * 0.41, 0.15 * Math.PI, 0.85 * Math.PI, false);
+      ctx.stroke();
+
+      const bv = 165 + Math.round(rand() * 55);
+      bCtx.fillStyle = `rgb(${bv}, ${bv}, ${bv})`;
+      bCtx.beginPath();
+      bCtx.moveTo(cx - cw * 0.46, y - rh * 0.1);
+      bCtx.lineTo(cx + cw * 0.46, y - rh * 0.1);
+      bCtx.lineTo(cx + cw * 0.46, y + rh * 0.5);
+      bCtx.arc(cx, y + rh * 0.5, cw * 0.46, 0, Math.PI, false);
+      bCtx.closePath();
+      bCtx.fill();
+    }
+  }
+  const pair = { map: toColorTex(c), bump: toDataTex(b) };
+  extraMaterialTextures.set('blueScallopSlate', pair);
+  return pair;
+}
+
+function getMossyThatchTextures(): CachedMaterialTexturePair {
+  const cached = extraMaterialTextures.get('mossyThatch');
+  if (cached) return cached;
+  const size = 256;
+  const [c, ctx] = makeCanvas(size);
+  const [b, bCtx] = makeCanvas(size);
+  const rand = mulberry32(5313);
+
+  ctx.fillStyle = '#6B5529';
+  ctx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#404040';
+  bCtx.fillRect(0, 0, size, size);
+
+  const courses = 6;
+  const ch = size / courses;
+  for (let row = 0; row < courses; row++) {
+    const y0 = row * ch;
+    const grad = ctx.createLinearGradient(0, y0, 0, y0 + ch);
+    grad.addColorStop(0.0, '#5A4A24');
+    grad.addColorStop(0.35, '#9A8442');
+    grad.addColorStop(0.8, '#B0984E');
+    grad.addColorStop(1.0, '#443618');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, y0, size, ch);
+
+    for (let s = 0; s < 145; s++) {
+      const sx = rand() * size;
+      const len = ch * (0.55 + rand() * 0.5);
+      const sy = y0 + rand() * (ch - len * 0.35);
+      const isMossy = rand() > 0.54;
+      ctx.strokeStyle = isMossy
+        ? rand() > 0.45
+          ? 'rgba(116, 144, 58, 0.56)'
+          : 'rgba(72, 102, 42, 0.52)'
+        : rand() > 0.5
+        ? 'rgba(202, 178, 102, 0.44)'
+        : 'rgba(76, 56, 22, 0.42)';
+      ctx.lineWidth = 1.4 + rand() * 1.6;
+      bCtx.strokeStyle = rand() > 0.45 ? 'rgba(232,232,232,0.48)' : 'rgba(58,58,58,0.42)';
+      bCtx.lineWidth = ctx.lineWidth;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(sx + (rand() - 0.5) * 5, Math.min(y0 + ch, sy + len));
+      ctx.stroke();
+      bCtx.beginPath();
+      bCtx.moveTo(sx, sy);
+      bCtx.lineTo(sx + (rand() - 0.5) * 4, Math.min(y0 + ch, sy + len));
+      bCtx.stroke();
+    }
+  }
+  // Velvety forest moss cushions blended organically across the thatch
+  for (let m = 0; m < 44; m++) {
+    const mx = rand() * size;
+    const my = rand() * size;
+    const mr = 8 + rand() * 20;
+    const g = ctx.createRadialGradient(mx, my, 2, mx, my, mr);
+    g.addColorStop(0, 'rgba(112, 142, 54, 0.62)');
+    g.addColorStop(0.65, 'rgba(78, 106, 40, 0.38)');
+    g.addColorStop(1, 'rgba(78, 106, 40, 0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(mx, my, mr, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const pair = { map: toColorTex(c), bump: toDataTex(b) };
+  extraMaterialTextures.set('mossyThatch', pair);
+  return pair;
+}
+
+function getMossyFieldstoneTextures(): CachedMaterialTexturePair {
+  const cached = extraMaterialTextures.get('mossyFieldstone');
+  if (cached) return cached;
+  const size = 256;
+  const [c, ctx] = makeCanvas(size);
+  const [b, bCtx] = makeCanvas(size);
+  const rand = mulberry32(5414);
+
+  // Warm earthy mortar with hints of moss
+  ctx.fillStyle = '#5D5A4E';
+  ctx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#2E2E2E';
+  bCtx.fillRect(0, 0, size, size);
+
+  const rows = 6;
+  const rh = size / rows;
+  for (let r = 0; r < rows; r++) {
+    let x = -12 + (r % 2) * 18;
+    const yCenter = r * rh + rh * 0.5;
+    while (x < size + 24) {
+      const sw = 28 + rand() * 32;
+      const sh = rh * (0.72 + rand() * 0.24);
+      const cx = x + sw * 0.5;
+      const cy = yCenter + (rand() - 0.5) * 6;
+      const warmShift = Math.round((rand() - 0.4) * 28);
+      const base = 114 + Math.round((rand() - 0.5) * 44);
+      const rCol = THREE.MathUtils.clamp(base + warmShift, 64, 178);
+      const gCol = THREE.MathUtils.clamp(base + Math.round(warmShift * 0.5), 64, 170);
+      const bCol = THREE.MathUtils.clamp(base - Math.round(warmShift * 0.4), 58, 162);
+
+      // Irregular rounded polygon river/fieldstone
+      const pts = 8;
+      ctx.beginPath();
+      bCtx.beginPath();
+      for (let p = 0; p < pts; p++) {
+        const ang = (p / pts) * Math.PI * 2;
+        const radJitter = 0.84 + rand() * 0.24;
+        const px = cx + Math.cos(ang) * (sw * 0.46) * radJitter;
+        const py = cy + Math.sin(ang) * (sh * 0.46) * radJitter;
+        if (p === 0) {
+          ctx.moveTo(px, py);
+          bCtx.moveTo(px, py);
+        } else {
+          ctx.lineTo(px, py);
+          bCtx.lineTo(px, py);
+        }
+      }
+      ctx.closePath();
+      bCtx.closePath();
+      ctx.fillStyle = `rgb(${rCol}, ${gCol}, ${bCol})`;
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(42, 40, 32, 0.72)';
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+
+      const bv = 165 + Math.round(rand() * 65);
+      bCtx.fillStyle = `rgb(${bv}, ${bv}, ${bv})`;
+      bCtx.fill();
+
+      x += sw + 3 + rand() * 4;
+    }
+  }
+  // Creeping moss crevices between fieldstones
+  for (let m = 0; m < 36; m++) {
+    const mx = rand() * size;
+    const my = rand() * size;
+    const mr = 5 + rand() * 14;
+    ctx.fillStyle = 'rgba(84, 118, 56, 0.34)';
+    ctx.beginPath();
+    ctx.arc(mx, my, mr, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const pair = { map: toColorTex(c), bump: toDataTex(b) };
+  extraMaterialTextures.set('mossyFieldstone', pair);
+  return pair;
+}
+
+function getCedarShingleTextures(): CachedMaterialTexturePair {
+  const cached = extraMaterialTextures.get('cedarShingle');
+  if (cached) return cached;
+  const size = 256;
+  const [c, ctx] = makeCanvas(size);
+  const [b, bCtx] = makeCanvas(size);
+  const rand = mulberry32(5515);
+
+  ctx.fillStyle = '#362417';
+  ctx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#242424';
+  bCtx.fillRect(0, 0, size, size);
+
+  const rows = 7;
+  const rh = size / rows;
+  for (let r = 0; r < rows; r++) {
+    let x = -8 + (r % 2) * 14;
+    const y = r * rh;
+    while (x < size + 16) {
+      const w = 24 + rand() * 22;
+      const h = rh - 2 + (rand() - 0.5) * 3;
+      const tone = Math.round((rand() - 0.5) * 34);
+      const silver = rand() > 0.72 ? 18 : 0;
+      ctx.fillStyle = `rgb(${124 + tone + silver}, ${86 + Math.round(tone * 0.7) + silver}, ${58 + Math.round(tone * 0.5) + silver})`;
+      ctx.fillRect(x + 1, y + 1, w - 2, h);
+      const bv = 160 + Math.round(rand() * 55);
+      bCtx.fillStyle = `rgb(${bv}, ${bv}, ${bv})`;
+      bCtx.fillRect(x + 1, y + 1, w - 2, h);
+      ctx.fillStyle = 'rgba(24, 14, 8, 0.52)';
+      ctx.fillRect(x, y + h - 3, w, 3);
+      x += w;
+    }
+  }
+
+  const pair = { map: toColorTex(c), bump: toDataTex(b) };
+  extraMaterialTextures.set('cedarShingle', pair);
+  return pair;
+}
+
 export function createBuildingSurfaceMaterial(materialId: BuildingMaterialId): THREE.MeshStandardMaterial {
   const atlas = getTerrainTextureAtlas();
   const meta = BUILDING_MATERIALS.find((m) => m.id === materialId) ?? BUILDING_MATERIALS[0];
@@ -893,6 +1192,41 @@ export function createBuildingSurfaceMaterial(materialId: BuildingMaterialId): T
       map = pair.map;
       bumpMap = pair.bump;
       bumpScale = 0.08;
+      break;
+    }
+    case 'agedWhitewash': {
+      const pair = getAgedWhitewashTextures();
+      map = pair.map;
+      bumpMap = pair.bump;
+      bumpScale = 0.075;
+      break;
+    }
+    case 'blueScallopSlate': {
+      const pair = getBlueScallopSlateTextures();
+      map = pair.map;
+      bumpMap = pair.bump;
+      bumpScale = 0.14;
+      break;
+    }
+    case 'mossyThatch': {
+      const pair = getMossyThatchTextures();
+      map = pair.map;
+      bumpMap = pair.bump;
+      bumpScale = 0.16;
+      break;
+    }
+    case 'mossyFieldstone': {
+      const pair = getMossyFieldstoneTextures();
+      map = pair.map;
+      bumpMap = pair.bump;
+      bumpScale = 0.15;
+      break;
+    }
+    case 'cedarShingle': {
+      const pair = getCedarShingleTextures();
+      map = pair.map;
+      bumpMap = pair.bump;
+      bumpScale = 0.12;
       break;
     }
     default:

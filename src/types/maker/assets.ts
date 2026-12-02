@@ -867,7 +867,12 @@ export type BuildingMaterialId =
   | 'thatchedStraw'
   | 'clayTile'
   | 'woodShingle'
-  | 'rustedIron';
+  | 'rustedIron'
+  | 'agedWhitewash'
+  | 'blueScallopSlate'
+  | 'mossyThatch'
+  | 'mossyFieldstone'
+  | 'cedarShingle';
 
 export type RoofStyleId = 'thatched' | 'tiled' | 'shingled' | 'woodSlats';
 export type BeamOrientation = 'horizontal' | 'vertical' | 'diag45' | 'diagNeg45';

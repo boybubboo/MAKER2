@@ -1728,6 +1728,39 @@ export class ProceduralRigController {
     hipsCap.node.position.y += clampedShift / parentScaleRatio;
   }
 
+  private preventFootPenetration() {
+    if (this.footAnchors.length === 0) return;
+    const hipsName =
+      this.settings.boneMap.hips ??
+      this.resolvePresetBoneTarget('hips')?.node.name;
+    const hipsCap = hipsName ? this.allBones.get(hipsName) : undefined;
+    if (!hipsCap) return;
+
+    this.charRoot.updateWorldMatrix(true, true);
+    _matRootInv.copy(this.charRoot.matrixWorld).invert();
+
+    let maxNeededLift = 0;
+    for (let i = 0; i < this.footAnchors.length; i++) {
+      const anchor = this.footAnchors[i];
+      _footProbe.copy(anchor.localAnchor).applyMatrix4(anchor.node.matrixWorld).applyMatrix4(_matRootInv);
+      const neededLift = anchor.restCharY - _footProbe.y;
+      if (neededLift > maxNeededLift) {
+        maxNeededLift = neededLift;
+      }
+    }
+    if (maxNeededLift <= 0.0005) return;
+
+    const clampedShift = Math.min(0.42, maxNeededLift);
+    let parentScaleRatio = 1;
+    if (hipsCap.node.parent) {
+      hipsCap.node.parent.getWorldScale(_tmpScale);
+      this.charRoot.getWorldScale(_tmpRootScale);
+      const r = _tmpScale.y / Math.max(0.0001, _tmpRootScale.y);
+      if (r > 0.0001) parentScaleRatio = r;
+    }
+    hipsCap.node.position.y += clampedShift / parentScaleRatio;
+  }
+
   public recaptureAfterFacingChange() {
     this.resetToRestPose();
     this.charRoot.updateMatrixWorld(true);
@@ -3859,6 +3892,7 @@ export class ProceduralRigController {
       const rightElbow = -elbowBase - Math.max(0, swingSin) * elbowSwing;
       this.applyCharSpacePose('leftLowerArm', leftElbow, 0, 0, false);
       this.applyCharSpacePose('rightLowerArm', rightElbow, 0, 0, true);
+      this.preventFootPenetration();
 
       return 16;
     }

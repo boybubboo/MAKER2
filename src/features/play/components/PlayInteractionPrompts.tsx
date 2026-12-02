@@ -1,5 +1,9 @@
 import React from 'react';
 import { PackageOpen, Sparkles } from 'lucide-react';
+import {
+  buildChromeElementStyles,
+  type ResolvedHudChromeElement,
+} from '../../../utils/hudChromeStyle';
 
 export interface PlayInteractionPromptsProps {
   controlsActive: boolean;
@@ -56,6 +60,8 @@ export interface PlayInteractionPromptsProps {
     hint?: string;
   } | null;
   isRpgMode?: boolean;
+  promptChrome?: ResolvedHudChromeElement;
+  showKeycaps?: boolean;
 }
 
 export const PlayInteractionPrompts: React.FC<PlayInteractionPromptsProps> = ({
@@ -71,6 +77,8 @@ export const PlayInteractionPrompts: React.FC<PlayInteractionPromptsProps> = ({
   glidePrompt,
   worldActionPrompt = null,
   isRpgMode = false,
+  promptChrome,
+  showKeycaps = true,
 }) => {
   if (!controlsActive) return null;
 
@@ -83,201 +91,316 @@ export const PlayInteractionPrompts: React.FC<PlayInteractionPromptsProps> = ({
     isRpgMode && glidePrompt !== 'gliding' ? null : glidePrompt;
   const worldDetail = worldActionPrompt?.detail ?? worldActionPrompt?.hint;
 
+  const chromeBuilt = promptChrome
+    ? buildChromeElementStyles(promptChrome, { seed: 23, defaultFontSizePx: 12 })
+    : null;
+
+  const renderPromptBox = (
+    fallbackBorderClass: string,
+    children: React.ReactNode
+  ) => (
+    <div
+      className={`fixed ${bottomClass} left-1/2 -translate-x-1/2 px-4 py-2 text-xs font-extrabold z-30 flex items-center gap-2 whitespace-nowrap relative-prompt overflow-hidden ${
+        chromeBuilt
+          ? ''
+          : `rounded-xl bg-[#0B0E17]/95 border text-white shadow-2xl ${fallbackBorderClass}`
+      }`}
+      style={chromeBuilt?.style}
+    >
+      {chromeBuilt?.burnOverlayStyle && (
+        <span
+          className="pointer-events-none absolute inset-0"
+          style={chromeBuilt.burnOverlayStyle}
+        />
+      )}
+      <span className="relative z-10 flex items-center gap-2">{children}</span>
+    </div>
+  );
+
+  const renderKey = (keyLabel: string, fallbackClass = 'bg-white/15') => {
+    if (!showKeycaps) {
+      return <span className="font-black mx-0.5">{keyLabel}</span>;
+    }
+    return (
+      <span
+        className={`px-1.5 py-0.5 mx-0.5 rounded font-mono text-[11px] font-black ${
+          chromeBuilt ? '' : fallbackClass
+        }`}
+        style={chromeBuilt?.keycapStyle}
+      >
+        {keyLabel}
+      </span>
+    );
+  };
+
+  const accentStyle = chromeBuilt ? { color: chromeBuilt.accentHex } : undefined;
+  const detailStyle = chromeBuilt ? { opacity: 0.78 } : undefined;
+
   return (
     <>
       {/* World Tactile Action Prompt */}
-      {worldActionPrompt && !isChestOpeningAnim && !chestInteractPrompt && !nearCraftingBench && (
-        <div
-          className={`fixed ${bottomClass} left-1/2 -translate-x-1/2 px-4 py-2 rounded-xl bg-[#0B0E17]/95 border text-white text-xs font-extrabold shadow-2xl z-30 flex items-center gap-2 whitespace-nowrap ${
-            worldActionPrompt.kind === 'carryingRock' || worldActionPrompt.kind === 'carryingBoulder'
-              ? 'border-orange-400/75'
-              : worldActionPrompt.kind === 'wallTorch' || worldActionPrompt.kind === 'choppingLog' || worldActionPrompt.kind === 'leafPile'
-              ? 'border-amber-400/70'
-              : worldActionPrompt.kind === 'treeFruit' ||
-                worldActionPrompt.kind === 'fallenApple' ||
-                worldActionPrompt.kind === 'gardenPatch' ||
-                worldActionPrompt.kind === 'bowDraw'
-              ? 'border-emerald-400/70'
-              : worldActionPrompt.kind === 'hugNpc'
-              ? 'border-pink-400/70'
-              : worldActionPrompt.kind === 'bed' || worldActionPrompt.kind === 'sleeping'
-              ? 'border-indigo-400/70'
-              : worldActionPrompt.kind === 'pullLever' || worldActionPrompt.kind === 'pullRope'
-              ? 'border-violet-400/70'
-              : 'border-sky-400/60'
-          }`}
-        >
+      {worldActionPrompt &&
+        !isChestOpeningAnim &&
+        !chestInteractPrompt &&
+        !nearCraftingBench &&
+        renderPromptBox(
+          worldActionPrompt.kind === 'carryingRock' || worldActionPrompt.kind === 'carryingBoulder'
+            ? 'border-orange-400/75'
+            : worldActionPrompt.kind === 'wallTorch' ||
+              worldActionPrompt.kind === 'choppingLog' ||
+              worldActionPrompt.kind === 'leafPile'
+            ? 'border-amber-400/70'
+            : worldActionPrompt.kind === 'treeFruit' ||
+              worldActionPrompt.kind === 'fallenApple' ||
+              worldActionPrompt.kind === 'gardenPatch' ||
+              worldActionPrompt.kind === 'bowDraw'
+            ? 'border-emerald-400/70'
+            : worldActionPrompt.kind === 'hugNpc'
+            ? 'border-pink-400/70'
+            : worldActionPrompt.kind === 'bed' || worldActionPrompt.kind === 'sleeping'
+            ? 'border-indigo-400/70'
+            : worldActionPrompt.kind === 'pullLever' || worldActionPrompt.kind === 'pullRope'
+            ? 'border-violet-400/70'
+            : 'border-sky-400/60',
           <span>
-            {worldActionPrompt.kind === 'carryingRock' || worldActionPrompt.kind === 'carryingBoulder' ? (
+            {worldActionPrompt.kind === 'carryingRock' ||
+            worldActionPrompt.kind === 'carryingBoulder' ? (
               <>
-                Aim orange target · Press{' '}
-                <span className="px-1.5 py-0.5 mx-0.5 rounded bg-orange-500/30 text-orange-200 font-mono text-[11px]">
-                  E
-                </span>{' '}
-                to throw <span className="text-orange-300">{worldActionPrompt.label}</span>
+                Aim orange target · Press {renderKey('E', 'bg-orange-500/30 text-orange-200')} to
+                throw{' '}
+                <span className={chromeBuilt ? '' : 'text-orange-300'} style={accentStyle}>
+                  {worldActionPrompt.label}
+                </span>
                 {worldDetail && (
-                  <span className="text-slate-300 font-normal ml-1.5">· {worldDetail}</span>
+                  <span
+                    className={chromeBuilt ? 'font-normal ml-1.5' : 'text-slate-300 font-normal ml-1.5'}
+                    style={detailStyle}
+                  >
+                    · {worldDetail}
+                  </span>
                 )}
               </>
             ) : worldActionPrompt.kind === 'sleeping' ? (
               <>
-                <span className="text-indigo-300">Sleeping in {worldActionPrompt.label}</span> · Recovering HP &amp; Stamina · Move or press{' '}
-                <span className="px-1.5 py-0.5 mx-0.5 rounded bg-white/15 font-mono text-[11px]">
-                  E
+                <span className={chromeBuilt ? '' : 'text-indigo-300'} style={accentStyle}>
+                  Sleeping in {worldActionPrompt.label}
                 </span>{' '}
-                to wake
+                · Recovering HP &amp; Stamina · Move or press {renderKey('E')} to wake
               </>
             ) : worldActionPrompt.kind === 'hugNpc' ? (
               <>
-                Press{' '}
-                <span className="px-1.5 py-0.5 mx-0.5 rounded bg-pink-500/30 text-pink-200 font-mono text-[11px]">
-                  G
-                </span>{' '}
-                to hug <span className="text-pink-300">{worldActionPrompt.label}</span>
+                Press {renderKey('G', 'bg-pink-500/30 text-pink-200')} to hug{' '}
+                <span className={chromeBuilt ? '' : 'text-pink-300'} style={accentStyle}>
+                  {worldActionPrompt.label}
+                </span>
                 {worldDetail && (
-                  <span className="text-slate-300 font-normal ml-1.5">· {worldDetail}</span>
+                  <span
+                    className={chromeBuilt ? 'font-normal ml-1.5' : 'text-slate-300 font-normal ml-1.5'}
+                    style={detailStyle}
+                  >
+                    · {worldDetail}
+                  </span>
                 )}
               </>
             ) : worldActionPrompt.kind === 'bowDraw' ? (
               <>
-                <span className="text-emerald-300">{worldActionPrompt.label}</span>
+                <span className={chromeBuilt ? '' : 'text-emerald-300'} style={accentStyle}>
+                  {worldActionPrompt.label}
+                </span>
                 {worldDetail && (
-                  <span className="text-slate-300 font-normal ml-1.5">· {worldDetail}</span>
+                  <span
+                    className={chromeBuilt ? 'font-normal ml-1.5' : 'text-slate-300 font-normal ml-1.5'}
+                    style={detailStyle}
+                  >
+                    · {worldDetail}
+                  </span>
                 )}
               </>
             ) : worldActionPrompt.kind === 'treeFruit' || worldActionPrompt.kind === 'fallenApple' ? (
               <>
-                Press{' '}
-                <span className="px-1.5 py-0.5 mx-0.5 rounded bg-emerald-500/25 text-emerald-200 font-mono text-[11px]">
-                  E / Alt
-                </span>{' '}
-                to <span className="text-emerald-300">{worldActionPrompt.label}</span>
+                Press {renderKey('E / Alt', 'bg-emerald-500/25 text-emerald-200')} to{' '}
+                <span className={chromeBuilt ? '' : 'text-emerald-300'} style={accentStyle}>
+                  {worldActionPrompt.label}
+                </span>
                 {worldDetail && (
-                  <span className="text-slate-300 font-normal ml-1.5">· {worldDetail}</span>
+                  <span
+                    className={chromeBuilt ? 'font-normal ml-1.5' : 'text-slate-300 font-normal ml-1.5'}
+                    style={detailStyle}
+                  >
+                    · {worldDetail}
+                  </span>
                 )}
               </>
             ) : (
               <>
-                Press <span className="px-1.5 py-0.5 mx-0.5 rounded bg-white/15 font-mono text-[11px]">E</span> to{' '}
+                Press {renderKey('E')} to{' '}
                 <span
                   className={
-                    worldActionPrompt.kind === 'wallTorch' || worldActionPrompt.kind === 'choppingLog' || worldActionPrompt.kind === 'leafPile'
+                    chromeBuilt
+                      ? ''
+                      : worldActionPrompt.kind === 'wallTorch' ||
+                        worldActionPrompt.kind === 'choppingLog' ||
+                        worldActionPrompt.kind === 'leafPile'
                       ? 'text-amber-300'
                       : worldActionPrompt.kind === 'gardenPatch'
                       ? 'text-emerald-300'
                       : worldActionPrompt.kind === 'bed'
                       ? 'text-indigo-300'
-                      : worldActionPrompt.kind === 'pullLever' || worldActionPrompt.kind === 'pullRope'
+                      : worldActionPrompt.kind === 'pullLever' ||
+                        worldActionPrompt.kind === 'pullRope'
                       ? 'text-violet-300'
                       : 'text-orange-300'
                   }
+                  style={accentStyle}
                 >
                   {worldActionPrompt.label}
                 </span>
                 {worldDetail && (
-                  <span className="text-slate-300 font-normal ml-1.5">· {worldDetail}</span>
+                  <span
+                    className={chromeBuilt ? 'font-normal ml-1.5' : 'text-slate-300 font-normal ml-1.5'}
+                    style={detailStyle}
+                  >
+                    · {worldDetail}
+                  </span>
                 )}
               </>
             )}
           </span>
-        </div>
-      )}
+        )}
 
       {/* Treasure Chest Interaction Prompt */}
-      {!isChestOpeningAnim && chestInteractPrompt && !nearCraftingBench && !harvestPrompt && (
-        <div
-          className={`fixed ${bottomClass} left-1/2 -translate-x-1/2 px-4 py-2 rounded-xl bg-[#0B0E17]/95 border border-amber-400/55 text-white text-xs font-extrabold shadow-2xl z-30 flex items-center gap-2 whitespace-nowrap`}
-        >
-          <PackageOpen size={15} className="text-[#FACC15]" />
-          <span>
-            {chestInteractPrompt.locked ? (
-              <>
-                {chestInteractPrompt.lockedMessage || (
-                  <>
-                    <span className="text-[#FACC15]">{chestInteractPrompt.label}</span> is locked — find a key!
-                  </>
-                )}
-              </>
-            ) : chestInteractPrompt.isOpen ? (
-              <>
-                Press <span className="px-1.5 py-0.5 mx-0.5 rounded bg-white/15 font-mono text-[11px]">E</span> to check{' '}
-                <span className="text-[#FACC15]">{chestInteractPrompt.label}</span>{' '}
-                <span className="text-amber-200/80 font-bold">
-                  ({chestInteractPrompt.itemCount} left)
-                </span>
-              </>
-            ) : (
-              <>
-                Press <span className="px-1.5 py-0.5 mx-0.5 rounded bg-white/15 font-mono text-[11px]">E</span> (Use) to open{' '}
-                <span className="text-[#FACC15]">{chestInteractPrompt.label}</span>
-              </>
-            )}
-          </span>
-        </div>
-      )}
+      {!isChestOpeningAnim &&
+        chestInteractPrompt &&
+        !nearCraftingBench &&
+        !harvestPrompt &&
+        renderPromptBox(
+          'border-amber-400/55',
+          <>
+            <PackageOpen
+              size={15}
+              className={chromeBuilt ? '' : 'text-[#FACC15]'}
+              style={accentStyle}
+            />
+            <span>
+              {chestInteractPrompt.locked ? (
+                <>
+                  {chestInteractPrompt.lockedMessage || (
+                    <>
+                      <span className={chromeBuilt ? '' : 'text-[#FACC15]'} style={accentStyle}>
+                        {chestInteractPrompt.label}
+                      </span>{' '}
+                      is locked — find a key!
+                    </>
+                  )}
+                </>
+              ) : chestInteractPrompt.isOpen ? (
+                <>
+                  Press {renderKey('E')} to check{' '}
+                  <span className={chromeBuilt ? '' : 'text-[#FACC15]'} style={accentStyle}>
+                    {chestInteractPrompt.label}
+                  </span>{' '}
+                  <span
+                    className={chromeBuilt ? 'font-bold' : 'text-amber-200/80 font-bold'}
+                    style={detailStyle}
+                  >
+                    ({chestInteractPrompt.itemCount} left)
+                  </span>
+                </>
+              ) : (
+                <>
+                  Press {renderKey('E')} (Use) to open{' '}
+                  <span className={chromeBuilt ? '' : 'text-[#FACC15]'} style={accentStyle}>
+                    {chestInteractPrompt.label}
+                  </span>
+                </>
+              )}
+            </span>
+          </>
+        )}
 
       {/* Door / Trapdoor Interaction Prompt */}
-      {doorInteractPrompt && !chestInteractPrompt && !nearCraftingBench && !harvestPrompt && (
-        <div
-          className={`fixed ${bottomClass} left-1/2 -translate-x-1/2 px-4 py-2 rounded-xl bg-[#11141D]/92 border border-[#7C5CFF]/55 text-white text-xs font-extrabold shadow-xl z-30 flex items-center gap-2 whitespace-nowrap`}
-        >
+      {doorInteractPrompt &&
+        !chestInteractPrompt &&
+        !nearCraftingBench &&
+        !harvestPrompt &&
+        renderPromptBox(
+          'border-[#7C5CFF]/55',
           <span>
             {doorInteractPrompt.locked ? (
               <>
-                <span className="text-[#FACC15]">{doorInteractPrompt.label}</span> is locked — find a key!
+                <span className={chromeBuilt ? '' : 'text-[#FACC15]'} style={accentStyle}>
+                  {doorInteractPrompt.label}
+                </span>{' '}
+                is locked — find a key!
               </>
             ) : (
               <>
-                Press <span className="px-1.5 py-0.5 mx-0.5 rounded bg-white/15 font-mono text-[11px]">E</span> to{' '}
-                {doorInteractPrompt.isOpen ? 'close' : 'open'}{' '}
-                <span className="text-[#A78BFA]">{doorInteractPrompt.label}</span>
+                Press {renderKey('E')} to {doorInteractPrompt.isOpen ? 'close' : 'open'}{' '}
+                <span className={chromeBuilt ? '' : 'text-[#A78BFA]'} style={accentStyle}>
+                  {doorInteractPrompt.label}
+                </span>
               </>
             )}
           </span>
-        </div>
-      )}
+        )}
 
       {/* Harvest World Collectible Prompt */}
-      {harvestPrompt && (
-        <div
-          className={`fixed ${bottomClass} left-1/2 -translate-x-1/2 px-4 py-2 rounded-xl bg-[#11141D]/92 border border-[#20B46A]/45 text-white text-xs font-extrabold shadow-xl z-30 flex items-center gap-2 whitespace-nowrap`}
-        >
-          <Sparkles size={14} className="text-[#4ADE80]" />
-          {harvestPrompt.method === 'interact' ? (
-            <span>
-              Press <span className="px-1.5 py-0.5 mx-0.5 rounded bg-white/15 font-mono text-[11px]">E</span> to gather{' '}
-              <span className="text-[#4ADE80]">{harvestPrompt.itemName}</span>
-            </span>
-          ) : (
-            <span>
-              Walk over {harvestPrompt.label} to collect <span className="text-[#4ADE80]">{harvestPrompt.itemName}</span>
-            </span>
-          )}
-        </div>
-      )}
+      {harvestPrompt &&
+        renderPromptBox(
+          'border-[#20B46A]/45',
+          <>
+            <Sparkles
+              size={14}
+              className={chromeBuilt ? '' : 'text-[#4ADE80]'}
+              style={accentStyle}
+            />
+            {harvestPrompt.method === 'interact' ? (
+              <span>
+                Press {renderKey('E')} to gather{' '}
+                <span className={chromeBuilt ? '' : 'text-[#4ADE80]'} style={accentStyle}>
+                  {harvestPrompt.itemName}
+                </span>
+              </span>
+            ) : (
+              <span>
+                Walk over {harvestPrompt.label} to collect{' '}
+                <span className={chromeBuilt ? '' : 'text-[#4ADE80]'} style={accentStyle}>
+                  {harvestPrompt.itemName}
+                </span>
+              </span>
+            )}
+          </>
+        )}
 
       {/* Sit / Stand Prompt */}
-      {sitPrompt && !chestInteractPrompt && !nearCraftingBench && !doorInteractPrompt && !harvestPrompt && (
-        <div
-          className={`fixed ${bottomClass} left-1/2 -translate-x-1/2 px-4 py-2 rounded-xl bg-[#11141D]/92 border border-[#FACC15]/50 text-white text-xs font-extrabold shadow-xl z-30 flex items-center gap-2 whitespace-nowrap`}
-        >
+      {sitPrompt &&
+        !chestInteractPrompt &&
+        !nearCraftingBench &&
+        !doorInteractPrompt &&
+        !harvestPrompt &&
+        renderPromptBox(
+          'border-[#FACC15]/50',
           <span>
             {sitPrompt.isSitting ? (
-              <>
-                Resting · Press <span className="px-1.5 py-0.5 mx-0.5 rounded bg-white/15 font-mono text-[11px]">E / Alt</span> or move to stand up
-              </>
+              <>Resting · Press {renderKey('E / Alt')} or move to stand up</>
             ) : (
               <>
-                Press <span className="px-1.5 py-0.5 mx-0.5 rounded bg-white/15 font-mono text-[11px]">E / Alt</span> to sit on{' '}
-                <span className="text-[#FACC15]">{sitPrompt.label}</span>
+                Press {renderKey('E / Alt')} to sit on{' '}
+                <span className={chromeBuilt ? '' : 'text-[#FACC15]'} style={accentStyle}>
+                  {sitPrompt.label}
+                </span>
                 {sitPrompt.label === 'Smooth River Stone' && (
-                  <span className="text-slate-300 font-normal ml-1.5">· Hit (Ctrl / F) to gather</span>
+                  <span
+                    className={chromeBuilt ? 'font-normal ml-1.5' : 'text-slate-300 font-normal ml-1.5'}
+                    style={detailStyle}
+                  >
+                    · Hit (Ctrl / F) to gather
+                  </span>
                 )}
               </>
             )}
           </span>
-        </div>
-      )}
+        )}
 
       {/* Climb Prompt */}
       {climbPrompt &&
@@ -286,46 +409,64 @@ export const PlayInteractionPrompts: React.FC<PlayInteractionPromptsProps> = ({
         !chestInteractPrompt &&
         !nearCraftingBench &&
         !doorInteractPrompt &&
-        !harvestPrompt && (
-        <div
-          className={`fixed ${bottomClass} left-1/2 -translate-x-1/2 px-4 py-2 rounded-xl bg-[#11141D]/92 border border-[#38BDF8]/50 text-white text-xs font-extrabold shadow-xl z-30 flex items-center gap-2 whitespace-nowrap`}
-        >
+        !harvestPrompt &&
+        renderPromptBox(
+          'border-[#38BDF8]/50',
           <span>
             {climbPrompt.active ? (
               <>
-                Climbing <span className="text-[#38BDF8]">{climbPrompt.label}</span> · W/S Up &amp; Down · Shift/Space Jump off
+                Climbing{' '}
+                <span className={chromeBuilt ? '' : 'text-[#38BDF8]'} style={accentStyle}>
+                  {climbPrompt.label}
+                </span>{' '}
+                · W/S Up &amp; Down · Shift/Space Jump off
               </>
             ) : (
               <>
-                Walk forward into <span className="text-[#38BDF8]">{climbPrompt.label}</span> to climb
+                Walk forward into{' '}
+                <span className={chromeBuilt ? '' : 'text-[#38BDF8]'} style={accentStyle}>
+                  {climbPrompt.label}
+                </span>{' '}
+                to climb
               </>
             )}
           </span>
-        </div>
-      )}
+        )}
 
       {/* Parachute Blanket Glide Prompt */}
-      {effectiveGlidePrompt && !climbPrompt && !sitPrompt && !nearCraftingBench && !doorInteractPrompt && !harvestPrompt && (
-        <div
-          className={`fixed ${bottomClass} left-1/2 -translate-x-1/2 px-4 py-2 rounded-xl bg-[#11141D]/92 border border-[#E06D44]/60 text-white text-xs font-extrabold shadow-xl z-30 flex items-center gap-2 whitespace-nowrap`}
-        >
+      {effectiveGlidePrompt &&
+        !climbPrompt &&
+        !sitPrompt &&
+        !nearCraftingBench &&
+        !doorInteractPrompt &&
+        !harvestPrompt &&
+        renderPromptBox(
+          'border-[#E06D44]/60',
           <span>
             {effectiveGlidePrompt === 'gliding' ? (
               <>
-                <span className="text-[#F4C95D]">Parachute Blanket</span> · Hold <span className="px-1.5 py-0.5 mx-0.5 rounded bg-white/15 font-mono text-[11px]">Jump</span> to fly · Release to stow
+                <span className={chromeBuilt ? '' : 'text-[#F4C95D]'} style={accentStyle}>
+                  Parachute Blanket
+                </span>{' '}
+                · Hold {renderKey('Jump')} to fly · Release to stow
               </>
             ) : effectiveGlidePrompt === 'readySecond' ? (
               <>
-                Press &amp; hold <span className="px-1.5 py-0.5 mx-0.5 rounded bg-white/15 font-mono text-[11px]">Jump</span> again to open <span className="text-[#F4C95D]">Parachute Blanket</span>
+                Press &amp; hold {renderKey('Jump')} again to open{' '}
+                <span className={chromeBuilt ? '' : 'text-[#F4C95D]'} style={accentStyle}>
+                  Parachute Blanket
+                </span>
               </>
             ) : (
               <>
-                Double-press &amp; hold <span className="px-1.5 py-0.5 mx-0.5 rounded bg-white/15 font-mono text-[11px]">Jump</span> to open <span className="text-[#F4C95D]">Parachute Blanket</span>
+                Double-press &amp; hold {renderKey('Jump')} to open{' '}
+                <span className={chromeBuilt ? '' : 'text-[#F4C95D]'} style={accentStyle}>
+                  Parachute Blanket
+                </span>
               </>
             )}
           </span>
-        </div>
-      )}
+        )}
     </>
   );
 };
