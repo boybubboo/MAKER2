@@ -33,6 +33,7 @@ export interface ScatterBatchMaterialOptions {
   timeUniform: { value: number };
   doubleSide?: boolean;
   isMatte?: boolean;
+  isEvergreen?: boolean;
   hasMap?: boolean;
   toonGradient?: THREE.Texture;
 }
@@ -53,6 +54,7 @@ export function getSharedScatterBatchBaseMaterial(
   const isToon = opts.style === 'celToon';
   const key = [
     opts.isMatte ? 'matte' : 'foliage',
+    opts.isEvergreen ? 'eg' : 'dec',
     opts.doubleSide ? 'ds' : 'fs',
     opts.hasMap ? 'map' : 'nomap',
   ].join('|');
@@ -88,6 +90,7 @@ export function getSharedScatterBatchBaseMaterial(
   phys.positionNode = buildPositionNode();
   phys.colorNode = applyWorldSnowRgbTsl(buildWeatheringColorTsl(vec3(materialColor)), {
     isFoliage: !opts.isMatte,
+    isEvergreen: opts.isEvergreen,
   });
   phys.roughnessNode = buildWeatheringRoughnessTsl();
   phys.diffuseRoughnessNode = materialDiffuseRoughness;
@@ -117,6 +120,7 @@ export interface ScatterMaterialVariantConfig {
   roughness?: number;
   diffuseRoughness?: number;
   doubleSide?: boolean;
+  isEvergreen?: boolean;
   map?: THREE.Texture | null;
   normalMap?: THREE.Texture | null;
   normalScale?: number;
@@ -134,6 +138,7 @@ export function createScatterBatchMaterialInstance(
     timeUniform: cfg.timeUniform,
     doubleSide: cfg.doubleSide,
     isMatte: (cfg.diffuseRoughness ?? 0.5) > 0.6,
+    isEvergreen: cfg.isEvergreen,
     hasMap: Boolean(cfg.map),
   });
 

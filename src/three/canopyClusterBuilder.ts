@@ -434,6 +434,7 @@ export function patchCanopyMaterial(
     enableVertexPaintHsv?: boolean;
     usePerVertexHsvAttr?: boolean;
     isLeafCard?: boolean;
+    isEvergreen?: boolean;
   }
 ): NodeMaterial {
   const {
@@ -446,6 +447,7 @@ export function patchCanopyMaterial(
     enableVertexPaintHsv = false,
     usePerVertexHsvAttr = false,
     isLeafCard = false,
+    isEvergreen = false,
   } = opts;
 
   const hadVertexColors = Boolean((mat as THREE.MeshStandardMaterial).vertexColors);
@@ -508,7 +510,7 @@ export function patchCanopyMaterial(
   }
 
   const useAttrShift = instanced || usePerVertexHsvAttr;
-  const colKey = `${hadVertexColors ? 'vc' : 'nvc'}|${useAttrShift ? 'a' : 'u'}|${enableVertexPaintHsv ? 'vp2' : 'nvp'}|${isLeafCard ? 'lf' : 'cn'}`;
+  const colKey = `${hadVertexColors ? 'vc' : 'nvc'}|${useAttrShift ? 'a' : 'u'}|${enableVertexPaintHsv ? 'vp2' : 'nvp'}|${isLeafCard ? 'lf' : 'cn'}|${isEvergreen ? 'eg' : 'dec'}`;
   let cachedColorNode = _canopyColorNodeCache.get(colKey);
   if (!cachedColorNode) {
     const rgbNode = hadVertexColors
@@ -541,7 +543,7 @@ export function patchCanopyMaterial(
     const uWearFactor = safeMaterialReference('userData.uWearFactor', 'float', 0) as unknown as ReturnType<typeof float>;
     const finalRgb = applyWorldSnowRgbTsl(
       applyWearDingsScratchesTsl(degradedRgb, clamp(uWearFactor, 0.0, 1.0)),
-      { isFoliage: true, isLeafCard }
+      { isFoliage: true, isLeafCard, isEvergreen }
     );
     cachedColorNode = vec4(finalRgb, materialOpacity);
     _canopyColorNodeCache.set(colKey, cachedColorNode);
@@ -1411,6 +1413,7 @@ function buildConiferCanopyGroup(
       uniformHsvShift: hsvShiftVec,
       windTipFactor: 0.075,
       enableVertexPaintHsv: enableVertexPaint,
+      isEvergreen: true,
     });
 
     const mesh = new THREE.Mesh(merged, patchedMat);
@@ -2564,6 +2567,7 @@ function buildMergedCanopyPuffMeshes(opts: {
   vpActive: boolean;
   instancedMaterial: boolean;
   targetParent: THREE.Group;
+  isEvergreen?: boolean;
 }): void {
   const {
     puffs,
@@ -2577,6 +2581,7 @@ function buildMergedCanopyPuffMeshes(opts: {
     vpActive,
     instancedMaterial,
     targetParent,
+    isEvergreen = false,
   } = opts;
   if (puffs.length === 0 || canopyPrims.length === 0) return;
 
@@ -2669,6 +2674,7 @@ function buildMergedCanopyPuffMeshes(opts: {
       windAmp: config.windSway,
       weatherWindUniform,
       enableVertexPaintHsv: vpActive,
+      isEvergreen,
     });
     const mesh = new THREE.Mesh(merged, patchedMat);
     mesh.castShadow = true;
@@ -2768,6 +2774,7 @@ export function buildSingleCanopyTreeGroup(
           vpActive,
           instancedMaterial,
           targetParent: root,
+          isEvergreen: species === 'conifer' || ezRes.isEvergreen,
         });
 
         canopyPrims.forEach((cp) => {

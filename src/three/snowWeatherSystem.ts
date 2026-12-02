@@ -68,6 +68,7 @@ export function syncWorldFallFoliage(amount: number): void {
 export interface WorldSnowMaskOptions {
   isFoliage?: boolean;
   isLeafCard?: boolean;
+  isEvergreen?: boolean;
   slopeStrength?: number;
   heightBoost?: number;
 }
@@ -128,58 +129,70 @@ export function computeWorldSnowMaskTsl(opts: WorldSnowMaskOptions = {}) {
 }
 
 /**
- * Blends seasonal autumn foliage palette (deep orange to deep brown canopies; yellow/orange/red
- * individual leaves) and crisp powdery snow albedo over any linear RGB TSL color node.
+ * Blends seasonal autumn foliage palette (wide range of deep orange to deep brown canopies;
+ * yellow/orange/red individual leaves, while keeping evergreen conifers green) and crisp
+ * powdery snow albedo over any linear RGB TSL color node.
  */
 export function applyWorldSnowRgbTsl(baseRgbNode: unknown, opts: WorldSnowMaskOptions = {}) {
   const isFoliage = Boolean(opts.isFoliage);
   const isLeafCard = Boolean(opts.isLeafCard);
+  const isEvergreen = Boolean(opts.isEvergreen);
   return Fn(() => {
     const u = getSharedSnowUniforms();
     const out = vec3(baseRgbNode as THREE.Vector3).toVar();
 
-    if (isFoliage || isLeafCard) {
+    if ((isFoliage || isLeafCard) && !isEvergreen) {
       If(u.uFallAmount.greaterThan(0.002), () => {
         const wp = positionWorld;
         // Preserve original lighting, veins, and vertical gradient luminance contrast
         const lum = clamp(
-          dot(out, vec3(0.299, 0.587, 0.114)).mul(2.15),
-          0.32,
-          1.42
+          dot(out, vec3(0.299, 0.587, 0.114)).mul(2.05),
+          0.36,
+          1.26
         );
-        // Smooth spatial macro + micro variation across trees, lobes, and individual leaves
-        const nMacro = sin(wp.x.mul(0.085).add(cos(wp.z.mul(0.075)).mul(1.6)))
-          .mul(cos(wp.z.mul(0.095).sub(wp.x.mul(0.065))))
-          .mul(0.5)
-          .add(0.5);
-        const nLobe = sin(wp.x.mul(0.46).add(wp.y.mul(0.52)).sub(wp.z.mul(0.41)))
-          .mul(0.5)
-          .add(0.5);
+        // Multi-scale signed waves [-1..1] across trees, canopy puffs/lobes, and individual leaves
+        const nTreeA = sin(wp.x.mul(0.17).add(cos(wp.z.mul(0.15)).mul(1.85))).mul(
+          cos(wp.z.mul(0.19).sub(wp.x.mul(0.14)))
+        );
+        const nTreeB = sin(wp.x.mul(0.39).sub(wp.z.mul(0.33)).add(1.4)).mul(
+          cos(wp.x.mul(0.29).add(wp.z.mul(0.42)))
+        );
+        const nLobe = sin(wp.x.mul(0.95).add(wp.y.mul(1.15)).sub(wp.z.mul(0.88)));
         const nLeaf = fract(
           sin(dot(wp, vec3(12.9898, 78.233, 37.719))).mul(43758.5453)
         );
 
         if (isLeafCard) {
           // Leaves hue range: Golden Yellow -> Vibrant Tangerine Orange -> Crimson Autumn Red
-          const tLeaf = clamp(
-            nMacro.mul(0.32).add(nLobe.mul(0.34)).add(nLeaf.mul(0.34)),
-            0.0,
-            1.0
-          );
-          const colYellow = vec3(0.96, 0.66, 0.05);
-          const colOrange = vec3(0.88, 0.27, 0.03);
-          const colRed = vec3(0.66, 0.07, 0.035);
-          const lowToMid = mix(colYellow, colOrange, smoothstep(0.0, 0.54, tLeaf));
+          const rawLeaf = nTreeA
+            .mul(0.28)
+            .add(nLobe.mul(0.32))
+            .add(nLeaf.sub(0.5).mul(1.15))
+            .mul(0.5)
+            .add(0.5);
+          const tLeaf = smoothstep(0.14, 0.86, rawLeaf);
+          const colYellow = vec3(0.96, 0.66, 0.045);
+          const colOrange = vec3(0.88, 0.26, 0.028);
+          const colRed = vec3(0.64, 0.062, 0.032);
+          const lowToMid = mix(colYellow, colOrange, smoothstep(0.0, 0.52, tLeaf));
           const leafAutumn = mix(lowToMid, colRed, smoothstep(0.46, 1.0, tLeaf)).mul(lum);
           out.assign(mix(out, leafAutumn, u.uFallAmount));
         } else {
-          // Tree canopy mass range: Deep Burnt Orange -> Russet Amber -> Deep Warm Chestnut Brown
-          const tCanopy = clamp(nMacro.mul(0.54).add(nLobe.mul(0.46)), 0.0, 1.0);
-          const colDeepBrown = vec3(0.22, 0.08, 0.024);
-          const colRusset = vec3(0.46, 0.15, 0.032);
-          const colDeepOrange = vec3(0.74, 0.24, 0.035);
-          const lowToMid = mix(colDeepBrown, colRusset, smoothstep(0.0, 0.52, tCanopy));
-          const canopyAutumn = mix(lowToMid, colDeepOrange, smoothstep(0.44, 1.0, tCanopy)).mul(lum);
+          // Tree canopy mass range: Full contrast span from Deep Woodland Umber & Chestnut Brown
+          // through Warm Sienna/Russet to Deep Burnt Copper & Vivid Deep Autumn Orange
+          const rawSignal = nTreeA.mul(0.52).add(nTreeB.mul(0.36)).add(nLobe.mul(0.38));
+          const tCanopy = smoothstep(-0.68, 0.68, rawSignal);
+
+          const colDarkUmber = vec3(0.042, 0.014, 0.004);     // deep dark woodland brown (#3A1E0E)
+          const colChestnutBrown = vec3(0.105, 0.032, 0.007); // rich chocolate/chestnut brown (#5B3016)
+          const colSiennaBrown = vec3(0.215, 0.056, 0.009);   // warm sienna/cinnamon brown (#7E411A)
+          const colBurntOrange = vec3(0.42, 0.088, 0.008);    // deep burnt copper orange (#AC5018)
+          const colDeepOrange = vec3(0.68, 0.145, 0.009);     // rich deep autumn orange (#D6661A)
+
+          const c01 = mix(colDarkUmber, colChestnutBrown, smoothstep(0.0, 0.28, tCanopy));
+          const c12 = mix(c01, colSiennaBrown, smoothstep(0.24, 0.54, tCanopy));
+          const c23 = mix(c12, colBurntOrange, smoothstep(0.48, 0.78, tCanopy));
+          const canopyAutumn = mix(c23, colDeepOrange, smoothstep(0.72, 1.0, tCanopy)).mul(lum);
           out.assign(mix(out, canopyAutumn, u.uFallAmount));
         }
       });

@@ -288,6 +288,7 @@ function patchEzTreeNodeMaterial(
   mat: THREE.Material,
   opts: {
     isLeaves: boolean;
+    isEvergreen?: boolean;
     timeUniform: { value: number };
     weatherWindUniform: { value: number };
     windAmp: number;
@@ -368,7 +369,7 @@ function patchEzTreeNodeMaterial(
   // Color + optional alpha cutout node with full VertexPaint (`aPaintHsv`) & diffuse texture support!
   const vPaintHsv = attribute('aPaintHsv', 'vec3');
   if (hasMap && mapTex) {
-    const colKey = `ez_map_${opts.isLeaves ? 'L' : 'B'}_${mapTex.uuid}`;
+    const colKey = `ez_map_${opts.isLeaves ? 'L' : 'B'}_${opts.isEvergreen ? 'E' : 'D'}_${mapTex.uuid}`;
     let cachedCol = _ezColNodeCache.get(colKey);
     if (!cachedCol) {
       // `nodeMat.map = mapTex` already folds map texture RGBA into `materialColor` (vec4)
@@ -377,6 +378,7 @@ function patchEzTreeNodeMaterial(
       const snowedRgb = applyWorldSnowRgbTsl(shiftedRgb.rgb, {
         isFoliage: opts.isLeaves,
         isLeafCard: opts.isLeaves,
+        isEvergreen: opts.isEvergreen,
       });
       if (opts.isLeaves) {
         const texSample = texture(mapTex, uv());
@@ -397,7 +399,7 @@ function patchEzTreeNodeMaterial(
       nodeMat.side = THREE.DoubleSide;
     }
   } else {
-    const colKey = `ez_nomap_${opts.isLeaves ? 'L' : 'B'}`;
+    const colKey = `ez_nomap_${opts.isLeaves ? 'L' : 'B'}_${opts.isEvergreen ? 'E' : 'D'}`;
     let cachedCol = _ezColNodeCache.get(colKey);
     if (!cachedCol) {
       const baseRgb = materialColor.rgb.mul(vertexColor().rgb);
@@ -405,6 +407,7 @@ function patchEzTreeNodeMaterial(
       const snowedRgb = applyWorldSnowRgbTsl(shiftedRgb.rgb, {
         isFoliage: opts.isLeaves,
         isLeafCard: opts.isLeaves,
+        isEvergreen: opts.isEvergreen,
       });
       cachedCol = vec4(snowedRgb, float(1.0)) as unknown as ReturnType<typeof vec4>;
       _ezColNodeCache.set(colKey, cachedCol);
@@ -907,8 +910,14 @@ export function buildEzTreeGroup(
   branchAnchors: BranchAnchor[];
   trunkTopY: number;
   foliageMode: EzTreeParams['foliageMode'];
+  isEvergreen: boolean;
 } {
   const params = resolveEzTreeParams(config);
+  const isEvergreen =
+    config.treeType === 'conifer' ||
+    params.growthType === 'evergreen' ||
+    params.presetId === 'ezPine' ||
+    params.leafStyle === 'pine';
   const weatherWindUniform = opts?.weatherWindUniform ?? DEFAULT_WEATHER_WIND_UNIFORM;
   const skeleton = generateEzBranchGeometry(config, params, treeKey, opts?.detail ?? 'studio');
   const root = skeleton.group;
@@ -961,6 +970,7 @@ export function buildEzTreeGroup(
 
     const patchedLeafMat = patchEzTreeNodeMaterial(rawLeafMat, {
       isLeaves: true,
+      isEvergreen,
       timeUniform,
       weatherWindUniform,
       windAmp,
@@ -982,5 +992,6 @@ export function buildEzTreeGroup(
     branchAnchors: skeleton.branchAnchors,
     trunkTopY: skeleton.trunkTopY,
     foliageMode: params.foliageMode,
+    isEvergreen,
   };
 }

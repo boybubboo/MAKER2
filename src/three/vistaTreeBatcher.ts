@@ -899,6 +899,7 @@ export function buildVistaTreeSpeciesInstancedGroup(opts: {
     style,
     {
       isFoliage: true,
+      isEvergreen: isPineLike,
       rimStrengthScale: 0.82,
       shadowLiftScale: 0.88,
     },

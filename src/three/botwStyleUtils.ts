@@ -300,6 +300,7 @@ export function createDriftingCloudShadowNode(worldXZ: any) {
 
 export interface AttachBotwOptions {
   isFoliage?: boolean;
+  isEvergreen?: boolean;
   rimStrengthScale?: number;
   shadowLiftScale?: number;
   translucencyScale?: number;
@@ -465,7 +466,10 @@ export function adaptMaterialForVisualStyle(
       if (phys.vertexColors) {
         phys.vertexColors = false;
       }
-      phys.colorNode = vec4(applyWorldSnowRgbTsl(baseRgb, { isFoliage: true }), materialOpacity);
+      phys.colorNode = vec4(
+        applyWorldSnowRgbTsl(baseRgb, { isFoliage: true, isEvergreen: opts.isEvergreen }),
+        materialOpacity
+      );
     }
   } else if (style === 'celToon') {
     // Velvety non-plastic surfaces with crisp sky-rim & cool shadow lift

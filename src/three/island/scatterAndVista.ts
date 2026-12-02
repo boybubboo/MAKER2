@@ -790,6 +790,7 @@ export function createScatterBuildPlan(
     roughness: number;
     diffuseRoughness?: number;
     doubleSide?: boolean;
+    isEvergreen?: boolean;
     map?: THREE.Texture | null;
     bumpMap?: THREE.Texture | null;
     bumpScale?: number;
@@ -805,6 +806,7 @@ export function createScatterBuildPlan(
       roughness: wCfg.roughnessOverride ?? opts.roughness,
       diffuseRoughness: wCfg.diffuseRoughnessOverride ?? opts.diffuseRoughness ?? 0.55,
       doubleSide: opts.doubleSide,
+      isEvergreen: opts.isEvergreen,
       map: opts.map ?? null,
       bumpMap: opts.bumpMap ?? null,
       bumpScale: opts.bumpScale ?? 0.1,
@@ -875,6 +877,7 @@ export function createScatterBuildPlan(
       color: '#FFFFFF',
       roughness: 0.82,
       diffuseRoughness: 0.45,
+      isEvergreen: true,
       map: atlas.pineLeaves,
       bumpMap: atlas.pineLeavesBump,
       bumpScale: 0.12,
@@ -2419,13 +2422,20 @@ export function buildDistantVista(
     const tint = new THREE.Color();
     const whiteTint = new THREE.Color('#FFFFFF');
 
-    const makeVistaBatchMat = (color: string, map?: THREE.Texture, roughness = 0.86, diffuseRoughness = 0.82) =>
+    const makeVistaBatchMat = (
+      color: string,
+      map?: THREE.Texture,
+      roughness = 0.86,
+      diffuseRoughness = 0.82,
+      isEvergreen = false
+    ) =>
       createScatterBatchMaterialInstance({
         style,
         timeUniform: vistaTimeUniform,
         color,
         roughness,
         diffuseRoughness,
+        isEvergreen,
         map: map ?? null,
       });
 
@@ -2474,7 +2484,7 @@ export function buildDistantVista(
           }).batchedMesh,
           buildBatchedGeometryInstances({
             geometries: [normalizeGeometryForBatch(pCone, 0, 0)],
-            material: makeVistaBatchMat('#FFFFFF', atlas.pineLeaves, 0.84, 0.45),
+            material: makeVistaBatchMat('#FFFFFF', atlas.pineLeaves, 0.84, 0.45, true),
             entries: crownEntries,
           }).batchedMesh
         );
@@ -2903,25 +2913,34 @@ export function buildWeatherParticles(weather: GameLevel['weather']): THREE.Poin
  * resting naturally across the ground under trees and along meadows & paths during the Fall season.
  */
 export function buildFallGroundLeavesGroup(terrain: TerrainData): THREE.InstancedMesh | null {
-  const treeAnchors: { x: number; z: number; r: number }[] = [];
+  const deciduousAnchors: { x: number; z: number; r: number }[] = [];
+  const allTreeAnchors: { x: number; z: number; r: number }[] = [];
   for (const item of terrain.scatter ?? []) {
+    if (item.kind === 'oak' || item.kind === 'birch') {
+      deciduousAnchors.push({
+        x: item.x,
+        z: item.z,
+        r: Math.max(2.8, (item.size ?? 1) * 4.2),
+      });
+    }
     if (
       item.kind === 'oak' ||
       item.kind === 'birch' ||
       item.kind === 'tree' ||
       item.kind === 'pine'
     ) {
-      treeAnchors.push({
+      allTreeAnchors.push({
         x: item.x,
         z: item.z,
         r: Math.max(2.6, (item.size ?? 1) * 3.8),
       });
     }
   }
+  const treeAnchors = deciduousAnchors.length > 0 ? deciduousAnchors : allTreeAnchors;
 
   const terrainRadius = Math.max(24, IslandTerrain.radius);
   // Rich carpet of 2,800–4,200 instanced curved leaves painting the landscape in 1 draw call
-  const totalLeaves = Math.min(4200, Math.max(2600, treeAnchors.length * 42 + 1800));
+  const totalLeaves = Math.min(4200, Math.max(2800, allTreeAnchors.length * 42 + 1800));
 
   // Classic two-curve pointed botanical leaf geometry (two smooth curves joining at stem and tip)
   const leafGeo = createCurvedLeafGeometry(0.25, 0.44, 0.024);
