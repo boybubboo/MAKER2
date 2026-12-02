@@ -711,7 +711,7 @@ export function extractNormalizedCanopyPrimitives(
   const baseColor = fallbackBaseColor ?? config.foliageBaseColor ?? '#4EA343';
   const geo =
     detail === 'forest'
-      ? createSculptedCanopyLobeGeometry(1.0, 1.0, 1.0, 1.0, 2.4, 12, 9, 2.4, 1.8)
+      ? createSculptedCanopyLobeGeometry(1.0, 1.0, 1.0, 1.0, 2.4, 8, 6, 2.4, 1.8)
       : createSculptedCanopyLobeGeometry(1.0, 1.0, 1.0, 1.0, 2.4, 20, 14, 2.4, 1.8);
   const isFantasy = config.treeType === 'fantasy';
 
@@ -942,8 +942,12 @@ function createSculptedPineFrondGeometry(opts: {
   shape: ConiferShapeStyle;
   lobeCount: 3 | 5;
   rand: () => number;
+  lengthSegs?: number;
+  radialSegs?: number;
 }): THREE.BufferGeometry {
   const { length, width, thickness, droop, shape, lobeCount, rand } = opts;
+  const lobeLengthSegs = opts.lengthSegs ?? 5;
+  const lobeRadialSegs = opts.radialSegs ?? 6;
 
   // Shape modifies droop subtly while preserving full -1 (nearly vertical up) .. +1 (heavy downward droop) authority
   const shapeDroopOffset =
@@ -1007,8 +1011,8 @@ function createSculptedPineFrondGeometry(opts: {
       thickness: thickness * spec.thkM,
       droopDrop: droopDrop * spec.lenM,
       archLift: archLift * spec.lenM,
-      lengthSegs: 5,
-      radialSegs: 6,
+      lengthSegs: lobeLengthSegs,
+      radialSegs: lobeRadialSegs,
       fullUnderside,
     });
 
@@ -1054,10 +1058,12 @@ function buildConiferCanopyGroup(
   sceneryTextures?: Partial<Record<SceneryTextureSlot, SurfaceTextureSettings>>,
   enableVertexPaint = false,
   weatherWindUniform: { value: number } = DEFAULT_WEATHER_WIND_UNIFORM,
-  instancedMaterial = false
+  instancedMaterial = false,
+  detail: 'studio' | 'forest' = 'studio'
 ): { group: THREE.Group; colorHex: string } {
   const rand = createTreePrng(hashTreeSeed(`${treeKey}_conifer`, config.seed));
   const group = new THREE.Group();
+  const isForest = detail === 'forest';
 
   const tierCount = Math.max(3, Math.min(11, Math.round(config.coniferTiers ?? 8)));
   const leavesPerTier = Math.max(3, Math.min(16, Math.round(config.coniferLeavesPerTier ?? 7)));
@@ -1149,7 +1155,12 @@ function buildConiferCanopyGroup(
     const tipTaper = frac > 0.74 ? THREE.MathUtils.lerp(1.0, 0.6, (frac - 0.74) / 0.26) : 1.0;
     const frondsInRing = Math.max(3, Math.round(leavesPerTier * tipTaper));
 
-    const useFiveLobes: 3 | 5 = frac < 0.74 && leavesPerTier <= 11 ? 5 : 3;
+    const useFiveLobes: 3 | 5 =
+      !isForest && frac < 0.74 && leavesPerTier <= 11
+        ? 5
+        : isForest && frac < 0.35 && leavesPerTier <= 9
+        ? 5
+        : 3;
     const tierTwist = baseAzimuth + i * 0.58 + (i % 2) * (Math.PI / frondsInRing);
 
     const bucketGeos: THREE.BufferGeometry[] = [];
@@ -1164,12 +1175,14 @@ function buildConiferCanopyGroup(
 
       const frondGeo = createSculptedPineFrondGeometry({
         length: boughLen * lenVar,
-        width: frondWidth * widVar,
+        width: frondWidth * widVar * (isForest ? 1.06 : 1.0),
         thickness: frondThick,
         droop,
         shape,
         lobeCount: useFiveLobes,
         rand,
+        lengthSegs: isForest ? 3 : 5,
+        radialSegs: isForest ? 4 : 6,
       });
 
       // Slight organic pitch/roll variation (tighter when near-vertical so leaves stay cleanly upright)
@@ -1210,8 +1223,8 @@ function buildConiferCanopyGroup(
       thickness: 0.15,
       droopDrop: 0.04,
       archLift: 0.06,
-      lengthSegs: 4,
-      radialSegs: 6,
+      lengthSegs: isForest ? 3 : 4,
+      radialSegs: isForest ? 4 : 6,
       fullUnderside: true,
     });
     budGeo.rotateX(-0.78);
@@ -1230,8 +1243,8 @@ function buildConiferCanopyGroup(
     thickness: 0.24,
     droopDrop: 0,
     archLift: 0,
-    lengthSegs: 4,
-    radialSegs: 6,
+    lengthSegs: isForest ? 3 : 4,
+    radialSegs: isForest ? 4 : 6,
     fullUnderside: true,
   });
   finialGeo.rotateX(-Math.PI / 2);
@@ -1415,8 +1428,25 @@ function buildConiferCanopyGroup(
  * Builds a single stylized ovate leaf blade BufferGeometry (2-segment slightly cupped leaf)
  * for authentic airy Birch leaf sprigs rather than round spheres!
  */
-function createLeafBladeGeometry(width: number, length: number): THREE.BufferGeometry {
+function createLeafBladeGeometry(width: number, length: number, compact = false): THREE.BufferGeometry {
   const hw = width * 0.5;
+  if (compact) {
+    // 2-triangle cupped diamond leaf for instanced forest birches (2x fewer tris, same fluttering silhouette)
+    const positions = new Float32Array([
+      0, 0, 0,
+      -hw, 0.018, length * 0.45,
+      hw, 0.018, length * 0.45,
+      0, -0.01, length,
+    ]);
+    const uvs = new Float32Array([0.5, 0, 0, 0.45, 1, 0.45, 0.5, 1]);
+    const indices = [0, 1, 2, 1, 3, 2];
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    return geo;
+  }
   const positions = new Float32Array([
     0, 0, 0, // base stem
     -hw, 0.015, length * 0.42, // left mid
@@ -1447,13 +1477,15 @@ function buildBirchLeafCanopyGroup(
   sceneryTextures?: Partial<Record<SceneryTextureSlot, SurfaceTextureSettings>>,
   enableVertexPaint = false,
   weatherWindUniform: { value: number } = DEFAULT_WEATHER_WIND_UNIFORM,
-  instancedMaterial = false
+  instancedMaterial = false,
+  detail: 'studio' | 'forest' = 'studio'
 ): { group: THREE.Group; colorHex: string } {
   const rand = createTreePrng(hashTreeSeed(`${treeKey}_birch_leaves`, config.seed));
   const group = new THREE.Group();
+  const isForest = detail === 'forest';
 
   const density = THREE.MathUtils.clamp(config.birchLeafDensity ?? 1.45, 0.3, 2.2);
-  const leafSize = THREE.MathUtils.clamp((config.birchLeafSize ?? 0.68) * 0.6, 0.24, 0.88);
+  const leafSize = THREE.MathUtils.clamp((config.birchLeafSize ?? 0.68) * 0.6, 0.24, 0.88) * (isForest ? 1.18 : 1.0);
   const baseLeafColor = new THREE.Color(config.birchLeafColor ?? '#98D14A');
 
   const hueShiftNorm = config.hueShift / 360;
@@ -1466,10 +1498,12 @@ function buildBirchLeafCanopyGroup(
     ? base.twigAttachments
     : base.branchTips.map((pos) => ({ pos, dir: new THREE.Vector3(0, 1, 0), scale: 1 }));
 
-  const leavesPerSprig = Math.max(7, Math.round(13 * density));
+  const leavesPerSprig = isForest
+    ? Math.max(5, Math.round(8.2 * density))
+    : Math.max(7, Math.round(13 * density));
   const leafParts: THREE.BufferGeometry[] = [];
   const tmpColor = new THREE.Color();
-  const baseBlade = createLeafBladeGeometry(0.14 * leafSize, 0.24 * leafSize);
+  const baseBlade = createLeafBladeGeometry(0.14 * leafSize, 0.24 * leafSize, isForest);
   const minLeafFloorY = Math.max(3.25, base.trunkTopY * 0.62);
 
   for (const att of attachments) {
@@ -2154,7 +2188,7 @@ function buildCanopyContourLeavesGroup(
   const rawCount = Math.max(12, Math.min(650, Math.round(config.canopyLeafCount ?? 220)));
   const count =
     detail === 'forest'
-      ? Math.max(16, Math.min(110, Math.round(rawCount * 0.45)))
+      ? Math.max(14, Math.min(68, Math.round(rawCount * 0.34)))
       : rawCount;
 
   const posAttr = puffGeometry.attributes.position as THREE.BufferAttribute | undefined;
@@ -2798,7 +2832,8 @@ export function buildSingleCanopyTreeGroup(
         sceneryTextures,
         vpActive,
         weatherWindUniform,
-        instancedMaterial
+        instancedMaterial,
+        detail
       );
       root.add(conGroup);
     } else if (species === 'birch') {
@@ -2811,7 +2846,8 @@ export function buildSingleCanopyTreeGroup(
         sceneryTextures,
         vpActive,
         weatherWindUniform,
-        instancedMaterial
+        instancedMaterial,
+        detail
       );
       root.add(birchGroup);
     } else {
@@ -3149,6 +3185,7 @@ export function buildProceduralCanopyForest(
 
       for (const part of parts) {
         const instMesh = new THREE.InstancedMesh(part.geometry, part.material, placements.length);
+        instMesh.name = part.isFoliage ? 'CanopyForestLeaves' : 'CanopyForestTrunks';
         instMesh.castShadow = part.castShadow;
         instMesh.receiveShadow = part.receiveShadow;
         if (part.paintPart) instMesh.userData.paintPart = part.paintPart;

@@ -24,6 +24,12 @@ import {
   DUNGEON_TRAP_STYLE_META,
 } from '../services/DungeonGenerator';
 import {
+  buildStylizedFireAssembly,
+  createSoftGroundLightPoolMesh,
+  createSoftVolumetricLightPoolMesh,
+  createStylizedLanternHaloMesh,
+} from './stylizedVfxMaterials';
+import {
   buildBuildingBlockMesh,
   buildModularDoorMesh,
 } from './buildingBlocks';
@@ -884,35 +890,20 @@ export function buildEntityMesh(entity: LevelEntity): THREE.Group {
         const lanternCore = new THREE.Mesh(new THREE.OctahedronGeometry(0.095, 1), flameMat);
         lanternCore.position.set(0.36, 1.46, 0);
 
-        // Stylized volumetric light cone & ground pool
-        const volumetricCone = new THREE.Mesh(
-          new THREE.ConeGeometry(1.45, 2.35, 20, 1, true),
-          new THREE.MeshBasicMaterial({
-            color: glowHex,
-            transparent: true,
-            opacity: 0.15,
-            depthWrite: false,
-            side: THREE.DoubleSide,
-          })
-        );
-        volumetricCone.position.set(0.36, 0.35, 0);
+        // Soft volumetric Fresnel light mist, lantern halo & radial feathered ground pool
+        const lanternHalo = createStylizedLanternHaloMesh(0.48, false);
+        lanternHalo.position.set(0.36, 1.46, 0);
 
-        const groundGlow = new THREE.Mesh(
-          new THREE.CircleGeometry(1.42, 20),
-          new THREE.MeshBasicMaterial({
-            color: glowHex,
-            transparent: true,
-            opacity: 0.22,
-            depthWrite: false,
-          })
-        );
-        groundGlow.rotation.x = -Math.PI / 2;
+        const volumetricPool = createSoftVolumetricLightPoolMesh(0.2, 1.4, 2.25, false);
+        volumetricPool.position.set(0.36, 0.42, 0);
+
+        const groundGlow = createSoftGroundLightPoolMesh(1.48);
         groundGlow.position.set(0.36, 0.03, 0);
 
         const ptLight = new THREE.PointLight(glowHex, 1.4, 9.5, 1.8);
         ptLight.position.set(0.36, 1.42, 0);
 
-        group.add(stoneBase, post, arm, lanternCage, lanternCore, volumetricCone, groundGlow, ptLight);
+        group.add(stoneBase, post, arm, lanternCage, lanternCore, lanternHalo, volumetricPool, groundGlow, ptLight);
         break;
       }
 
@@ -920,8 +911,14 @@ export function buildEntityMesh(entity: LevelEntity): THREE.Group {
       pole.position.y = 0.62;
       const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.1, 0.16, 8), ironMat);
       bowl.position.y = 1.28;
-      const flame = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.34, 8), flameMat);
-      flame.position.y = 1.5;
+      const flame = buildStylizedFireAssembly({
+        variant: 'torch',
+        width: 0.34,
+        height: 0.48,
+        glowRadius: 0.34,
+        includeSideLicks: false,
+      });
+      flame.position.y = 1.32;
       group.add(pole, bowl, flame);
       break;
     }

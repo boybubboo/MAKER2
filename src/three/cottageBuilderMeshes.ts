@@ -1,16 +1,21 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { BuildingMaterialId, PlayerBuiltPiece } from '../types/maker';
 import {
   createBuildingSurfaceMaterial,
   createDarkWoodMaterial,
   createIronHardwareMaterial,
   createOrganicStoneBoxGeometry,
-  enableShadows,
   normalizeWorldSpaceUVs,
   type DoorAnimationControl,
 } from './buildingBlocks';
 import { COTTAGE_PIECE_BY_ID } from '../data/cottageBuildingCatalog';
 import { buildVillagePieceMesh } from './villagePieceMeshes';
+import {
+  buildStylizedFireAssembly,
+  createStylizedLanternHaloMesh,
+  updateStylizedVfxUniforms,
+} from './stylizedVfxMaterials';
 
 function mulberry32(seed: number): () => number {
   let a = (seed | 0) >>> 0;
@@ -80,53 +85,151 @@ function sculptHandCraftedBox(
   return geo;
 }
 
+// ============================================================================
+// SHARED POOLED MATERIALS (dramatically cuts shader/material count & enables
+// cross-village static batching; tagged so disposeObject3D never disposes them)
+// ============================================================================
+const _pooledSurfaceMats = new Map<string, THREE.MeshStandardMaterial>();
+const _pooledMossMats: (THREE.MeshStandardMaterial | null)[] = [null, null];
+const _pooledWarmGlowMats: (THREE.MeshStandardMaterial | null)[] = [null, null];
+let _pooledDarkWoodMat: THREE.MeshStandardMaterial | null = null;
+let _pooledIronMat: THREE.MeshStandardMaterial | null = null;
+let _pooledTransparentGlassMat: THREE.MeshStandardMaterial | null = null;
+let _pooledAlcoveBackMat: THREE.MeshStandardMaterial | null = null;
+let _pooledVertexColorMat: THREE.MeshStandardMaterial | null = null;
+
+const _pooledVertexColorMats = new Map<string, THREE.MeshStandardMaterial>();
+
+function markSharedPooled<T extends THREE.Material>(mat: T): T {
+  mat.userData.isSharedPooledMaterial = true;
+  return mat;
+}
+
+function getSharedDarkWoodMaterial(): THREE.MeshStandardMaterial {
+  if (!_pooledDarkWoodMat) {
+    _pooledDarkWoodMat = markSharedPooled(createDarkWoodMaterial());
+  }
+  return _pooledDarkWoodMat;
+}
+
+function getSharedIronHardwareMaterial(): THREE.MeshStandardMaterial {
+  if (!_pooledIronMat) {
+    _pooledIronMat = markSharedPooled(createIronHardwareMaterial());
+  }
+  return _pooledIronMat;
+}
+
+export function getSharedVertexColorMaterialFor(
+  roughness = 0.84,
+  metalness = 0.04,
+  emissiveHex = 0x000000,
+  emissiveIntensity = 0,
+  side: THREE.Side = THREE.FrontSide
+): THREE.MeshStandardMaterial {
+  const rQ = Math.round(THREE.MathUtils.clamp(roughness, 0, 1) * 5) / 5;
+  const mQ = Math.round(THREE.MathUtils.clamp(metalness, 0, 1) * 5) / 5;
+  const eQ = emissiveIntensity > 0.02 ? Math.round(emissiveIntensity * 4) / 4 : 0;
+  const eHex = eQ > 0 ? emissiveHex : 0;
+  const key = `${rQ}|${mQ}|${eHex}|${eQ}|${side}`;
+  let mat = _pooledVertexColorMats.get(key);
+  if (!mat) {
+    mat = markSharedPooled(
+      new THREE.MeshStandardMaterial({
+        color: '#FFFFFF',
+        vertexColors: true,
+        roughness: rQ,
+        metalness: mQ,
+        emissive: eHex,
+        emissiveIntensity: eQ,
+        side,
+      })
+    );
+    _pooledVertexColorMats.set(key, mat);
+  }
+  return mat;
+}
+
+function getSharedVertexColorMaterial(): THREE.MeshStandardMaterial {
+  if (!_pooledVertexColorMat) {
+    _pooledVertexColorMat = getSharedVertexColorMaterialFor(0.84, 0.04, 0, 0, THREE.FrontSide);
+  }
+  return _pooledVertexColorMat;
+}
+
 function createMossMaterial(seed: number): THREE.MeshStandardMaterial {
-  const rand = mulberry32(seed + 911);
-  const hue = 0.23 + (rand() - 0.5) * 0.04;
-  const col = new THREE.Color().setHSL(hue, 0.44 + rand() * 0.1, 0.27 + rand() * 0.08);
-  return new THREE.MeshStandardMaterial({
-    color: col,
-    roughness: 0.94,
-    metalness: 0.0,
-  });
+  const bucket = Math.abs(seed | 0) % 2;
+  let mat = _pooledMossMats[bucket];
+  if (!mat) {
+    const rand = mulberry32(bucket * 911 + 17);
+    const hue = 0.23 + (rand() - 0.5) * 0.03;
+    const col = new THREE.Color().setHSL(hue, 0.45 + rand() * 0.08, 0.28 + rand() * 0.06);
+    mat = markSharedPooled(
+      new THREE.MeshStandardMaterial({
+        color: col,
+        roughness: 0.94,
+        metalness: 0.0,
+      })
+    );
+    _pooledMossMats[bucket] = mat;
+  }
+  return mat;
 }
 
-function createWarmWindowGlassMaterial(): THREE.MeshStandardMaterial {
-  return new THREE.MeshStandardMaterial({
-    color: '#F5E7C6',
-    emissive: '#FF9E2C',
-    emissiveIntensity: 0.0,
-    roughness: 0.24,
-    metalness: 0.08,
-  });
+function createWarmWindowGlassMaterial(seed = 0): THREE.MeshStandardMaterial {
+  const bucket = Math.abs(seed | 0) % 2;
+  let mat = _pooledWarmGlowMats[bucket];
+  if (!mat) {
+    mat = markSharedPooled(
+      new THREE.MeshStandardMaterial({
+        color: '#F5E7C6',
+        emissive: '#FF9E2C',
+        emissiveIntensity: 0.0,
+        roughness: 0.24,
+        metalness: 0.08,
+      })
+    );
+    mat.userData.isPooledNightGlow = true;
+    mat.userData.glowPhaseBucket = bucket;
+    _pooledWarmGlowMats[bucket] = mat;
+  }
+  return mat;
 }
 
-function createTransparentWindowGlassMaterial(): THREE.MeshPhysicalMaterial {
-  return new THREE.MeshPhysicalMaterial({
-    color: '#CFE8F2',
-    emissive: '#FFB14D',
-    emissiveIntensity: 0.14,
-    roughness: 0.08,
-    metalness: 0.05,
-    transparent: true,
-    opacity: 0.32,
-    depthWrite: false,
-    ior: 1.5,
-    reflectivity: 0.92,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.06,
-    side: THREE.DoubleSide,
-  });
+function createTransparentWindowGlassMaterial(): THREE.MeshStandardMaterial {
+  if (!_pooledTransparentGlassMat) {
+    // Fast StandardMaterial instead of expensive MeshPhysicalMaterial clearcoat shader
+    _pooledTransparentGlassMat = markSharedPooled(
+      new THREE.MeshStandardMaterial({
+        color: '#CFE8F2',
+        emissive: '#FFB14D',
+        emissiveIntensity: 0.12,
+        roughness: 0.08,
+        metalness: 0.22,
+        transparent: true,
+        opacity: 0.34,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      })
+    );
+    _pooledTransparentGlassMat.userData.isPooledNightGlow = true;
+    _pooledTransparentGlassMat.userData.isTransparentWindowMat = true;
+  }
+  return _pooledTransparentGlassMat;
 }
 
 function createRecessedAlcoveBackingMaterial(): THREE.MeshStandardMaterial {
-  return new THREE.MeshStandardMaterial({
-    color: '#3A281A',
-    emissive: '#7A471E',
-    emissiveIntensity: 0.22,
-    roughness: 0.88,
-    metalness: 0.0,
-  });
+  if (!_pooledAlcoveBackMat) {
+    _pooledAlcoveBackMat = markSharedPooled(
+      new THREE.MeshStandardMaterial({
+        color: '#3A281A',
+        emissive: '#7A471E',
+        emissiveIntensity: 0.22,
+        roughness: 0.88,
+        metalness: 0.0,
+      })
+    );
+  }
+  return _pooledAlcoveBackMat;
 }
 
 function createSubtleTintedMaterial(
@@ -134,16 +237,42 @@ function createSubtleTintedMaterial(
   seed: number,
   tintRange = 0.055
 ): THREE.MeshStandardMaterial {
-  const mat = createBuildingSurfaceMaterial(materialId);
-  const rand = mulberry32(seed + 137);
+  // Pool into 3 subtle hand-crafted shade buckets per materialId so walls keep organic variation
+  // while collapsing hundreds of duplicate materials down to a few dozen shared ones.
+  const bucket = Math.abs(seed | 0) % 3;
+  const key = `${materialId}|${bucket}`;
+  const cached = _pooledSurfaceMats.get(key);
+  if (cached) return cached;
+
+  const mat = markSharedPooled(createBuildingSurfaceMaterial(materialId));
+  const offset = (bucket - 1) * 0.5; // -0.5, 0, +0.5
   const hsl = { h: 0, s: 0, l: 0 };
   mat.color.getHSL(hsl);
   mat.color.setHSL(
-    (hsl.h + (rand() - 0.5) * 0.018 + 1) % 1,
-    THREE.MathUtils.clamp(hsl.s + (rand() - 0.5) * 0.05, 0, 1),
-    THREE.MathUtils.clamp(hsl.l + (rand() - 0.5) * tintRange, 0.15, 0.98)
+    (hsl.h + offset * 0.012 + 1) % 1,
+    THREE.MathUtils.clamp(hsl.s + offset * 0.03, 0, 1),
+    THREE.MathUtils.clamp(hsl.l + offset * Math.min(0.06, tintRange), 0.15, 0.98)
   );
+  _pooledSurfaceMats.set(key, mat);
   return mat;
+}
+
+/**
+ * Updates all shared night-lantern and warm-window glow materials in O(1) per frame.
+ */
+export function updatePooledCottageGlowMaterials(elapsed: number, nightLampFactor: number): void {
+  for (let i = 0; i < _pooledWarmGlowMats.length; i++) {
+    const mat = _pooledWarmGlowMats[i];
+    if (!mat) continue;
+    const flicker = 0.94 + Math.sin(elapsed * 4.2 + i * 2.15) * 0.06;
+    mat.emissiveIntensity = 1.9 * nightLampFactor * 1.45 * flicker;
+  }
+  if (_pooledTransparentGlassMat) {
+    const gentle = 0.96 + Math.sin(elapsed * 3.1) * 0.04;
+    _pooledTransparentGlassMat.emissiveIntensity =
+      nightLampFactor > 0.01 ? (0.1 + nightLampFactor * 0.42) * gentle : 0.06;
+  }
+  updateStylizedVfxUniforms(nightLampFactor);
 }
 
 /**
@@ -285,7 +414,7 @@ function buildOrganicPicketFenceMesh(
 ): THREE.Group {
   const group = new THREE.Group();
   const rand = mulberry32(seed);
-  const ironMat = createIronHardwareMaterial();
+  const ironMat = getSharedIronHardwareMaterial();
   const slope = THREE.MathUtils.clamp(piece.slopeRad ?? 0, -0.45, 0.45);
   const totalW = isGate ? 1.5 : 2.0;
   const halfW = totalW * 0.5;
@@ -436,11 +565,11 @@ export function buildCottagePieceMesh(piece: PlayerBuiltPiece): THREE.Group {
   );
   const rand = mulberry32(seed);
   const mat = createSubtleTintedMaterial(piece.material, seed, 0.06);
-  const trimWoodMat = createDarkWoodMaterial();
-  const ironMat = createIronHardwareMaterial();
+  const trimWoodMat = getSharedDarkWoodMaterial();
+  const ironMat = getSharedIronHardwareMaterial();
   const mossMat = createMossMaterial(seed);
   const stoneAccentMat = createSubtleTintedMaterial('mossyFieldstone', seed + 19, 0.06);
-  const glassMat = createWarmWindowGlassMaterial();
+  const glassMat = createWarmWindowGlassMaterial(seed);
   const winGlassMat = createTransparentWindowGlassMaterial();
   const alcoveBackMat = createRecessedAlcoveBackingMaterial();
 
@@ -1588,7 +1717,9 @@ export function buildCottagePieceMesh(piece: PlayerBuiltPiece): THREE.Group {
       registerGlowMesh(lanternBody, 1.75);
       const lanternCap = new THREE.Mesh(new THREE.ConeGeometry(0.13, 0.09, 6), ironMat);
       lanternCap.position.set(0, postH + roofRise * 0.55 - 0.21, postZ - 0.1);
-      group.add(chain, lanternBody, lanternCap);
+      const lanternHalo = createStylizedLanternHaloMesh(0.44, true);
+      lanternHalo.position.set(0, postH + roofRise * 0.55 - 0.34, postZ - 0.1);
+      group.add(chain, lanternBody, lanternCap, lanternHalo);
 
       addMossPillows(group, rand, mossMat, 4, (i) => [
         (i % 2 === 0 ? -1 : 1) * (0.3 + rand() * 0.45) * (porchW / 2.25),
@@ -1723,7 +1854,9 @@ export function buildCottagePieceMesh(piece: PlayerBuiltPiece): THREE.Group {
       roof.position.set(0, 0.38, 0.26);
       const base = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.06, 0.06, 6), ironMat);
       base.position.set(0, 0.09, 0.26);
-      group.add(plate, arm, glass, roof, base);
+      const halo = createStylizedLanternHaloMesh(0.46, true);
+      halo.position.set(0, 0.22, 0.26);
+      group.add(plate, arm, glass, roof, base, halo);
       break;
     }
 
@@ -1731,14 +1864,16 @@ export function buildCottagePieceMesh(piece: PlayerBuiltPiece): THREE.Group {
     case 'organicPicketFence':
       return (() => {
         const fGrp = buildOrganicPicketFenceMesh(piece, mat, seed, false);
-        enableShadows(fGrp);
+        optimizeBuiltPieceGroup(fGrp, piece);
+        if (piece.scale !== 1) fGrp.scale.setScalar(piece.scale);
         return fGrp;
       })();
 
     case 'picketGardenGate':
       return (() => {
         const gGrp = buildOrganicPicketFenceMesh(piece, mat, seed, true);
-        enableShadows(gGrp);
+        optimizeBuiltPieceGroup(gGrp, piece);
+        if (piece.scale !== 1) gGrp.scale.setScalar(piece.scale);
         return gGrp;
       })();
 
@@ -1963,30 +2098,15 @@ export function buildCottagePieceMesh(piece: PlayerBuiltPiece): THREE.Group {
       embers.userData.isHearthGlow = true;
       registerGlowMesh(embers, 2.0);
 
-      // Animated sculpted flame tongues inside firebox (active during Fall & Winter)
-      const fireGroup = new THREE.Group();
-      fireGroup.position.set(0, 0.22, 0.34);
-      const flameSpecs: [number, number, number, number, string, number][] = [
-        [0, 0.18, 0, 0.16, '#FF6A1A', 0.42],
-        [-0.14, 0.15, 0.03, 0.11, '#FF8C24', 0.34],
-        [0.14, 0.14, -0.02, 0.11, '#FF7B1C', 0.32],
-        [0, 0.14, 0.04, 0.095, '#FFD24D', 0.28],
-      ];
-      for (let fi = 0; fi < flameSpecs.length; fi++) {
-        const [fx, fy, fz, rad, hex, fh] = flameSpecs[fi];
-        const fMat = new THREE.MeshBasicMaterial({
-          color: hex,
-          transparent: true,
-          opacity: fi === 3 ? 0.94 : 0.82,
-          depthWrite: false,
-        });
-        const tongue = new THREE.Mesh(new THREE.ConeGeometry(rad, fh, 7), fMat);
-        tongue.position.set(fx, fy, fz);
-        tongue.userData.flameBaseY = fy;
-        tongue.userData.flamePhase = fi * 1.45 + seed * 0.1;
-        tongue.userData.noUvNormalize = true;
-        fireGroup.add(tongue);
-      }
+      // Breath of the Wild stylized painterly hearth flames & warm firebox glow aura (active during Fall & Winter)
+      const fireGroup = buildStylizedFireAssembly({
+        variant: 'hearth',
+        width: 0.58,
+        height: 0.56,
+        glowRadius: 0.54,
+        includeSideLicks: true,
+      });
+      fireGroup.position.set(0, 0.2, 0.34);
 
       const mantel = new THREE.Mesh(sculptHandCraftedBox(1.82, 0.16, 0.96, 5, 1, 2, seed + 8, 0.015), trimWoodMat);
       mantel.position.set(0, 1.18, 0.06);
@@ -2125,11 +2245,309 @@ export function buildCottagePieceMesh(piece: PlayerBuiltPiece): THREE.Group {
   }
 
   normalizeWorldSpaceUVs(group, piece.scale, piece.scale, piece.scale);
+  optimizeBuiltPieceGroup(group, piece);
   if (piece.scale !== 1) {
     group.scale.setScalar(piece.scale);
   }
-  enableShadows(group);
   return group;
+}
+
+const NO_CAST_SHADOW_PIECES = new Set<string>([
+  'cobbleRoadPatch',
+  'steppingStonePath',
+  'wovenRug',
+  'wildflowerBed',
+  'climbingIvy',
+  'meadowHedge',
+]);
+
+function isBakeableToVertexColor(mat: THREE.Material): mat is THREE.MeshStandardMaterial {
+  if (!(mat instanceof THREE.MeshStandardMaterial)) return false;
+  if (mat.userData?.isPooledNightGlow) return false;
+  if (mat.transparent) return false;
+  if (mat.map || mat.bumpMap || mat.normalMap || mat.roughnessMap || mat.alphaMap || mat.emissiveMap) {
+    return false;
+  }
+  return true;
+}
+
+function prepareGeoForMerge(
+  srcGeo: THREE.BufferGeometry,
+  matrix: THREE.Matrix4,
+  vertexColor: THREE.Color | null
+): THREE.BufferGeometry | null {
+  const posAttr = srcGeo.getAttribute('position');
+  if (!posAttr || posAttr.count === 0) return null;
+  const g = srcGeo.index ? srcGeo.toNonIndexed() : srcGeo.clone();
+  g.applyMatrix4(matrix);
+
+  // Flip winding if matrix has negative determinant so normals stay outward
+  if (matrix.determinant() < 0) {
+    const p = g.getAttribute('position');
+    for (let i = 0; i + 2 < p.count; i += 3) {
+      const x1 = p.getX(i + 1), y1 = p.getY(i + 1), z1 = p.getZ(i + 1);
+      p.setXYZ(i + 1, p.getX(i + 2), p.getY(i + 2), p.getZ(i + 2));
+      p.setXYZ(i + 2, x1, y1, z1);
+    }
+    p.needsUpdate = true;
+    g.deleteAttribute('normal');
+  }
+
+  for (const attrName of Object.keys(g.attributes)) {
+    if (attrName !== 'position' && attrName !== 'normal' && attrName !== 'uv') {
+      g.deleteAttribute(attrName);
+    }
+  }
+  if (!g.getAttribute('normal')) {
+    g.computeVertexNormals();
+  }
+  const vCount = g.getAttribute('position').count;
+  if (!g.getAttribute('uv')) {
+    g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(vCount * 2), 2));
+  }
+  if (vertexColor) {
+    const colors = new Float32Array(vCount * 3);
+    const r = vertexColor.r;
+    const gr = vertexColor.g;
+    const b = vertexColor.b;
+    for (let i = 0; i < vCount; i++) {
+      colors[i * 3] = r;
+      colors[i * 3 + 1] = gr;
+      colors[i * 3 + 2] = b;
+    }
+    g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  }
+  return g;
+}
+
+function mergeStaticChildrenIntoContainer(
+  container: THREE.Object3D,
+  candidateMeshes: THREE.Mesh[],
+  pieceCastsShadow: boolean,
+  protectedGeos?: Set<THREE.BufferGeometry>,
+  protectedMats?: Set<THREE.Material>
+): void {
+  if (candidateMeshes.length === 0) return;
+  container.updateMatrixWorld(true);
+  const invContainer = container.matrixWorld.clone().invert();
+  const relMatrix = new THREE.Matrix4();
+
+  interface MergeBucket {
+    mat: THREE.Material;
+    castShadow: boolean;
+    receiveShadow: boolean;
+    renderOrder: number;
+    isTransparentGlass: boolean;
+    isPooledGlow: boolean;
+    geos: THREE.BufferGeometry[];
+  }
+  const buckets = new Map<string, MergeBucket>();
+  const matIds = new WeakMap<THREE.Material, number>();
+  let nextMatId = 1;
+  const getMatId = (m: THREE.Material) => {
+    let id = matIds.get(m);
+    if (!id) {
+      id = nextMatId++;
+      matIds.set(m, id);
+    }
+    return id;
+  };
+
+  const toDisposeGeos = new Set<THREE.BufferGeometry>();
+  const toDisposeMats = new Set<THREE.Material>();
+
+  for (let i = 0; i < candidateMeshes.length; i++) {
+    const mesh = candidateMeshes[i];
+    if (Array.isArray(mesh.material)) continue;
+    const srcMat = mesh.material;
+    if (!srcMat) continue;
+
+    const isGlass = Boolean(mesh.userData?.isTransparentGlass || srcMat.userData?.isTransparentWindowMat);
+    const isLanternGlow = Boolean(mesh.userData?.isLanternSource || srcMat.userData?.isPooledNightGlow);
+    const isVfxMat = Boolean(mesh.userData?.isLanternHalo || srcMat.userData?.isStylizedVfxMaterial);
+    const bakeVC = !isGlass && !isLanternGlow && !isVfxMat && isBakeableToVertexColor(srcMat);
+    const targetMat: THREE.Material = bakeVC
+      ? getSharedVertexColorMaterialFor(
+          srcMat.roughness,
+          srcMat.metalness,
+          srcMat.emissive.getHex(),
+          srcMat.emissiveIntensity,
+          srcMat.side
+        )
+      : srcMat;
+    const castShadow = pieceCastsShadow && !isGlass && !isLanternGlow && !isVfxMat && !srcMat.transparent;
+    const receiveShadow = !isGlass && !isLanternGlow && !isVfxMat;
+    const renderOrder = isGlass ? 4 : mesh.renderOrder || 0;
+
+    relMatrix.multiplyMatrices(invContainer, mesh.matrixWorld);
+    const prepared = prepareGeoForMerge(mesh.geometry, relMatrix, bakeVC ? srcMat.color : null);
+    if (!prepared) continue;
+
+    const bKey = `${getMatId(targetMat)}|${castShadow ? 1 : 0}|${receiveShadow ? 1 : 0}|${renderOrder}`;
+    let bucket = buckets.get(bKey);
+    if (!bucket) {
+      bucket = {
+        mat: targetMat,
+        castShadow,
+        receiveShadow,
+        renderOrder,
+        isTransparentGlass: isGlass,
+        isPooledGlow: isLanternGlow,
+        geos: [],
+      };
+      buckets.set(bKey, bucket);
+    }
+    bucket.geos.push(prepared);
+    if (!protectedGeos?.has(mesh.geometry)) {
+      toDisposeGeos.add(mesh.geometry);
+    }
+    if (bakeVC && !srcMat.userData?.isSharedPooledMaterial && !protectedMats?.has(srcMat)) {
+      toDisposeMats.add(srcMat);
+    }
+    mesh.parent?.remove(mesh);
+  }
+
+  buckets.forEach((bucket) => {
+    if (bucket.geos.length === 0) return;
+    const merged = bucket.geos.length === 1 ? bucket.geos[0] : mergeGeometries(bucket.geos, false);
+    if (bucket.geos.length > 1) {
+      for (let i = 0; i < bucket.geos.length; i++) bucket.geos[i].dispose();
+    }
+    if (!merged) return;
+    merged.computeBoundingSphere();
+    merged.computeBoundingBox();
+    const outMesh = new THREE.Mesh(merged, bucket.mat);
+    outMesh.castShadow = bucket.castShadow;
+    outMesh.receiveShadow = bucket.receiveShadow;
+    outMesh.renderOrder = bucket.renderOrder;
+    if (bucket.isTransparentGlass) outMesh.userData.isTransparentGlass = true;
+    if (bucket.isPooledGlow) outMesh.userData.cottageGlowMesh = true;
+    container.add(outMesh);
+  });
+
+  toDisposeGeos.forEach((g) => g.dispose());
+  toDisposeMats.forEach((m) => m.dispose());
+}
+
+/**
+ * Merges static sub-meshes inside a freshly built cottage/village piece down to 1-4 draw calls
+ * while preserving every animated pivot (doors, shutters, waterwheel, bellows, hearths, sway flora),
+ * baking lantern PointLight offsets, and disabling shadow-casting on flat ground/glass/glow parts.
+ */
+function optimizeBuiltPieceGroup(group: THREE.Group, piece: PlayerBuiltPiece): void {
+  const pieceCastsShadow = !NO_CAST_SHADOW_PIECES.has(piece.pieceId);
+  group.updateMatrixWorld(true);
+
+  // 1. Bake lantern local offsets BEFORE merging so dynamic PointLights stay 100% accurate
+  const bakedLanternOffsets: THREE.Vector3[] = [];
+  group.traverse((child) => {
+    if (child.userData?.isLanternSource) {
+      const worldPos = new THREE.Vector3().setFromMatrixPosition(child.matrixWorld);
+      bakedLanternOffsets.push(worldPos);
+    }
+  });
+  if (bakedLanternOffsets.length > 0) {
+    group.userData.bakedLanternOffsets = bakedLanternOffsets;
+  }
+
+  // 2. Collect protected animated roots (never merged into root group)
+  const protectedRoots = new Set<THREE.Object3D>();
+  const dc = group.userData.doorControl as DoorAnimationControl | undefined;
+  if (dc) {
+    if (dc.pivotLeft) protectedRoots.add(dc.pivotLeft);
+    if (dc.pivotRight) protectedRoots.add(dc.pivotRight);
+    if (dc.slidingLeaf) protectedRoots.add(dc.slidingLeaf);
+  }
+  if (group.userData.hearthFireGroup) protectedRoots.add(group.userData.hearthFireGroup as THREE.Object3D);
+  if (group.userData.spinningWaterwheel) protectedRoots.add(group.userData.spinningWaterwheel as THREE.Object3D);
+  if (group.userData.bellowsPivot) protectedRoots.add(group.userData.bellowsPivot as THREE.Object3D);
+  if (group.userData.fountainStream) protectedRoots.add(group.userData.fountainStream as THREE.Object3D);
+
+  const swayRoots: THREE.Object3D[] = [];
+  group.traverse((child) => {
+    if (child === group) return;
+    if (child.userData?.breezeSway) {
+      protectedRoots.add(child);
+      swayRoots.push(child);
+    }
+    if (child.userData?.isStylizedVfx) {
+      protectedRoots.add(child);
+    }
+    const mesh = child as THREE.Mesh;
+    if (mesh.isMesh && mesh.userData?.cottageGlowMesh) {
+      const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+      if (!mat?.userData?.isPooledNightGlow) {
+        protectedRoots.add(mesh);
+      }
+    }
+  });
+
+  const isInsideProtected = (obj: THREE.Object3D): boolean => {
+    let cur: THREE.Object3D | null = obj;
+    while (cur && cur !== group) {
+      if (protectedRoots.has(cur)) return true;
+      cur = cur.parent;
+    }
+    return false;
+  };
+
+  // 3. Optimize flora inside each breezeSway group into 1-2 vertex-colored meshes
+  for (let si = 0; si < swayRoots.length; si++) {
+    const sRoot = swayRoots[si];
+    const swayMeshes: THREE.Mesh[] = [];
+    sRoot.traverse((c) => {
+      const m = c as THREE.Mesh;
+      if (m.isMesh && !Array.isArray(m.material)) {
+        swayMeshes.push(m);
+      }
+    });
+    if (swayMeshes.length > 1) {
+      mergeStaticChildrenIntoContainer(sRoot, swayMeshes, false);
+    } else if (swayMeshes.length === 1) {
+      swayMeshes[0].castShadow = false;
+      swayMeshes[0].receiveShadow = true;
+    }
+  }
+
+  // 4. Collect all static (non-protected) meshes in the piece and merge by material
+  const staticMeshes: THREE.Mesh[] = [];
+  const protectedGeos = new Set<THREE.BufferGeometry>();
+  const protectedMats = new Set<THREE.Material>();
+  group.traverse((child) => {
+    const m = child as THREE.Mesh;
+    if (!m.isMesh || Array.isArray(m.material)) return;
+    if (isInsideProtected(m)) {
+      protectedGeos.add(m.geometry);
+      protectedMats.add(m.material);
+      // Configure smart shadow flags on protected animated meshes
+      const mat = m.material;
+      const isGlass = Boolean(m.userData?.isTransparentGlass || mat?.userData?.isTransparentWindowMat);
+      const isGlow = Boolean(m.userData?.cottageGlowMesh || m.userData?.isLanternSource || m.userData?.isStylizedVfx || mat?.userData?.isStylizedVfxMaterial);
+      m.castShadow = pieceCastsShadow && !isGlass && !isGlow && !mat.transparent;
+      m.receiveShadow = !isGlass && !isGlow;
+      return;
+    }
+    staticMeshes.push(m);
+  });
+
+  if (staticMeshes.length > 0) {
+    mergeStaticChildrenIntoContainer(group, staticMeshes, pieceCastsShadow, protectedGeos, protectedMats);
+  }
+
+  // 5. Prune empty non-protected wrapper Groups left behind after extracting meshes
+  const pruneEmpty = (node: THREE.Object3D) => {
+    for (let i = node.children.length - 1; i >= 0; i--) {
+      const ch = node.children[i];
+      if (protectedRoots.has(ch)) continue;
+      if (!(ch as THREE.Mesh).isMesh) {
+        pruneEmpty(ch);
+        if (ch.children.length === 0) {
+          node.remove(ch);
+        }
+      }
+    }
+  };
+  pruneEmpty(group);
 }
 
 /**
@@ -2146,16 +2564,20 @@ export function samplePlayerPieceSurfaceY(
 
   const s = Math.max(0.4, piece.scale || 1);
   const [wx, wy, wz] = piece.worldPos;
+  const effW = piece.customDimensions?.width ?? def.footprint[0];
+  const effD = piece.customDimensions?.length ?? def.footprint[2];
+  const dx = actorX - wx;
+  const dz = actorZ - wz;
+  // Fast 2D broad-phase rejection BEFORE trig (skips 99% of pieces in O(1))
+  const broadR = (effW + effD) * 0.56 * s + (piece.pieceId === 'blacksmithPlatform' ? 1.5 * s : 0.35);
+  if (dx > broadR || dx < -broadR || dz > broadR || dz < -broadR) return null;
+
   const yaw = (piece.rotationDeg * Math.PI) / 180;
   const cos = Math.cos(yaw);
   const sin = Math.sin(yaw);
-  const dx = actorX - wx;
-  const dz = actorZ - wz;
   const lx = dx * cos - dz * sin;
   const lz = dx * sin + dz * cos;
 
-  const effW = piece.customDimensions?.width ?? def.footprint[0];
-  const effD = piece.customDimensions?.length ?? def.footprint[2];
   const halfW = effW * 0.52 * s;
   const halfD = effD * 0.52 * s;
 
@@ -2221,14 +2643,20 @@ export function resolvePlayerPiecesCollision(
     const topY = wy + effHeight * s;
     if (y > topY - 0.15 || y + 1.55 < wy) continue;
 
+    // Fast 2D broad-phase rejection BEFORE trig
+    const effW = p.customDimensions?.width ?? def.footprint[0];
+    const effD = p.customDimensions?.length ?? def.footprint[2];
+    const broadR = (effW + effD) * 0.58 * s + radius + 0.6;
+    const dx = outX - wx;
+    const dz = outZ - wz;
+    if (dx > broadR || dx < -broadR || dz > broadR || dz < -broadR) continue;
+
     // Open doorways & garden gates only collide with their left/right frame piers, not the clear center!
     const isOpenDoor = Boolean(def.isDoor && openedIds.has(p.id));
 
     const yaw = (p.rotationDeg * Math.PI) / 180;
     const cos = Math.cos(yaw);
     const sin = Math.sin(yaw);
-    const dx = outX - wx;
-    const dz = outZ - wz;
     const lx = dx * cos - dz * sin;
     const lz = dx * sin + dz * cos;
 

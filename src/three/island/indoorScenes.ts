@@ -19,6 +19,9 @@ import {
   applyBotwStyleToObject,
 } from '../botwStyleUtils';
 import {
+  buildStylizedFireAssembly,
+} from '../stylizedVfxMaterials';
+import {
   getBiome,
 } from '../../data/registries';
 import type {
@@ -82,12 +85,6 @@ export function addWallTorch(
 
   const ironMat = new THREE.MeshStandardMaterial({ color: '#272930', roughness: 0.45, metalness: 0.78 });
   const woodMat = new THREE.MeshStandardMaterial({ color: '#5A3A22', roughness: 0.85 });
-  const flameMat = new THREE.MeshStandardMaterial({
-    color: '#FFB74D',
-    emissive: '#FF7300',
-    emissiveIntensity: 2.2,
-    roughness: 0.15,
-  });
 
   const plate = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.56, 0.12), ironMat);
   const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.12, 0.56), ironMat);
@@ -97,21 +94,25 @@ export function addWallTorch(
   stick.position.set(0, 0.18, 0.54);
   stick.rotation.x = 0.28;
 
-  const flame = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.48, 8), flameMat);
-  flame.position.set(0, 0.62, 0.64);
+  const flameAssembly = buildStylizedFireAssembly({
+    variant: 'torch',
+    width: 0.38,
+    height: 0.58,
+    glowRadius: 0.36,
+    includeSideLicks: false,
+  });
+  flameAssembly.position.set(0, 0.44, 0.64);
 
-  const glowCore = new THREE.Mesh(
-    new THREE.SphereGeometry(0.15, 8, 8),
-    new THREE.MeshBasicMaterial({ color: '#FFF0B8', transparent: true, opacity: 0.85 })
-  );
-  glowCore.position.set(0, 0.55, 0.64);
-
-  torchGroup.add(plate, bracket, stick, flame, glowCore);
+  torchGroup.add(plate, bracket, stick, flameAssembly);
   torchGroup.userData.grabbableWallTorch = true;
-  torchGroup.userData.wallTorchRemovableParts = [stick, flame, glowCore];
+  torchGroup.userData.wallTorchRemovableParts = [stick, flameAssembly];
   parent.add(torchGroup);
 
-  flameMeshes.push({ mesh: flame, baseY: 0.62, phase });
+  // Register only if legacy mesh flicker needed; GPU TSL animates flameAssembly smoothly without cone squashing
+  const primaryFlameMesh = flameAssembly.children[1] as THREE.Mesh | undefined;
+  if (primaryFlameMesh && !flameAssembly.userData.gpuAnimatedFire) {
+    flameMeshes.push({ mesh: primaryFlameMesh, baseY: 0.44, phase });
+  }
 
   if (addRealLight) {
     const pt = new THREE.PointLight('#FF9238', 11.5, 28, 1.35);

@@ -981,15 +981,15 @@ export function createScatterBuildPlan(
       0
     );
 
-    const crown1Geo = createSculptedCanopyLobeGeometry(1.24, 1.18, 0.88, 1.12, 1.2, 20, 14, 2.8, 1.9);
+    const crown1Geo = createSculptedCanopyLobeGeometry(1.24, 1.18, 0.88, 1.12, 1.2, 11, 8, 2.8, 1.9);
     crown1Geo.translate(0.05, 6.28, 0.02);
-    const crown2Geo = createSculptedCanopyLobeGeometry(0.96, 1.08, 0.86, 1.02, 2.7, 18, 12, 2.4, 1.7);
+    const crown2Geo = createSculptedCanopyLobeGeometry(0.96, 1.08, 0.86, 1.02, 2.7, 10, 7, 2.4, 1.7);
     crown2Geo.translate(0.84, 5.86, 0.5);
-    const crown3Geo = createSculptedCanopyLobeGeometry(0.92, 1.04, 0.88, 1.0, 4.1, 18, 12, 2.4, 1.7);
+    const crown3Geo = createSculptedCanopyLobeGeometry(0.92, 1.04, 0.88, 1.0, 4.1, 10, 7, 2.4, 1.7);
     crown3Geo.translate(-0.8, 5.92, -0.42);
-    const crown4Geo = createSculptedCanopyLobeGeometry(0.86, 1.04, 0.84, 1.02, 5.6, 16, 12, 2.3, 1.6);
+    const crown4Geo = createSculptedCanopyLobeGeometry(0.86, 1.04, 0.84, 1.02, 5.6, 9, 7, 2.3, 1.6);
     crown4Geo.translate(-0.28, 5.78, 0.82);
-    const crown5Geo = createSculptedCanopyLobeGeometry(0.82, 1.06, 0.88, 1.0, 7.3, 16, 12, 2.2, 1.6);
+    const crown5Geo = createSculptedCanopyLobeGeometry(0.82, 1.06, 0.88, 1.0, 7.3, 9, 7, 2.2, 1.6);
     crown5Geo.translate(0.32, 6.78, -0.26);
 
     const crownGeos = [crown1Geo, crown2Geo, crown3Geo, crown4Geo, crown5Geo].map((g) =>
@@ -1100,7 +1100,7 @@ export function createScatterBuildPlan(
         const count = batchedCanopyAppleOffsets.length;
         const appleIm = new THREE.InstancedMesh(batchedAppleGeo, batchedAppleMat, count);
         const stemIm = new THREE.InstancedMesh(batchedStemGeo, batchedStemMat, count);
-        appleIm.castShadow = true;
+        appleIm.castShadow = false;
         appleIm.userData.noVertexPaint = true;
         stemIm.userData.noVertexPaint = true;
         for (let ai = 0; ai < count; ai++) {

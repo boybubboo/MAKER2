@@ -926,12 +926,36 @@ export const PersistentMinimapHUD: React.FC<{ store: MakerStore }> = React.memo(
 
   useEffect(() => {
     if (!currentProject?.id || collapsed) return;
-    setFogRevision(getExplorationSnapshot(currentProject.id).revision);
-    return subscribeExploration((pid) => {
-      if (pid === currentProject.id) {
-        setFogRevision(getExplorationSnapshot(currentProject.id).revision);
+    const projectId = currentProject.id;
+    setFogRevision(getExplorationSnapshot(projectId).revision);
+    let lastEmitMs = performance.now();
+    let pendingTimer: number | null = null;
+    const unsub = subscribeExploration((pid) => {
+      if (pid !== projectId) return;
+      const now = performance.now();
+      const elapsed = now - lastEmitMs;
+      if (elapsed >= 900) {
+        lastEmitMs = now;
+        if (pendingTimer !== null) {
+          window.clearTimeout(pendingTimer);
+          pendingTimer = null;
+        }
+        setFogRevision(getExplorationSnapshot(projectId).revision);
+      } else if (pendingTimer === null) {
+        pendingTimer = window.setTimeout(() => {
+          pendingTimer = null;
+          lastEmitMs = performance.now();
+          setFogRevision(getExplorationSnapshot(projectId).revision);
+        }, 900 - elapsed);
       }
     });
+    return () => {
+      unsub();
+      if (pendingTimer !== null) {
+        window.clearTimeout(pendingTimer);
+        pendingTimer = null;
+      }
+    };
   }, [currentProject?.id, collapsed]);
 
   const resolvedTelemetry = liveTelemetry ?? playerTelemetry;

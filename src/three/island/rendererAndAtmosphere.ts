@@ -438,7 +438,7 @@ export function computeAtmosphereState(level: GameLevel, overrideTime?: number):
 
   const rawSunX = sunHoriz * 64;
   const rawSunZ = 32;
-  const solarPos = new THREE.Vector3(
+  _atmoSolarPos.set(
     rawSunX * cosA - rawSunZ * sinA,
     Math.max(-24, sunElev * 56) + 12,
     rawSunX * sinA + rawSunZ * cosA
@@ -453,7 +453,7 @@ export function computeAtmosphereState(level: GameLevel, overrideTime?: number):
   const mSin = Math.sin(azOffsetRad + moonAzBias * 0.45);
   const rawMoonX = moonHorizCos * 64;
   const rawMoonZ = -26;
-  const lunarPos = new THREE.Vector3(
+  _atmoLunarPos.set(
     rawMoonX * mCos - rawMoonZ * mSin,
     Math.max(10, moonElevSin * 56 + 18),
     rawMoonX * mSin + rawMoonZ * mCos
@@ -462,65 +462,43 @@ export function computeAtmosphereState(level: GameLevel, overrideTime?: number):
   const nightFactor = THREE.MathUtils.clamp(1 - (sunElev + 0.12) / 0.45, 0, 1);
   const moonLightBlend = THREE.MathUtils.smoothstep(nightFactor, 0.2, 0.85);
   const sunPos = applySunElevationOverride(
-    solarPos.clone().lerp(lunarPos, moonLightBlend)
+    _atmoSunPosOut.copy(_atmoSolarPos).lerp(_atmoLunarPos, moonLightBlend)
   );
 
-  const stops: {
-    h: number;
-    zen: string;
-    mid: string;
-    hor: string;
-    sun: string;
-    sInt: number;
-    hSky: string;
-    hGnd: string;
-    hInt: number;
-    envInt: number;
-    glow: number;
-  }[] = [
-    { h: 0, zen: '#090F26', mid: '#132042', hor: '#1A2950', sun: '#B4CEFF', sInt: 0.96, hSky: '#394E8C', hGnd: '#192036', hInt: 0.58, envInt: 0.22, glow: 0.04 },
-    { h: 5, zen: '#162044', mid: '#443B64', hor: '#7A546D', sun: '#FFA97A', sInt: 0.88, hSky: '#6C5E96', hGnd: '#2A2740', hInt: 0.58, envInt: 0.22, glow: 0.55 },
-    { h: 6.5, zen: '#2D4E88', mid: '#B5727A', hor: '#F2A36F', sun: '#FFC188', sInt: 1.32, hSky: '#D2A6A0', hGnd: '#4A3B36', hInt: 0.64, envInt: 0.29, glow: 0.88 },
-    { h: 12, zen: '#3674BA', mid: '#6CA5DA', hor: '#93C4E8', sun: '#FFF1D8', sInt: 1.58, hSky: '#A8D2F0', hGnd: '#4E663C', hInt: 0.68, envInt: 0.4, glow: 0.3 },
-    { h: 17.8, zen: '#34466E', mid: '#A66E64', hor: '#D88E5A', sun: '#FFA95C', sInt: 1.48, hSky: '#988DB2', hGnd: '#3E3026', hInt: 0.62, envInt: 0.26, glow: 0.92 },
-    { h: 19.5, zen: '#162148', mid: '#3A345D', hor: '#5E4668', sun: '#B9CCFF', sInt: 0.94, hSky: '#464F8C', hGnd: '#20223A', hInt: 0.57, envInt: 0.22, glow: 0.38 },
-    { h: 24, zen: '#090F26', mid: '#132042', hor: '#1A2950', sun: '#B4CEFF', sInt: 0.96, hSky: '#394E8C', hGnd: '#192036', hInt: 0.58, envInt: 0.22, glow: 0.04 },
-  ];
-
-  let a = stops[0];
-  let b = stops[stops.length - 1];
-  for (let i = 0; i < stops.length - 1; i++) {
-    if (hour >= stops[i].h && hour <= stops[i + 1].h) {
-      a = stops[i];
-      b = stops[i + 1];
+  let a = ATMO_TIME_STOPS[0];
+  let b = ATMO_TIME_STOPS[ATMO_TIME_STOPS.length - 1];
+  for (let i = 0; i < ATMO_TIME_STOPS.length - 1; i++) {
+    if (hour >= ATMO_TIME_STOPS[i].h && hour <= ATMO_TIME_STOPS[i + 1].h) {
+      a = ATMO_TIME_STOPS[i];
+      b = ATMO_TIME_STOPS[i + 1];
       break;
     }
   }
   const span = Math.max(0.001, b.h - a.h);
   const t = THREE.MathUtils.clamp((hour - a.h) / span, 0, 1);
 
-  const zenith = new THREE.Color(a.zen).lerp(new THREE.Color(b.zen), t);
-  const midColor = new THREE.Color(a.mid).lerp(new THREE.Color(b.mid), t);
-  const horizon = new THREE.Color(a.hor).lerp(new THREE.Color(b.hor), t);
-  const sunColor = new THREE.Color(a.sun).lerp(new THREE.Color(b.sun), t);
-  const hemiSky = new THREE.Color(a.hSky).lerp(new THREE.Color(b.hSky), t);
-  const hemiGround = new THREE.Color(a.hGnd).lerp(new THREE.Color(b.hGnd), t);
+  const zenith = _atmoZenithOut.set(a.zen).lerp(_atmoTmpCol.set(b.zen), t);
+  const midColor = _atmoMidOut.set(a.mid).lerp(_atmoTmpCol.set(b.mid), t);
+  const horizon = _atmoHorizonOut.set(a.hor).lerp(_atmoTmpCol.set(b.hor), t);
+  const sunColor = _atmoSunColOut.set(a.sun).lerp(_atmoTmpCol.set(b.sun), t);
+  const hemiSky = _atmoHemiSkyOut.set(a.hSky).lerp(_atmoTmpCol.set(b.hSky), t);
+  const hemiGround = _atmoHemiGndOut.set(a.hGnd).lerp(_atmoTmpCol.set(b.hGnd), t);
 
   if (level.sky === 'cave') {
-    zenith.lerp(new THREE.Color('#191326'), 0.75);
-    midColor.lerp(new THREE.Color('#201830'), 0.75);
-    horizon.lerp(new THREE.Color('#251C38'), 0.75);
+    zenith.lerp(_atmoCaveZen, 0.75);
+    midColor.lerp(_atmoCaveMid, 0.75);
+    horizon.lerp(_atmoCaveHor, 0.75);
   } else if (level.sky === 'storm') {
-    zenith.lerp(new THREE.Color('#2A3444'), 0.65);
-    midColor.lerp(new THREE.Color('#3B4759'), 0.65);
-    horizon.lerp(new THREE.Color('#4B586B'), 0.65);
+    zenith.lerp(_atmoStormZen, 0.65);
+    midColor.lerp(_atmoStormMid, 0.65);
+    horizon.lerp(_atmoStormHor, 0.65);
   }
 
   return applyTuning({
     zenithColor: zenith,
     midColor,
     horizonColor: horizon,
-    fogColor: horizon.clone().lerp(midColor, 0.22),
+    fogColor: _atmoFogOut.copy(horizon).lerp(midColor, 0.22),
     sunColor,
     sunIntensity: THREE.MathUtils.lerp(a.sInt, b.sInt, t) * (style === 'softFantasy' ? 1.1 : 1),
     sunPos,
@@ -532,6 +510,45 @@ export function computeAtmosphereState(level: GameLevel, overrideTime?: number):
     warmGlow: THREE.MathUtils.lerp(a.glow, b.glow, t),
   });
 }
+
+const ATMO_TIME_STOPS: {
+  h: number;
+  zen: string;
+  mid: string;
+  hor: string;
+  sun: string;
+  sInt: number;
+  hSky: string;
+  hGnd: string;
+  hInt: number;
+  envInt: number;
+  glow: number;
+}[] = [
+  { h: 0, zen: '#090F26', mid: '#132042', hor: '#1A2950', sun: '#B4CEFF', sInt: 0.96, hSky: '#394E8C', hGnd: '#192036', hInt: 0.58, envInt: 0.22, glow: 0.04 },
+  { h: 5, zen: '#162044', mid: '#443B64', hor: '#7A546D', sun: '#FFA97A', sInt: 0.88, hSky: '#6C5E96', hGnd: '#2A2740', hInt: 0.58, envInt: 0.22, glow: 0.55 },
+  { h: 6.5, zen: '#2D4E88', mid: '#B5727A', hor: '#F2A36F', sun: '#FFC188', sInt: 1.32, hSky: '#D2A6A0', hGnd: '#4A3B36', hInt: 0.64, envInt: 0.29, glow: 0.88 },
+  { h: 12, zen: '#3674BA', mid: '#6CA5DA', hor: '#93C4E8', sun: '#FFF1D8', sInt: 1.58, hSky: '#A8D2F0', hGnd: '#4E663C', hInt: 0.68, envInt: 0.4, glow: 0.3 },
+  { h: 17.8, zen: '#34466E', mid: '#A66E64', hor: '#D88E5A', sun: '#FFA95C', sInt: 1.48, hSky: '#988DB2', hGnd: '#3E3026', hInt: 0.62, envInt: 0.26, glow: 0.92 },
+  { h: 19.5, zen: '#162148', mid: '#3A345D', hor: '#5E4668', sun: '#B9CCFF', sInt: 0.94, hSky: '#464F8C', hGnd: '#20223A', hInt: 0.57, envInt: 0.22, glow: 0.38 },
+  { h: 24, zen: '#090F26', mid: '#132042', hor: '#1A2950', sun: '#B4CEFF', sInt: 0.96, hSky: '#394E8C', hGnd: '#192036', hInt: 0.58, envInt: 0.22, glow: 0.04 },
+];
+const _atmoSolarPos = new THREE.Vector3();
+const _atmoLunarPos = new THREE.Vector3();
+const _atmoSunPosOut = new THREE.Vector3();
+const _atmoZenithOut = new THREE.Color();
+const _atmoMidOut = new THREE.Color();
+const _atmoHorizonOut = new THREE.Color();
+const _atmoFogOut = new THREE.Color();
+const _atmoSunColOut = new THREE.Color();
+const _atmoHemiSkyOut = new THREE.Color();
+const _atmoHemiGndOut = new THREE.Color();
+const _atmoTmpCol = new THREE.Color();
+const _atmoCaveZen = new THREE.Color('#191326');
+const _atmoCaveMid = new THREE.Color('#201830');
+const _atmoCaveHor = new THREE.Color('#251C38');
+const _atmoStormZen = new THREE.Color('#2A3444');
+const _atmoStormMid = new THREE.Color('#3B4759');
+const _atmoStormHor = new THREE.Color('#4B586B');
 
 const _atmoMoonDir = new THREE.Vector3();
 const _atmoCloudTint = new THREE.Color();
@@ -1101,49 +1118,54 @@ export function updateSkyClouds(scene: THREE.Scene, elapsed: number, wind = 0.3)
     const maskArr = stars.userData.twinkleMask as Uint8Array | undefined;
     const colAttr = stars.geometry.getAttribute('color') as THREE.BufferAttribute | undefined;
     const lastTick = (stars.userData.lastStarTwinkleTick as number | undefined) ?? -1;
-    if (baseColors && nextAt && durArr && speedArr && maskArr && colAttr && elapsed - lastTick >= 0.032) {
+    if (baseColors && nextAt && durArr && speedArr && maskArr && colAttr && elapsed - lastTick >= 0.066) {
       stars.userData.lastStarTwinkleTick = elapsed;
       const arr = colAttr.array as Float32Array;
       const drawCount = stars.geometry.drawRange.count > 0
         ? Math.min(colAttr.count, stars.geometry.drawRange.count)
         : colAttr.count;
       const twinkleAmt = THREE.MathUtils.clamp(starTwinkle, 0, 2.0);
+      let anyColorChanged = false;
       for (let i = 0; i < drawCount; i++) {
         const i3 = i * 3;
-        if (twinkleAmt <= 0.01 || maskArr[i] === 0) {
-          arr[i3] = baseColors[i3];
-          arr[i3 + 1] = baseColors[i3 + 1];
-          arr[i3 + 2] = baseColors[i3 + 2];
-          continue;
-        }
-        const tStart = nextAt[i];
-        const dur = durArr[i];
-        if (elapsed >= tStart) {
-          const localT = elapsed - tStart;
-          if (localT < dur) {
-            const u = localT / dur;
-            const env = Math.sin(u * Math.PI); // smooth 0 -> 1 -> 0 envelope
-            const wave = Math.sin(localT * speedArr[i]);
-            const mult = 1.0 + env * wave * 0.62 * Math.min(1.4, twinkleAmt);
-            arr[i3] = Math.min(1.5, baseColors[i3] * mult);
-            arr[i3 + 1] = Math.min(1.5, baseColors[i3 + 1] * mult);
-            arr[i3 + 2] = Math.min(1.5, baseColors[i3 + 2] * mult);
-          } else {
-            // Schedule next quiet gap (3.5s..14s) so not all stars twinkle continuously
-            const gapScale = twinkleAmt > 0.2 ? 1 / Math.min(1.5, Math.max(0.45, twinkleAmt)) : 2.2;
-            const pseudo = Math.abs(Math.sin(i * 12.9898 + elapsed * 0.37) * 43758.5453) % 1;
-            nextAt[i] = elapsed + (3.6 + pseudo * 10.4) * gapScale;
-            arr[i3] = baseColors[i3];
-            arr[i3 + 1] = baseColors[i3 + 1];
-            arr[i3 + 2] = baseColors[i3 + 2];
+        let nr = baseColors[i3];
+        let ng = baseColors[i3 + 1];
+        let nb = baseColors[i3 + 2];
+        if (twinkleAmt > 0.01 && maskArr[i] !== 0) {
+          const tStart = nextAt[i];
+          const dur = durArr[i];
+          if (elapsed >= tStart) {
+            const localT = elapsed - tStart;
+            if (localT < dur) {
+              const u = localT / dur;
+              const env = Math.sin(u * Math.PI); // smooth 0 -> 1 -> 0 envelope
+              const wave = Math.sin(localT * speedArr[i]);
+              const mult = 1.0 + env * wave * 0.62 * Math.min(1.4, twinkleAmt);
+              nr = Math.min(1.5, nr * mult);
+              ng = Math.min(1.5, ng * mult);
+              nb = Math.min(1.5, nb * mult);
+            } else {
+              // Schedule next quiet gap (3.5s..14s) so not all stars twinkle continuously
+              const gapScale = twinkleAmt > 0.2 ? 1 / Math.min(1.5, Math.max(0.45, twinkleAmt)) : 2.2;
+              const pseudo = Math.abs(Math.sin(i * 12.9898 + elapsed * 0.37) * 43758.5453) % 1;
+              nextAt[i] = elapsed + (3.6 + pseudo * 10.4) * gapScale;
+            }
           }
-        } else {
-          arr[i3] = baseColors[i3];
-          arr[i3 + 1] = baseColors[i3 + 1];
-          arr[i3 + 2] = baseColors[i3 + 2];
+        }
+        if (
+          Math.abs(arr[i3] - nr) > 0.004 ||
+          Math.abs(arr[i3 + 1] - ng) > 0.004 ||
+          Math.abs(arr[i3 + 2] - nb) > 0.004
+        ) {
+          arr[i3] = nr;
+          arr[i3 + 1] = ng;
+          arr[i3 + 2] = nb;
+          anyColorChanged = true;
         }
       }
-      colAttr.needsUpdate = true;
+      if (anyColorChanged) {
+        colAttr.needsUpdate = true;
+      }
     }
   }
 

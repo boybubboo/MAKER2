@@ -2523,13 +2523,13 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
           if (showPerfHudRef.current || lastCompactFps < 0 || Math.abs(fps - lastCompactFps) >= 2) {
             lastCompactFps = fps;
             const frameMs = Number((elapsedMs / Math.max(1, perfFrames)).toFixed(1));
-            const renderInfo = renderer.info?.render as { calls?: number; triangles?: number } | undefined;
+            const renderInfo = renderer.info?.render as { drawCalls?: number; calls?: number; triangles?: number } | undefined;
             const backendObj = renderer.backend as { isWebGPUBackend?: boolean } | undefined;
             const heap = showPerfHudRef.current ? readJsHeapUsageMB() : undefined;
             const snapshot = {
               fps,
               frameMs,
-              calls: renderInfo?.calls ?? 0,
+              calls: renderInfo?.drawCalls ?? renderInfo?.calls ?? 0,
               triangles: renderInfo?.triangles ?? 0,
               backend: backendObj?.isWebGPUBackend ? 'WebGPU' : 'WebGL2',
               heapMB: heap?.usedMB,

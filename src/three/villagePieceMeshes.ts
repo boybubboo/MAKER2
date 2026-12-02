@@ -7,6 +7,12 @@ import {
   createOrganicStoneBoxGeometry,
   type DoorAnimationControl,
 } from './buildingBlocks';
+import {
+  buildStylizedFireAssembly,
+  buildStylizedFountainWaterAssembly,
+  createSoftVolumetricLightPoolMesh,
+  createStylizedLanternHaloMesh,
+} from './stylizedVfxMaterials';
 
 export interface VillageMeshHelpers {
   mulberry32: (seed: number) => () => number;
@@ -67,6 +73,20 @@ function makePaintedCanvasTexture(
   return tex;
 }
 
+const _cachedSignPlaqueMats = new Map<string, THREE.MeshStandardMaterial>();
+let _cachedBrassMat: THREE.MeshStandardMaterial | null = null;
+function getSharedBrassMat(): THREE.MeshStandardMaterial {
+  if (!_cachedBrassMat) {
+    _cachedBrassMat = new THREE.MeshStandardMaterial({
+      color: '#D4A843',
+      roughness: 0.34,
+      metalness: 0.82,
+    });
+    _cachedBrassMat.userData.isSharedPooledMaterial = true;
+  }
+  return _cachedBrassMat;
+}
+
 /**
  * Builds modular medieval village architecture, varied windows, shutters,
  * rustic fences, bridges, river docks, shops, market carts, and embossed signs.
@@ -83,7 +103,7 @@ export function buildVillagePieceMesh(
   mossMat: THREE.MeshStandardMaterial,
   stoneAccentMat: THREE.MeshStandardMaterial,
   glassMat: THREE.MeshStandardMaterial,
-  winGlassMat: THREE.MeshPhysicalMaterial,
+  winGlassMat: THREE.MeshStandardMaterial,
   alcoveBackMat: THREE.MeshStandardMaterial,
   h: VillageMeshHelpers
 ): boolean {
@@ -97,11 +117,7 @@ export function buildVillagePieceMesh(
     buildFlowerBoxAssembly,
   } = h;
 
-  const brassMat = new THREE.MeshStandardMaterial({
-    color: '#D4A843',
-    roughness: 0.34,
-    metalness: 0.82,
-  });
+  const brassMat = getSharedBrassMat();
   const warmTimberMat = createSubtleTintedMaterial('timberPlank', seed + 17, 0.08);
   const weatheredOakMat = createSubtleTintedMaterial('weatheredSlats', seed + 23, 0.09);
 
@@ -565,7 +581,11 @@ export function buildVillagePieceMesh(
       registerGlowMesh(glass, 2.1);
       const hood = new THREE.Mesh(new THREE.ConeGeometry(0.19, 0.14, 6), ironMat);
       hood.position.set(0, 2.63, 0.48);
-      group.add(plinth, post, arm, brace, glass, hood);
+      const halo = createStylizedLanternHaloMesh(0.58, true);
+      halo.position.set(0, 2.42, 0.48);
+      const lightPool = createSoftVolumetricLightPoolMesh(0.18, 1.32, 2.25, true);
+      lightPool.position.set(0, 1.24, 0.48);
+      group.add(plinth, post, arm, brace, glass, hood, halo, lightPool);
       return true;
     }
 
@@ -635,7 +655,9 @@ export function buildVillagePieceMesh(
         registerGlowMesh(lan, 2.0);
         const lanCap = new THREE.Mesh(new THREE.ConeGeometry(0.15, 0.1, 6), ironMat);
         lanCap.position.set(sx - Math.sign(sx) * 0.38, 2.6, 0.14);
-        group.add(arm, lan, lanCap);
+        const lanHalo = createStylizedLanternHaloMesh(0.48, true);
+        lanHalo.position.set(sx - Math.sign(sx) * 0.38, 2.45, 0.14);
+        group.add(arm, lan, lanCap, lanHalo);
       }
 
       // Main spanning header beam + shingled lintel cap + painted Welcome Banner
@@ -735,55 +757,18 @@ export function buildVillagePieceMesh(
       copingRim.rotation.x = Math.PI / 2;
       copingRim.rotation.z = Math.PI / 8;
       copingRim.position.y = 0.88;
-      const waterMat = new THREE.MeshPhysicalMaterial({
-        color: '#3B97B8',
-        roughness: 0.12,
-        metalness: 0.08,
-        clearcoat: 0.9,
-        transparent: true,
-        opacity: 0.88,
-      });
-      const lowerWater = new THREE.Mesh(new THREE.CylinderGeometry(1.48, 1.48, 0.14, 16), waterMat);
-      lowerWater.position.y = 0.76;
-      lowerWater.userData.noUvNormalize = true;
-
       const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.44, 1.24, 8), mat);
       pedestal.position.y = 1.18;
       const upperBowl = new THREE.Mesh(new THREE.CylinderGeometry(0.76, 0.36, 0.36, 12), stoneAccentMat);
       upperBowl.position.y = 1.66;
-      const upperWater = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.68, 0.08, 14), waterMat);
-      upperWater.position.y = 1.82;
-      upperWater.userData.noUvNormalize = true;
       const finialSpout = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.18, 0.56, 8), mat);
       finialSpout.position.y = 2.06;
 
-      // Animated shimmering fountain water jets & basin ripple ring
-      const jetGroup = new THREE.Group();
-      jetGroup.position.y = 2.34;
-      const sprayMat = new THREE.MeshStandardMaterial({
-        color: '#BAE6FD',
-        emissive: '#38BDF8',
-        emissiveIntensity: 0.25,
-        roughness: 0.18,
-        transparent: true,
-        opacity: 0.75,
-      });
-      const plume = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.48, 10), sprayMat);
-      plume.position.y = 0.18;
-      plume.userData.noUvNormalize = true;
-      jetGroup.add(plume);
-      for (let j = 0; j < 4; j++) {
-        const ang = (j / 4) * Math.PI * 2;
-        const arc = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.055, 0.85, 6), sprayMat);
-        arc.position.set(Math.cos(ang) * 0.42, -0.52, Math.sin(ang) * 0.42);
-        arc.rotation.z = -Math.cos(ang) * 0.42;
-        arc.rotation.x = Math.sin(ang) * 0.42;
-        arc.userData.noUvNormalize = true;
-        jetGroup.add(arc);
-      }
-      group.userData.fountainStream = jetGroup;
+      // Breath of the Wild stylized rippling caustic basin water, curved parabolic streams & frothy splash crowns
+      const waterAssembly = buildStylizedFountainWaterAssembly();
+      group.userData.fountainStream = waterAssembly;
 
-      group.add(baseStep, basinWall, copingRim, lowerWater, pedestal, upperBowl, upperWater, finialSpout, jetGroup);
+      group.add(baseStep, basinWall, copingRim, pedestal, upperBowl, finialSpout, waterAssembly);
       addMossPillows(group, rand, mossMat, 5, (i) => {
         const a = (i / 5) * Math.PI * 2;
         return [Math.cos(a) * 1.78, 0.24, Math.sin(a) * 1.78, 0.75, 0.35, 0.75];
@@ -849,7 +834,9 @@ export function buildVillagePieceMesh(
         lan.userData.noUvNormalize = true;
         lan.userData.isLanternSource = true;
         registerGlowMesh(lan, 1.9);
-        group.add(cord, lan);
+        const lanHalo = createStylizedLanternHaloMesh(0.46, true);
+        lanHalo.position.set(lx, 3.24, lz);
+        group.add(cord, lan, lanHalo);
       }
       return true;
     }
@@ -944,7 +931,9 @@ export function buildVillagePieceMesh(
         registerGlowMesh(lan, 2.0);
         const cap = new THREE.Mesh(new THREE.ConeGeometry(0.15, 0.1, 6), ironMat);
         cap.position.set(0, 2.66, lz);
-        group.add(lan, cap);
+        const lanHalo = createStylizedLanternHaloMesh(0.48, true);
+        lanHalo.position.set(0, 2.52, lz);
+        group.add(lan, cap, lanHalo);
       }
       return true;
     }
@@ -977,7 +966,9 @@ export function buildVillagePieceMesh(
       lantern.userData.noUvNormalize = true;
       lantern.userData.isLanternSource = true;
       registerGlowMesh(lantern, 1.95);
-      group.add(lampPost, arm, lantern);
+      const lanHalo = createStylizedLanternHaloMesh(0.46, true);
+      lanHalo.position.set(1.74, 1.94, 1.85);
+      group.add(lampPost, arm, lantern, lanHalo);
       return true;
     }
 
@@ -1238,7 +1229,9 @@ export function buildVillagePieceMesh(
       lan.userData.noUvNormalize = true;
       lan.userData.isLanternSource = true;
       registerGlowMesh(lan, 2.0);
-      group.add(lan);
+      const lanHalo = createStylizedLanternHaloMesh(0.48, true);
+      lanHalo.position.set(0, deckH + 2.34, 2.02);
+      group.add(lan, lanHalo);
       return true;
     }
 
@@ -1332,35 +1325,41 @@ export function buildVillagePieceMesh(
     case 'signGreengrocer':
     case 'signApothecary':
     case 'signTavern': {
-      // Wrought-iron wall bracket extending out (+Z) supporting a swinging carved signboard with a painted 3D color-embossed guild emblem!
-      const wallPlate = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.52, 0.06), ironMat);
-      wallPlate.position.set(0, 0.35, -0.34);
-      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.06, 0.88), ironMat);
-      arm.position.set(0, 0.54, 0.06);
-      const scrollBrace = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.05, 0.45), ironMat);
-      scrollBrace.position.set(0, 0.34, -0.14);
-      scrollBrace.rotation.x = -0.68;
-      group.add(wallPlate, arm, scrollBrace);
+      // Extended wrought-iron wall bracket reaching well clear of roof overhangs (+Z -> +1.26m)
+      // carrying a large, readable carved signboard with 3D color-embossed guild emblems on BOTH sides!
+      const signCenterZ = 0.66;
+      const wallPlate = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.68, 0.08), ironMat);
+      wallPlate.position.set(0, 0.44, -0.34);
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.075, 1.62), ironMat);
+      arm.position.set(0, 0.72, 0.45);
+      const armTip = new THREE.Mesh(new THREE.SphereGeometry(0.068, 7, 6), brassMat);
+      armTip.position.set(0, 0.72, 1.28);
+      const scrollBrace = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.06, 0.74), ironMat);
+      scrollBrace.position.set(0, 0.46, -0.02);
+      scrollBrace.rotation.x = -0.56;
+      const outerBrace = new THREE.Mesh(new THREE.TorusGeometry(0.14, 0.022, 5, 10), ironMat);
+      outerBrace.rotation.y = Math.PI / 2;
+      outerBrace.position.set(0, 0.56, 0.02);
+      group.add(wallPlate, arm, armTip, scrollBrace, outerBrace);
 
-      // Hanging chain rings + carved wood board
-      for (const cz of [-0.18, 0.28]) {
-        const ring = new THREE.Mesh(new THREE.TorusGeometry(0.042, 0.012, 5, 10), ironMat);
-        ring.position.set(0, 0.48, cz);
+      // Hanging chain rings + larger carved signboard (0.84m tall × 1.08m wide)
+      for (const cz of [signCenterZ - 0.36, signCenterZ + 0.36]) {
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(0.056, 0.015, 5, 10), ironMat);
+        ring.position.set(0, 0.63, cz);
         group.add(ring);
       }
-      const board = new THREE.Mesh(sculptHandCraftedBox(0.11, 0.56, 0.72, 1, 3, 4, seed, 0.008), mat);
-      board.position.set(0, 0.16, 0.06);
-      const rimTrim = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.62, 0.78), ironMat);
-      rimTrim.scale.set(0.95, 1.02, 1.02);
-      // Use iron edges top/bottom so the faces stay clean
-      const topBar = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.045, 0.76), ironMat);
-      topBar.position.set(0, 0.45, 0.06);
+      const board = new THREE.Mesh(
+        sculptHandCraftedBox(0.13, 0.84, 1.08, 1, 3, 4, seed, 0.01),
+        mat
+      );
+      board.position.set(0, 0.16, signCenterZ);
+      const topBar = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.055, 1.14), ironMat);
+      topBar.position.set(0, 0.59, signCenterZ);
       const botBar = topBar.clone();
-      botBar.position.y = -0.13;
+      botBar.position.y = -0.27;
       group.add(board, topBar, botBar);
-      void rimTrim;
 
-      // Painted colorful guild badge background + sculpted 3D embossed relief icon on BOTH faces (±X)
+      // Painted colorful guild badge background (cached per shop type) + bold 3D embossed relief icon on BOTH faces (±X)
       const bgColors: Record<string, { bg: string; label: string; emblem: string }> = {
         signBlacksmith: { bg: '#334155', label: 'SMITHY', emblem: '#F97316' },
         signBakery: { bg: '#78350F', label: 'BAKERY', emblem: '#FBBF24' },
@@ -1372,34 +1371,41 @@ export function buildVillagePieceMesh(
         signTavern: { bg: '#581C87', label: 'TAVERN', emblem: '#F59E0B' },
       };
       const meta = bgColors[piece.pieceId] ?? bgColors.signMercantile;
-      const plaqueTex = makePaintedCanvasTexture(256, 192, (ctx, w, h) => {
-        ctx.fillStyle = meta.bg;
-        ctx.fillRect(0, 0, w, h);
-        ctx.strokeStyle = '#EAB308';
-        ctx.lineWidth = 10;
-        ctx.strokeRect(8, 8, w - 16, h - 16);
-        ctx.fillStyle = '#FEF9C3';
-        ctx.font = 'bold 28px Georgia, serif';
-        ctx.textAlign = 'center';
-        ctx.fillText(meta.label, w / 2, h - 22);
-      });
-      const plaqueMat = new THREE.MeshStandardMaterial({ map: plaqueTex, roughness: 0.72 });
+      let plaqueMat = _cachedSignPlaqueMats.get(piece.pieceId);
+      if (!plaqueMat) {
+        const plaqueTex = makePaintedCanvasTexture(256, 192, (ctx, w, h) => {
+          ctx.fillStyle = meta.bg;
+          ctx.fillRect(0, 0, w, h);
+          ctx.strokeStyle = '#EAB308';
+          ctx.lineWidth = 12;
+          ctx.strokeRect(8, 8, w - 16, h - 16);
+          ctx.fillStyle = '#FEF9C3';
+          ctx.font = 'bold 34px Georgia, serif';
+          ctx.textAlign = 'center';
+          ctx.fillText(meta.label, w / 2, h - 22);
+        });
+        plaqueMat = new THREE.MeshStandardMaterial({ map: plaqueTex, roughness: 0.72 });
+        plaqueMat.userData.isSharedPooledMaterial = true;
+        _cachedSignPlaqueMats.set(piece.pieceId, plaqueMat);
+      }
+
       const emblemMat = new THREE.MeshStandardMaterial({
         color: meta.emblem,
         roughness: piece.pieceId === 'signApothecary' ? 0.2 : 0.48,
         metalness: piece.pieceId === 'signBank' || piece.pieceId === 'signMercantile' ? 0.65 : 0.12,
         emissive: piece.pieceId === 'signApothecary' ? '#10B981' : meta.emblem,
-        emissiveIntensity: piece.pieceId === 'signApothecary' ? 0.65 : 0.08,
+        emissiveIntensity: piece.pieceId === 'signApothecary' ? 0.65 : 0.12,
       });
 
-      for (const sx of [-0.068, 0.068]) {
-        const plaque = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.44, 0.6), plaqueMat);
-        plaque.position.set(sx * 0.9, 0.16, 0.06);
+      for (const sx of [-0.082, 0.082]) {
+        const plaque = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.68, 0.94), plaqueMat);
+        plaque.position.set(sx * 0.9, 0.16, signCenterZ);
         plaque.userData.noUvNormalize = true;
         group.add(plaque);
 
         const iconGrp = new THREE.Group();
-        iconGrp.position.set(sx, 0.2, 0.06);
+        iconGrp.position.set(sx, 0.24, signCenterZ);
+        iconGrp.scale.setScalar(1.45);
         if (piece.pieceId === 'signBlacksmith') {
           const anvil = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.11, 0.26), emblemMat);
           const hammer = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.18, 0.08), ironMat);
@@ -1411,16 +1417,25 @@ export function buildVillagePieceMesh(
           loaf.scale.set(0.35, 0.72, 1.35);
           iconGrp.add(loaf);
         } else if (piece.pieceId === 'signBank') {
-          const coin = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.03, 14).rotateZ(Math.PI / 2), emblemMat);
+          const coin = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.12, 0.12, 0.03, 12).rotateZ(Math.PI / 2),
+            emblemMat
+          );
           iconGrp.add(coin);
         } else if (piece.pieceId === 'signButcher') {
-          const blade = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.14, 0.2), new THREE.MeshStandardMaterial({ color: '#E2E8F0', roughness: 0.3, metalness: 0.8 }));
+          const blade = new THREE.Mesh(
+            new THREE.BoxGeometry(0.03, 0.14, 0.2),
+            new THREE.MeshStandardMaterial({ color: '#E2E8F0', roughness: 0.3, metalness: 0.8 })
+          );
           blade.rotation.x = 0.4;
           iconGrp.add(blade);
         } else if (piece.pieceId === 'signGreengrocer') {
           const apple = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 8), emblemMat);
           apple.scale.set(0.38, 1, 1);
-          const leaf = new THREE.Mesh(new THREE.SphereGeometry(0.045, 6, 5), new THREE.MeshStandardMaterial({ color: '#4ADE80', roughness: 0.7 }));
+          const leaf = new THREE.Mesh(
+            new THREE.SphereGeometry(0.045, 6, 5),
+            new THREE.MeshStandardMaterial({ color: '#4ADE80', roughness: 0.7 })
+          );
           leaf.position.set(0, 0.11, 0.04);
           iconGrp.add(apple, leaf);
         } else if (piece.pieceId === 'signApothecary') {
@@ -1434,7 +1449,10 @@ export function buildVillagePieceMesh(
         } else if (piece.pieceId === 'signTavern') {
           const mug = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.095, 0.18, 9), emblemMat);
           mug.scale.set(0.42, 1, 1);
-          const foam = new THREE.Mesh(new THREE.SphereGeometry(0.08, 7, 6), new THREE.MeshStandardMaterial({ color: '#FFFFFF', roughness: 0.8 }));
+          const foam = new THREE.Mesh(
+            new THREE.SphereGeometry(0.08, 7, 6),
+            new THREE.MeshStandardMaterial({ color: '#FFFFFF', roughness: 0.8 })
+          );
           foam.scale.set(0.42, 0.55, 1.1);
           foam.position.y = 0.09;
           iconGrp.add(mug, foam);
@@ -1484,19 +1502,14 @@ export function buildVillagePieceMesh(
       coals.userData.noUvNormalize = true;
       registerGlowMesh(coals, 2.2);
 
-      const fireGrp = new THREE.Group();
-      fireGrp.position.set(-0.28, 1.08, 0.14);
-      for (let f = 0; f < 3; f++) {
-        const cone = new THREE.Mesh(
-          new THREE.ConeGeometry(0.14 - f * 0.03, 0.36, 7),
-          new THREE.MeshBasicMaterial({ color: f === 2 ? '#FDE047' : '#FF6B1A', transparent: true, opacity: 0.88 })
-        );
-        cone.position.set((f - 1) * 0.1, 0.15, 0);
-        cone.userData.flameBaseY = 0.15;
-        cone.userData.flamePhase = f * 1.4;
-        cone.userData.noUvNormalize = true;
-        fireGrp.add(cone);
-      }
+      const fireGrp = buildStylizedFireAssembly({
+        variant: 'forge',
+        width: 0.48,
+        height: 0.58,
+        glowRadius: 0.52,
+        includeSideLicks: true,
+      });
+      fireGrp.position.set(-0.28, 1.06, 0.14);
       group.userData.hearthFireGroup = fireGrp;
       group.userData.hearthEmberMat = embersMat;
       group.userData.chimneyTopLocalY = 2.45;

@@ -342,6 +342,8 @@ export class SnowDriftGustSystem {
   // Macro session scheduler alternates between quiet lulls and active gust sessions
   private sessionActive = true;
   private sessionTimer = 4.2;
+  private uploadAccumDt = 0;
+  private buffersClearedInLull = true;
 
   constructor(cellCount = 6, flakesPerCell = 56, wispsPerCell = 14) {
     this.group.name = 'SnowDriftGustSystem';
@@ -529,10 +531,7 @@ export class SnowDriftGustSystem {
     }
 
     let surgeSum = 0;
-    _driftCamQuat.copy(camera.quaternion);
-    const flakeAlphas = this.flakeAlphaAttr.array as Float32Array;
-    const wispAlphas = this.wispAlphaAttr.array as Float32Array;
-
+    let anyCellActive = false;
     for (let c = 0; c < this.cells.length; c++) {
       const cell = this.cells[c];
       if (!cell.active) {
@@ -549,8 +548,31 @@ export class SnowDriftGustSystem {
           cell.active = false;
           // Randomized lull before this sky pocket can re-spawn
           cell.cooldown = 1.6 + Math.random() * (4.8 - driftIntensity * 2.0);
+        } else {
+          anyCellActive = true;
         }
       }
+    }
+
+    // During calm lulls with zero active pockets, skip GPU instance matrix/alpha uploads once collapsed
+    if (!anyCellActive && this.buffersClearedInLull) {
+      this.currentGustSurge = 0;
+      return;
+    }
+
+    // Throttle GPU instance buffer uploads to ~30Hz while active
+    this.uploadAccumDt += dt;
+    if (anyCellActive && this.uploadAccumDt < 0.032) {
+      return;
+    }
+    this.uploadAccumDt = 0;
+
+    _driftCamQuat.copy(camera.quaternion);
+    const flakeAlphas = this.flakeAlphaAttr.array as Float32Array;
+    const wispAlphas = this.wispAlphaAttr.array as Float32Array;
+
+    for (let c = 0; c < this.cells.length; c++) {
+      const cell = this.cells[c];
 
       // Compute smooth bell envelope (quick gust attack, lingering wispy fade-out)
       let env = 0;
@@ -634,6 +656,7 @@ export class SnowDriftGustSystem {
       }
     }
 
+    this.buffersClearedInLull = !anyCellActive;
     this.currentGustSurge = THREE.MathUtils.clamp(surgeSum * 0.45, 0, 1.5);
     this.flakeAlphaAttr.needsUpdate = true;
     this.wispAlphaAttr.needsUpdate = true;

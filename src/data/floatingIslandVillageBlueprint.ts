@@ -287,7 +287,7 @@ export function buildFloatingIslandVillagePieces(terrain: TerrainData): PlayerBu
     t.put(2.6, 0, 3.05, 0, 'timberBeamPost', 'timberPlank');
     t.put(-1.12, wallY + 1.85, 2.32, 0, 'cottageLantern', 'rustedIron');
     t.put(1.12, wallY + 1.85, 2.32, 0, 'cottageLantern', 'rustedIron');
-    t.put(2.92, wallY + 2.25, 2.35, 0, 'signTavern', 'timberPlank');
+    t.put(2.92, wallY + 1.92, 2.52, 0, 'signTavern', 'timberPlank');
     t.put(-2.0, wallY + 0.72, 2.48, 0, 'windowFlowerBox', 'timberPlank');
     t.put(2.0, wallY + 0.72, 2.42, 0, 'windowFlowerBox', 'timberPlank');
     t.put(-3.24, wallY + 0.25, 0.0, 270, 'climbingIvyDrape', 'mossyThatch');
@@ -325,7 +325,7 @@ export function buildFloatingIslandVillagePieces(terrain: TerrainData): PlayerBu
     b.put(-1.88, deckY, 0.85, 82, 'weaponToolRack', 'timberPlank');
     // Embossed Blacksmith Guild Sign mounted on a stout front oak post
     b.putGrounded(2.75, 2.55, 0, 'timberBeamPost', 'timberPlank');
-    b.put(2.75, 2.15, 2.88, 0, 'signBlacksmith', 'timberPlank');
+    b.put(2.75, 2.02, 3.05, 0, 'signBlacksmith', 'timberPlank');
     // Quench well & firewood/ore back yard behind the forge
     b.putGrounded(-3.55, 1.5, 25, 'stoneWell', 'mossyFieldstone');
     b.putGrounded(3.4, 1.1, -20, 'cottageTable', 'timberPlank');
@@ -366,7 +366,7 @@ export function buildFloatingIslandVillagePieces(terrain: TerrainData): PlayerBu
     bk.put(0, 0, 3.0, 0, 'timberPorchShelter', 'thatchedStraw');
     bk.put(0, 0, 2.7, 0, 'stonePorchSteps', 'mossyFieldstone');
     bk.putGrounded(-2.1, 3.05, 8, 'bakeryDisplayRack', 'timberPlank');
-    bk.put(2.85, wallY + 1.95, 2.32, 0, 'signBakery', 'timberPlank');
+    bk.put(2.85, wallY + 1.78, 2.48, 0, 'signBakery', 'timberPlank');
     bk.put(-1.12, wallY + 1.82, 2.32, 0, 'cottageLantern', 'rustedIron');
     bk.put(1.12, wallY + 1.82, 2.32, 0, 'cottageLantern', 'rustedIron');
     bk.put(2.0, wallY + 0.72, 2.42, 0, 'windowFlowerBox', 'timberPlank');
@@ -426,7 +426,7 @@ export function buildFloatingIslandVillagePieces(terrain: TerrainData): PlayerBu
     bn.put(0, 0, 2.72, 0, 'stonePorchSteps', 'squareFlagstone');
     bn.put(-1.2, wallY + 1.95, 2.34, 0, 'cottageLantern', 'rustedIron');
     bn.put(1.2, wallY + 1.95, 2.34, 0, 'cottageLantern', 'rustedIron');
-    bn.put(-2.85, wallY + 2.1, 2.34, 0, 'signBank', 'timberPlank');
+    bn.put(-2.85, wallY + 1.92, 2.48, 0, 'signBank', 'timberPlank');
     bn.putGrounded(-2.35, 3.25, 0, 'streetLampPost', 'rustedIron');
     bn.putGrounded(2.35, 3.25, 0, 'streetLampPost', 'rustedIron');
 
@@ -473,7 +473,7 @@ export function buildFloatingIslandVillagePieces(terrain: TerrainData): PlayerBu
     m.put(0, 0, 2.7, 0, 'stonePorchSteps', 'randomCobble');
     m.putGrounded(2.15, 3.05, -10, 'mercantileCounter', 'timberPlank');
     m.putGrounded(-2.2, 3.05, 12, 'greengrocerProduceStall', 'timberPlank');
-    m.put(-2.85, wallY + 1.98, 2.34, 0, 'signMercantile', 'timberPlank');
+    m.put(-2.85, wallY + 1.78, 2.48, 0, 'signMercantile', 'timberPlank');
     m.put(-1.12, wallY + 1.82, 2.32, 0, 'cottageLantern', 'rustedIron');
     m.put(1.12, wallY + 1.82, 2.32, 0, 'cottageLantern', 'rustedIron');
     m.put(2.0, wallY + 0.72, 2.42, 0, 'windowFlowerBox', 'timberPlank');
@@ -520,7 +520,7 @@ export function buildFloatingIslandVillagePieces(terrain: TerrainData): PlayerBu
     ap.put(-1.0, 0, 3.0, 0, 'timberPorchShelter', 'mossyThatch');
     ap.put(1.0, wallY + 1.88, 2.52, 0, 'hangingHerbBundles', 'timberPlank');
     ap.put(-1.0, wallY + 2.02, 3.35, 0, 'hangingHerbBundles', 'timberPlank');
-    ap.put(-2.02, wallY + 1.98, 2.34, 0, 'signApothecary', 'timberPlank');
+    ap.put(-2.02, wallY + 1.78, 2.48, 0, 'signApothecary', 'timberPlank');
     ap.put(-1.95, wallY + 1.78, 2.28, 0, 'cottageLantern', 'rustedIron');
     ap.put(-2.22, wallY + 0.25, -0.4, 270, 'climbingIvyDrape', 'mossyThatch');
     ap.putGrounded(1.05, 3.15, 0, 'wildflowerBed', 'mossyThatch');
@@ -570,7 +570,7 @@ export function buildFloatingIslandVillagePieces(terrain: TerrainData): PlayerBu
     gg.put(0, 0, 2.7, 0, 'stonePorchSteps', 'mossyFieldstone');
     gg.putGrounded(-2.1, 3.12, 10, 'greengrocerProduceStall', 'timberPlank');
     gg.putGrounded(2.1, 3.12, -10, 'greengrocerProduceStall', 'timberPlank');
-    gg.put(2.85, wallY + 1.98, 2.34, 0, 'signGreengrocer', 'timberPlank');
+    gg.put(2.85, wallY + 1.78, 2.48, 0, 'signGreengrocer', 'timberPlank');
     gg.put(-1.12, wallY + 1.82, 2.32, 0, 'cottageLantern', 'rustedIron');
     gg.put(1.12, wallY + 1.82, 2.32, 0, 'cottageLantern', 'rustedIron');
     gg.put(-2.0, wallY + 0.72, 2.48, 0, 'windowFlowerBox', 'timberPlank');
@@ -615,7 +615,7 @@ export function buildFloatingIslandVillagePieces(terrain: TerrainData): PlayerBu
     bu.put(-1.0, 0, 2.95, 0, 'timberPorchShelter', 'woodShingle');
     bu.put(-1.0, 0, 2.7, 0, 'stonePorchSteps', 'randomCobble');
     bu.putGrounded(1.25, 3.05, -8, 'butcherCounterBlock', 'timberPlank');
-    bu.put(2.02, wallY + 1.98, 2.34, 0, 'signButcher', 'timberPlank');
+    bu.put(2.02, wallY + 1.78, 2.48, 0, 'signButcher', 'timberPlank');
     bu.put(0.15, wallY + 1.82, 2.32, 0, 'cottageLantern', 'rustedIron');
     bu.put(1.0, wallY + 0.72, 2.42, 0, 'windowFlowerBox', 'timberPlank');
 

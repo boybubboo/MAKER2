@@ -74,13 +74,19 @@ export function attachSunCSM(
 
     // Per-cascade cache tracking state
     let frameCounter = 0;
-    let forceDirtyAll = true;
+    let lastSunBakeFrame = -999;
+    let lastAnyCascadeBakeFrame = -999;
+    const cascadeForceDirty = new Array<boolean>(cascades).fill(true);
     let dynamicNearDirty = false;
     const lastSunDir = new THREE.Vector3(NaN, NaN, NaN);
     const cascadeInitialized = new Array<boolean>(cascades).fill(false);
     const cascadeLastFrame = new Array<number>(cascades).fill(-999);
     const cascadeLastCamPos = Array.from({ length: cascades }, () => new THREE.Vector3(NaN, NaN, NaN));
     const cascadeLastCamQuat = Array.from({ length: cascades }, () => new THREE.Quaternion(0, 0, 0, 1));
+
+    const flagAllCascadesDirty = () => {
+      for (let i = 0; i < cascades; i++) cascadeForceDirty[i] = true;
+    };
 
     csm.updateBefore = function throttledUpdateBefore() {
       const light = this.light as THREE.DirectionalLight;
@@ -104,44 +110,63 @@ export function attachSunCSM(
       }
 
       if (light.shadow.needsUpdate) {
-        forceDirtyAll = true;
+        flagAllCascadesDirty();
         light.shadow.needsUpdate = false;
       }
 
       _lightDir.subVectors(light.target.position, light.position).normalize();
+      // Gentle sun-angle re-bake cadence: ~2.1 deg / 1.5s during daytime/night, ~3.4 deg / 2.5s
+      // during low-horizon dusk/dawn solar-to-lunar crossfade so sunset never spams shadow bakes.
+      const isLowHorizon = Math.abs(_lightDir.y) < 0.28;
+      const sunCooldownFrames = isLowHorizon ? 150 : 90;
+      const sunDirThresholdSq = isLowHorizon ? 3.6e-3 : 1.4e-3;
       const sunMoved =
-        Number.isNaN(lastSunDir.x) || _lightDir.distanceToSquared(lastSunDir) > 1e-6;
+        Number.isNaN(lastSunDir.x) ||
+        (frameCounter - lastSunBakeFrame >= sunCooldownFrames &&
+          _lightDir.distanceToSquared(lastSunDir) > sunDirThresholdSq);
       if (sunMoved) {
         lastSunDir.copy(_lightDir);
-        forceDirtyAll = true;
+        lastSunBakeFrame = frameCounter;
+        flagAllCascadesDirty();
       }
 
       const camPos = camera.position;
       const camQuat = camera.quaternion;
-      let anyUpdated = false;
       let lightMatricesComputed = false;
+      let updatedThisFrame = false;
+      const allInitialized = cascadeInitialized.every(Boolean);
+
+      // Once all cascades are initialized, enforce a 10-frame breather between ANY two cascade bakes
+      // so Cascade 0 and Cascade 1 never stall back-to-back frames.
+      if (allInitialized && frameCounter - lastAnyCascadeBakeFrame < 10) {
+        return;
+      }
 
       for (let i = 0; i < frustums.length; i++) {
         const lwLight = this.lights[i];
         const shadow = lwLight.shadow;
         if (!shadow) continue;
         const init = cascadeInitialized[i];
+
+        // Stagger cascade renders: once initialized, render at most ONE cascade per frame
+        if (init && updatedThisFrame) continue;
+
         const framesSince = frameCounter - cascadeLastFrame[i];
         const posDeltaSq = init ? camPos.distanceToSquared(cascadeLastCamPos[i]) : Infinity;
         const quatDot = init ? Math.abs(camQuat.dot(cascadeLastCamQuat[i])) : 0;
 
-        let shouldUpdate = !init || forceDirtyAll || shadow.needsUpdate;
+        let shouldUpdate = !init || cascadeForceDirty[i] || shadow.needsUpdate;
         if (!shouldUpdate) {
           if (i === 0) {
-            // Near cascade: update when camera moved or dynamic actor flagged dirty, max 30Hz (every 2nd frame)
-            const camChanged0 = posDeltaSq > 0.04 || quatDot < 0.9994;
-            if ((camChanged0 || dynamicNearDirty) && framesSince >= 2) {
+            // Near cascade: update when camera moved >0.5m, rotated >2.5 deg, or dynamic actor moved, max ~10Hz
+            const camChanged0 = posDeltaSq > 0.25 || quatDot < 0.999;
+            if ((camChanged0 || dynamicNearDirty) && framesSince >= 6) {
               shouldUpdate = true;
             }
           } else {
-            // Far cascade(s): update only on larger camera travel (>2.2m) or rotation (>10°), max every 8th frame
-            const camChangedFar = posDeltaSq > 4.84 || quatDot < 0.996;
-            if (camChangedFar && framesSince >= 8) {
+            // Far cascade(s): update only on larger camera travel (>5.0m) or rotation (>16 deg), max every 24th frame
+            const camChangedFar = posDeltaSq > 25.0 || quatDot < 0.99;
+            if (camChangedFar && framesSince >= 24) {
               shouldUpdate = true;
             }
           }
@@ -184,15 +209,13 @@ export function attachSunCSM(
 
         shadow.needsUpdate = true;
         cascadeInitialized[i] = true;
+        cascadeForceDirty[i] = false;
         cascadeLastFrame[i] = frameCounter;
+        lastAnyCascadeBakeFrame = frameCounter;
         cascadeLastCamPos[i].copy(camPos);
         cascadeLastCamQuat[i].copy(camQuat);
         if (i === 0) dynamicNearDirty = false;
-        anyUpdated = true;
-      }
-
-      if (anyUpdated && forceDirtyAll) {
-        forceDirtyAll = false;
+        updatedThisFrame = true;
       }
     };
 
@@ -200,14 +223,14 @@ export function attachSunCSM(
 
     const markDirty = (allCascades = false) => {
       if (allCascades) {
-        forceDirtyAll = true;
+        flagAllCascadesDirty();
       } else {
         dynamicNearDirty = true;
       }
     };
 
     const updateFrustums = () => {
-      forceDirtyAll = true;
+      flagAllCascadesDirty();
       if (csm.camera) {
         try {
           csm.updateFrustums();
@@ -231,7 +254,7 @@ export function attachSunCSM(
             lw.shadow.map = null;
           }
         }
-        forceDirtyAll = true;
+        flagAllCascadesDirty();
       }
       if (changedFar) {
         updateFrustums();

@@ -180,6 +180,13 @@ import {
 } from '../../utils/terrain';
 import { readJsHeapUsageMB } from '../../utils/resourceMonitor';
 import {
+  DEFAULT_PLAY_DIAG_TOGGLES,
+  HITCH_SLOTS,
+  PlayHitchProfiler,
+  type PlayDiagToggles,
+} from '../../utils/playHitchProfiler';
+import { PlayHitchDebugPanel } from './PlayHitchDebugPanel';
+import {
   clearDiscoveredPlinths,
   clearSavedPlayProgress,
   consumePendingPlinthTravel,
@@ -552,7 +559,16 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
   const compactFpsDotRef = useRef<HTMLSpanElement | null>(null);
   const compactFpsTextRef = useRef<HTMLSpanElement | null>(null);
   const compactMsTextRef = useRef<HTMLSpanElement | null>(null);
+  const compactHitchBadgeRef = useRef<HTMLSpanElement | null>(null);
   const latestPerfSnapshotRef = useRef(perfStats);
+  const activeSceneRef = useRef<THREE.Scene | null>(null);
+  const hitchProfilerRef = useRef<PlayHitchProfiler | null>(null);
+  if (!hitchProfilerRef.current) {
+    hitchProfilerRef.current = new PlayHitchProfiler();
+  }
+  const diagTogglesRef = useRef<PlayDiagToggles>({ ...DEFAULT_PLAY_DIAG_TOGGLES });
+  const playViewRenderCountRef = useRef(0);
+  playViewRenderCountRef.current += 1;
   const [toast, setToast] = useState<string | null>(null);
   const [activeSpeeches, setActiveSpeeches] = useState<ActiveCharacterSpeech[]>([]);
   const [chatHistory, setChatHistory] = useState<ChatHistoryEntry[]>([]);
@@ -700,6 +716,10 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
 
   // Live 24-Hour Clock & Programmable Seasons (defaults to Winter for testing)
   const [seasonClockPopoverOpen, setSeasonClockPopoverOpen] = useState(false);
+  const seasonClockPopoverOpenRef = useRef(seasonClockPopoverOpen);
+  seasonClockPopoverOpenRef.current = seasonClockPopoverOpen;
+  const compactClockTextRef = useRef<HTMLSpanElement | null>(null);
+  const compactSeasonSecRef = useRef<HTMLSpanElement | null>(null);
   const initialClockHour = currentLevel?.timeOfDay ?? 12;
   const initialSeasonId: SeasonId = currentLevel?.season ?? 'winter';
   const initialSeasonDur = currentLevel?.seasonDurationSec ?? 90;
@@ -2036,6 +2056,24 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
     dead,
   ]);
 
+  // Keep keyboard callbacks in a ref so window key listeners never detach/re-attach mid-walk
+  const keyCallbacksRef = useRef({
+    advanceOrDismissSpeech,
+    dismissCharacterSpeech,
+    triggerHeroSpeech,
+    handleHoldItem,
+    showToastGlobal,
+    toggleCharacterPov,
+  });
+  keyCallbacksRef.current = {
+    advanceOrDismissSpeech,
+    dismissCharacterSpeech,
+    triggerHeroSpeech,
+    handleHoldItem,
+    showToastGlobal,
+    toggleCharacterPov,
+  };
+
   // Keyboard listeners
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -2206,12 +2244,12 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             e.code === 'Enter'
           ) {
             e.preventDefault();
-            advanceOrDismissSpeech(curBottom.key);
+            keyCallbacksRef.current.advanceOrDismissSpeech(curBottom.key);
             return;
           }
           if (e.code === 'Escape') {
             e.preventDefault();
-            dismissCharacterSpeech(curBottom.key);
+            keyCallbacksRef.current.dismissCharacterSpeech(curBottom.key);
             return;
           }
         }
@@ -2297,10 +2335,10 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           setActivePower(next);
           const meta = MisfitAbilityById[next];
           AudioEngine.playSound('step');
-          showToastGlobal(`${meta.title}: ${meta.strengthLabel}`);
+          keyCallbacksRef.current.showToastGlobal(`${meta.title}: ${meta.strengthLabel}`);
         }
       } else if (e.code === 'KeyV' && !e.repeat && !isDrivingMode && envType !== 'sideScroller') {
-        toggleCharacterPov();
+        keyCallbacksRef.current.toggleCharacterPov();
       } else if (e.code === 'KeyR') {
         if (currentLevel?.gameplayMode === 'driving') {
           inputRef.current.carResetQueued = true;
@@ -2318,13 +2356,13 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         const curView: DrivingCameraView = drivingCfgRef.current.cameraView ?? 'closeChase';
         const nextView = order[(order.indexOf(curView) + 1) % order.length];
         setDrivingCfg((prev) => ({ ...prev, cameraView: nextView }));
-        showToastGlobal(`Camera: ${getDrivingCameraView(nextView).name}`);
+        keyCallbacksRef.current.showToastGlobal(`Camera: ${getDrivingCameraView(nextView).name}`);
       } else if ((e.code === 'KeyC' || e.code === 'KeyZ') && !e.repeat && currentLevel?.gameplayMode !== 'driving') {
         inputRef.current.dashQueued = true;
       } else if (e.code === 'KeyH') {
         inputRef.current.healQueued = true;
       } else if (e.code === 'KeyT' && !e.repeat) {
-        triggerHeroSpeech("Onward to adventure!", 2600);
+        keyCallbacksRef.current.triggerHeroSpeech("Onward to adventure!", 2600);
       } else if (e.code === 'Digit1') {
         if (currentLevel?.gameplayMode === 'rpg') {
           setRpgStats((prev) => ({ ...prev, activeCombatStyle: 'sword' }));
@@ -2332,7 +2370,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         } else {
           inputRef.current.emoteType = 'wave';
           inputRef.current.emoteTimer = 1.4;
-          if (!e.repeat) triggerHeroSpeech('Hey there!', 2200);
+          if (!e.repeat) keyCallbacksRef.current.triggerHeroSpeech('Hey there!', 2200);
         }
       } else if (e.code === 'Digit2') {
         if (currentLevel?.gameplayMode === 'rpg') {
@@ -2344,7 +2382,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         } else {
           inputRef.current.emoteType = 'dance';
           inputRef.current.emoteTimer = 2.0;
-          if (!e.repeat) triggerHeroSpeech('Time to celebrate!', 2400);
+          if (!e.repeat) keyCallbacksRef.current.triggerHeroSpeech('Time to celebrate!', 2400);
         }
       } else if (e.code === 'Digit3' && currentLevel?.gameplayMode === 'rpg' && !e.repeat) {
         setRpgStats((prev) => ({ ...prev, activeCombatStyle: 'magic' }));
@@ -2362,7 +2400,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           .filter((d): d is InventoryItemDef => Boolean(d && (d.category === 'tool' || d.category === 'weapon')));
         const picked = holdables[slotIdx];
         if (picked) {
-          handleHoldItem(picked.id);
+          keyCallbacksRef.current.handleHoldItem(picked.id);
         }
       } else if (e.code === 'Escape') {
         if (playerBuilderRef.current?.isActive()) {
@@ -2418,17 +2456,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onWindowBlur);
     };
-  }, [
-    envType,
-    isDrivingMode,
-    currentLevel?.gameplayMode,
-    advanceOrDismissSpeech,
-    dismissCharacterSpeech,
-    triggerHeroSpeech,
-    handleHoldItem,
-    showToastGlobal,
-    toggleCharacterPov,
-  ]);
+  }, [envType, isDrivingMode, currentLevel?.gameplayMode]);
 
   const liveQualityTargetRef = useRef<{
     renderer: WebGPURenderer;
@@ -2484,6 +2512,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
+    activeSceneRef.current = scene;
     ensureSkyDome(scene);
 
     const camera = new THREE.PerspectiveCamera(
@@ -3139,6 +3168,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           : {}),
       });
       islandHandlesRef = islandHandles;
+      if (!islandHandles.group.name) islandHandles.group.name = 'IslandWorld';
       scene.add(islandHandles.group);
       if (islandHandles.volumetricAtmosphere) {
         scene.userData.volumetricAtmosphere = islandHandles.volumetricAtmosphere;
@@ -3153,6 +3183,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       baseHemiGroundColor.copy(hemi.groundColor);
       if (!isSoftwareGl && env !== 'dungeon') {
         wildlifeSystem = new WildlifeFlockingSystem(activeLevel, isIOS ? 0.6 : 1.0);
+        if (!wildlifeSystem.group.name) wildlifeSystem.group.name = 'WildlifeAnimals';
         scene.add(wildlifeSystem.group);
       }
       // NavMesh baking is scheduled after GPU precompilation & first frames settle (only when ground baddies exist)
@@ -4596,6 +4627,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       };
       if (!isDriving) {
         worldInteract = new WorldInteractivitySystem(activeLevel, heroX, heroZ, scene, collisionCtx);
+        if (!worldInteract.group.name) worldInteract.group.name = 'WorldInteractProps';
         scene.add(worldInteract.group);
         const pbCfg = activeLevel.playerBuilding ?? defaultPlayerBuildingConfig();
         if (pbCfg.enabled && activeLevel.environmentType !== 'sideScroller') {
@@ -4846,13 +4878,14 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         }
       }
 
-      // Deferred non-blocking Rapier 3D physics & Recast NavMesh bootstrap (triggered after precompileAsync & initial frames)
-      const startDeferredBackgroundSystems = () => {
+      // Warm Rapier 3D physics & Recast NavMesh WASM during boot (before Frame 1) so
+      // players never hit a 700ms+ WASM compile / NavMesh bake pause right after spawning.
+      const startDeferredBackgroundSystems = async (): Promise<void> => {
         if (disposed || isSoftwareGl) return;
 
         rapierPhysics = new HybridRapierPhysicsWorld();
         const physRef = rapierPhysics;
-        void physRef.initForLevel(activeLevel).then((ok) => {
+        const physPromise = physRef.initForLevel(activeLevel).then((ok) => {
           if (!ok || disposed) return;
           let registeredCount = 0;
           for (const rt of runtimeEntities) {
@@ -4888,21 +4921,20 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             });
             registeredCount++;
           }
+        }).catch(() => {
+          // Non-fatal fallback if Rapier WASM unavailable
         });
 
         const hasGroundBaddies = runtimeEntities.some(
           (rt) => rt.kind === 'baddie' && rt.alive && !rt.baddieAI?.canFly
         );
+        let navPromise: Promise<void> = Promise.resolve();
         if (hasGroundBaddies) {
           navMeshEngine = new PlayNavMeshEngine();
           const navRef = navMeshEngine;
-          navMeshBuildTimer = window.setTimeout(() => {
-            navMeshBuildTimer = null;
-            if (!disposed && navEngineMatches(navRef)) {
-              void navRef.buildForLevel(activeLevel);
-            }
-          }, 900);
+          navPromise = navRef.buildForLevel(activeLevel).then(() => undefined).catch(() => undefined);
         }
+        await Promise.all([physPromise, navPromise]);
       };
       const navEngineMatches = (ref: PlayNavMeshEngine) => navMeshEngine === ref;
 
@@ -6011,6 +6043,12 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       let perfWindowStart = performance.now();
       let lastPerfHudUiMs = 0;
       let lastCompactFps = -1;
+      const hitchProfiler = hitchProfilerRef.current!;
+      hitchProfiler.reset();
+      let lastDiagSkyOn = true;
+      let lastDiagShadowsOn = true;
+      let lastDiagGrassOn = true;
+      let lastDiagWeatherOn = true;
       let cachedHotbarKey = '';
       let cachedHotbarItems: HUDState['hotbarItems'] = [];
       let cachedHudKey = '';
@@ -6027,6 +6065,14 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       let lastPubPointY = Number.NaN;
       let lastPubYaw = Number.NaN;
       let lastPubSpeed: number | undefined = undefined;
+      let lastFogRevealX = heroX;
+      let lastFogRevealZ = heroZ;
+      let lastFogRevealAt = -10;
+      let smoothedMoveDt = 1 / 60;
+      let climbLatchHoldTimer = 0;
+      let manualHourSnapPending = false;
+      let lastCompactClockStr = '';
+      let lastCompactSeasonSec = -1;
       let lastHarvestPromptKey = '';
       let lastDoorPromptKey = '';
       let lastChestPromptKey = '';
@@ -6302,10 +6348,18 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
 
       function tick() {
         if (disposed) return;
+        const _profFrameStart = performance.now();
+        const _diag = diagTogglesRef.current;
+        hitchProfiler.beginFrame(_profFrameStart, playViewRenderCountRef.current);
+        let _profHeroStart = _profFrameStart;
+        let _profEntitiesStart = _profFrameStart;
         try {
         flushPickupRockScatterHides();
         timer.update();
-        const dt = Math.min(0.05, timer.getDelta());
+        const rawDt = Math.min(0.05, Math.max(0.001, timer.getDelta()));
+        // Gentle frame-delta smoothing eliminates stop-start velocity lurches when FPS fluctuates (20-40fps)
+        smoothedMoveDt = smoothedMoveDt * 0.6 + rawDt * 0.4;
+        const dt = Math.min(0.045, Math.max(0.004, smoothedMoveDt));
         const inp = inputRef.current;
         const pausedNow = flagsRef.current.pausedByScreen;
         const camModeNow = resolvedCamModeRef.current;
@@ -6317,6 +6371,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         }
 
         if (!pausedNow) {
+          const _profSkyStart = performance.now();
           // Brief crisp micro-hitstop or Ori-style Bash slow-mo freezes motion crisply
           const baseDt = hitStopTimer > 0 ? dt * 0.14 : dt;
           const simDt = baseDt * platTimeDilation;
@@ -6328,7 +6383,20 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             activeWeatherKind,
             activeLevel.wind
           );
-          updateSkyClouds(scene, gameElapsed, activeLevel.wind);
+
+          // Diagnostic isolation toggle for Sky & Clouds
+          if (_diag.skyAndClouds !== lastDiagSkyOn) {
+            lastDiagSkyOn = _diag.skyAndClouds;
+            const sd = (scene.userData.__makerSkyDome as THREE.Object3D | undefined) ?? scene.getObjectByName('maker-skydome');
+            const cl = (scene.userData.__makerClouds as THREE.Object3D | undefined) ?? scene.getObjectByName('maker-clouds');
+            const st = (scene.userData.__makerStars as THREE.Object3D | undefined) ?? scene.getObjectByName('maker-stars');
+            if (sd) sd.visible = _diag.skyAndClouds && env !== 'dungeon';
+            if (cl) cl.visible = _diag.skyAndClouds && env !== 'dungeon';
+            if (st) st.visible = _diag.skyAndClouds && env !== 'dungeon';
+          }
+          if (_diag.skyAndClouds) {
+            updateSkyClouds(scene, gameElapsed, activeLevel.wind);
+          }
           hitInvuln = Math.max(0, hitInvuln - dt);
           attackAnimTimer = Math.max(0, attackAnimTimer - simDt);
           pullAnimTimer = Math.max(0, pullAnimTimer - simDt);
@@ -6349,12 +6417,13 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             liveHour = ((envCtrl.setHourRequested % 24) + 24) % 24;
             envCtrl.setHourRequested = null;
             atmoSyncTimer = 99;
+            manualHourSnapPending = true;
           }
-          if (envCtrl.autoCycleTime && env !== 'dungeon') {
+          if (_diag.clockAndAtmo && envCtrl.autoCycleTime && env !== 'dungeon') {
             liveHour = (liveHour + dt * envCtrl.dayCycleSpeed) % 24;
           }
           envCtrl.hour = liveHour;
-          if (envCtrl.autoCycleSeasons && env !== 'dungeon') {
+          if (_diag.clockAndAtmo && envCtrl.autoCycleSeasons && env !== 'dungeon') {
             envCtrl.seasonElapsed += dt;
             const dur = Math.max(10, envCtrl.seasonDurationSec);
             if (envCtrl.seasonElapsed >= dur) {
@@ -6370,13 +6439,12 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
 
           const outdoorNightFactor = env === 'dungeon' ? 1 : computeNightLampFactor(liveHour);
 
-          // Animate flickering torches (always lit inside dungeons; auto sunset/night -> morning off outdoors)
+          // Animate flickering torches (always keep PointLight.visible = true and modulate intensity to 0 so
+          // Three.js WebGPU LightsNode NEVER invalidates & recompiles all scene shaders at sunset/sunrise!)
           for (const th of islandHandles.torchLights) {
             if (outdoorNightFactor <= 0.02) {
               th.light.intensity = 0;
-              th.light.visible = false;
             } else {
-              th.light.visible = true;
               th.light.intensity =
                 (th.baseIntensity +
                   Math.sin(gameElapsed * 7.2 + th.phase) * 1.15 +
@@ -6405,13 +6473,27 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             [heroX, heroY, heroZ]
           );
 
-          // Day-Night Atmosphere sync (updates sun -> moon transition, moonlight, and horizon glow)
-          if (env !== 'dungeon') {
+          // Day-Night Atmosphere sync (smooth ~2.5Hz cadence without 5Hz churn or shadow thrashing)
+          if (_diag.clockAndAtmo && env !== 'dungeon') {
             atmoSyncTimer += dt;
-            if (atmoSyncTimer >= 0.18 || Math.abs(lastAtmoSyncedHour - liveHour) > 0.02) {
+            if (
+              manualHourSnapPending ||
+              (atmoSyncTimer >= 0.4 && Math.abs(lastAtmoSyncedHour - liveHour) > 0.08) ||
+              atmoSyncTimer >= 1.2
+            ) {
+              const wasManualSnap = manualHourSnapPending;
+              manualHourSnapPending = false;
               atmoSyncTimer = 0;
               lastAtmoSyncedHour = liveHour;
               currentAtmoRef = applyAtmosphere(scene, sun, hemi, activeLevel, renderer, liveHour);
+              if (!_diag.skyAndClouds) {
+                const sd = scene.userData.__makerSkyDome as THREE.Object3D | undefined;
+                const cl = scene.userData.__makerClouds as THREE.Object3D | undefined;
+                const st = scene.userData.__makerStars as THREE.Object3D | undefined;
+                if (sd) sd.visible = false;
+                if (cl) cl.visible = false;
+                if (st) st.visible = false;
+              }
               _sunOffset.copy(sun.position);
               if (Number.isFinite(lastShadowSnapX) && Number.isFinite(lastShadowSnapZ)) {
                 sun.position.set(
@@ -6420,11 +6502,15 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   lastShadowSnapZ + _sunOffset.z
                 );
               }
-              if (!isSoftwareGl && sun.castShadow) {
+              // Only force full shadow invalidation on explicit user time scrubs or non-CSM single shadow fallback
+              if (!isSoftwareGl && sun.castShadow && (wasManualSnap || !sunCsm)) {
                 sun.shadow.needsUpdate = true;
               }
             }
           }
+          const _profSkyEnd = performance.now();
+          hitchProfiler.addSpan(HITCH_SLOTS.SKY_ATMO, _profSkyEnd - _profSkyStart);
+          _profHeroStart = _profSkyEnd;
 
           // Live equipment & Roguelike relic bonuses
           shieldGuardTimer = Math.max(0, shieldGuardTimer - dt);
@@ -7495,7 +7581,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               for (const tr of islandHandles.choppableTrees) {
                 if (tr.chopped) continue;
                 const d = Math.hypot(tr.x - heroX, tr.z - heroZ);
-                const trunkReach = Math.max(0.85, tr.size * 0.48) + 0.72;
+                const trunkReach = Math.max(0.75, tr.size * 0.36) + 0.44;
                 const crownY =
                   tr.canopyBottomOffsetY != null
                     ? tr.y + Math.max(2.8, tr.canopyBottomOffsetY + 0.65)
@@ -7632,7 +7718,14 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               const dzC = climbCandidate.anchorZ - heroZ;
               const lenC = Math.max(0.01, Math.hypot(dxC, dzC));
               const facingDot = (dxC / lenC) * Math.sin(heroYaw) + (dzC / lenC) * Math.cos(heroYaw);
-              if ((climbUpHeld && facingDot > 0.35) || (heroVelY > 1.2 && facingDot > 0.2)) {
+              // Require direct push toward trunk/rockface for 0.16s (or active jump) so brushing past trees never halts walking
+              if (climbUpHeld && facingDot > 0.74) {
+                climbLatchHoldTimer += dt;
+              } else {
+                climbLatchHoldTimer = 0;
+              }
+              if ((climbLatchHoldTimer >= 0.16 && facingDot > 0.74) || (heroVelY > 1.2 && facingDot > 0.45)) {
+                climbLatchHoldTimer = 0;
                 isClimbing = true;
                 climbKind = climbCandidate.kind;
                 climbingTree = climbCandidate.tree ?? null;
@@ -7651,6 +7744,8 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 jumpsUsed = 0;
               }
             }
+          } else {
+            climbLatchHoldTimer = 0;
           }
 
           const waterSurfaceY = IslandTerrain.waterLevel;
@@ -12077,22 +12172,30 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           inp.interactQueued = false;
           let interactConsumed = false;
 
+          const _profBeforeBuilder = performance.now();
+          hitchProfiler.addSpan(HITCH_SLOTS.HERO_PHYSICS, _profBeforeBuilder - _profHeroStart);
+
           // Player-Built Cottage Doors, Picket Garden Gates, Interactive Furniture & Living Village Residents
           if (playerBuilder && !isDriving) {
             heroPoseForBuilderRef.current.x = heroX;
             heroPoseForBuilderRef.current.y = heroY;
             heroPoseForBuilderRef.current.z = heroZ;
             heroPoseForBuilderRef.current.yaw = heroYaw;
-            playerBuilder.update(
-              dt,
-              gameElapsed,
-              heroX,
-              heroY,
-              heroZ,
-              liveHour,
-              activeLevel.wind ?? 0.35,
-              liveSeason
-            );
+            if (_diag.villageAndEntities || playerBuilder.isActive()) {
+              playerBuilder.update(
+                dt,
+                gameElapsed,
+                heroX,
+                heroY,
+                heroZ,
+                liveHour,
+                activeLevel.wind ?? 0.35,
+                liveSeason
+              );
+            }
+            const _profAfterBuilder = performance.now();
+            hitchProfiler.addSpan(HITCH_SLOTS.VILLAGE, _profAfterBuilder - _profBeforeBuilder);
+            _profEntitiesStart = _profAfterBuilder;
             if (playerBuilder.isActive()) {
               playerBuilder.updateAim(camera, heroX, heroY, heroZ, heroYaw);
               setVillagePrompt((cur) => (cur !== null ? null : cur));
@@ -12709,11 +12812,10 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               }
             }
             if (rt.wallTorchLight) {
+              // Keep PointLight.visible = true and modulate intensity to 0 so LightsNode never recompiles shaders at dusk/dawn
               if (outdoorNightFactor <= 0.02) {
                 rt.wallTorchLight.intensity = 0;
-                rt.wallTorchLight.visible = false;
               } else {
-                rt.wallTorchLight.visible = true;
                 rt.wallTorchLight.intensity =
                   (4.3 + Math.sin(gameElapsed * 12 + rt.x * 0.4) * 0.55) * outdoorNightFactor;
               }
@@ -17497,107 +17599,120 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             }
           }
 
-          // Dynamic seasonal weather particles & live snow accumulation/melt
-          const desiredWeatherKind = resolveSeasonWeather(liveSeason, activeLevel.weather);
-          if (desiredWeatherKind !== activeWeatherKind) {
-            activeWeatherKind = desiredWeatherKind;
-            if (weatherPts) {
-              scene.remove(weatherPts);
-              weatherPts.geometry.dispose();
-              (weatherPts.material as THREE.Material).dispose();
-              weatherPts = null;
-            }
-            weatherPts = buildWeatherParticles(activeWeatherKind);
-            if (weatherPts) scene.add(weatherPts);
-            if (activeWeatherKind === 'snow' && !snowDriftSystem) {
-              snowDriftSystem = new SnowDriftGustSystem();
-              scene.add(snowDriftSystem.group);
-            } else if (activeWeatherKind !== 'snow' && snowDriftSystem) {
-              scene.remove(snowDriftSystem.group);
-              snowDriftSystem.dispose();
-              snowDriftSystem = null;
-            }
-          }
-          const levelWind = activeLevel.wind ?? 0.45;
-          const seasonalSnowTarget =
-            activeWeatherKind === 'snow' ? activeLevel.snowAccumulation ?? 0.85 : 0;
-          const playSnowCov = snowAccum.update(
-            dt,
-            activeWeatherKind,
-            seasonalSnowTarget,
-            activeLevel.snowAutoAccumulate,
-            levelWind
-          );
-          syncWorldSnowCoverage(playSnowCov);
-          if (snowDriftSystem) {
-            snowDriftSystem.update(
-              dt,
-              gameElapsed,
-              levelWind,
-              activeLevel.snowDriftIntensity ?? 0.68,
-              camera,
-              heroX,
-              heroY,
-              heroZ
-            );
+          const _profWeatherStart = performance.now();
+          hitchProfiler.addSpan(HITCH_SLOTS.ENTITIES, _profWeatherStart - _profEntitiesStart);
+
+          // Diagnostic toggle for Weather & Snow
+          if (_diag.weatherAndSnow !== lastDiagWeatherOn) {
+            lastDiagWeatherOn = _diag.weatherAndSnow;
+            if (weatherPts) weatherPts.visible = _diag.weatherAndSnow;
+            if (snowDriftSystem) snowDriftSystem.group.visible = _diag.weatherAndSnow;
           }
 
-          // Weather particles (throttled ~30Hz buffer upload, localized around hero)
-          if (weatherPts) {
-            weatherSyncTimer += dt;
-            if (weatherSyncTimer >= 0.032) {
-              const wDt = Math.min(0.1, weatherSyncTimer);
-              weatherSyncTimer = 0;
-              const posAttr = weatherPts.geometry.getAttribute('position') as THREE.BufferAttribute;
-              const kind = weatherPts.userData.weather;
-              const halfBox = 60;
-              const gustSurge = snowDriftSystem?.currentGustSurge ?? 0;
-              const snowWindPush = levelWind * 3.4 + gustSurge * 4.8;
-              for (let i = 0; i < posAttr.count; i++) {
-                let px = posAttr.getX(i);
-                let py = posAttr.getY(i);
-                let pz = posAttr.getZ(i);
-                if (kind === 'fireflies') {
-                  px += Math.sin(gameElapsed * 0.9 + i * 1.3) * wDt * 0.7;
-                  py += Math.cos(gameElapsed * 1.4 + i * 0.7) * wDt * 0.45;
-                  pz += Math.cos(gameElapsed * 0.8 + i * 1.1) * wDt * 0.7;
-                  if (py < 0.4) py = 0.6;
-                  if (py > 7.5) py = 6.5;
-                } else if (kind === 'leaves') {
-                  py -= wDt * 2.1;
-                  px += Math.sin(gameElapsed * 1.5 + i) * wDt * 1.3;
-                  if (py < -1) {
-                    py = 24;
-                    px = heroX + (Math.random() - 0.5) * 120;
-                    pz = heroZ + (Math.random() - 0.5) * 120;
-                  }
-                } else {
-                  const isStorm = kind === 'storm';
-                  const isRain = kind === 'rain' || isStorm;
-                  if (isRain) {
-                    py -= wDt * (isStorm ? 26 : 18);
-                    px += isStorm ? wDt * 7.5 : wDt * 1.4;
-                  } else {
-                    const floatFlutter = 0.72 + (i % 5) * 0.13;
-                    py -= wDt * (1.75 + levelWind * 0.32) * floatFlutter;
-                    px += wDt * (snowWindPush * 0.68 + Math.sin(gameElapsed * 1.35 + i * 0.9) * 1.15);
-                    pz += wDt * (snowWindPush * 0.44 + Math.cos(gameElapsed * 1.12 + i * 0.7) * 0.85);
-                  }
-                  if (py < -2) {
-                    py = 24;
-                    px = heroX + (Math.random() - 0.5) * 120;
-                    pz = heroZ + (Math.random() - 0.5) * 120;
-                  }
-                }
-                if (px < heroX - halfBox) px += halfBox * 2;
-                else if (px > heroX + halfBox) px -= halfBox * 2;
-                if (pz < heroZ - halfBox) pz += halfBox * 2;
-                else if (pz > heroZ + halfBox) pz -= halfBox * 2;
-                posAttr.setXYZ(i, px, py, pz);
+          // Dynamic seasonal weather particles & live snow accumulation/melt
+          if (_diag.weatherAndSnow) {
+            const desiredWeatherKind = resolveSeasonWeather(liveSeason, activeLevel.weather);
+            if (desiredWeatherKind !== activeWeatherKind) {
+              activeWeatherKind = desiredWeatherKind;
+              if (weatherPts) {
+                scene.remove(weatherPts);
+                weatherPts.geometry.dispose();
+                (weatherPts.material as THREE.Material).dispose();
+                weatherPts = null;
               }
-              posAttr.needsUpdate = true;
+              weatherPts = buildWeatherParticles(activeWeatherKind);
+              if (weatherPts) scene.add(weatherPts);
+              if (activeWeatherKind === 'snow' && !snowDriftSystem) {
+                snowDriftSystem = new SnowDriftGustSystem();
+                scene.add(snowDriftSystem.group);
+              } else if (activeWeatherKind !== 'snow' && snowDriftSystem) {
+                scene.remove(snowDriftSystem.group);
+                snowDriftSystem.dispose();
+                snowDriftSystem = null;
+              }
+            }
+            const levelWind = activeLevel.wind ?? 0.45;
+            const seasonalSnowTarget =
+              activeWeatherKind === 'snow' ? activeLevel.snowAccumulation ?? 0.85 : 0;
+            const playSnowCov = snowAccum.update(
+              dt,
+              activeWeatherKind,
+              seasonalSnowTarget,
+              activeLevel.snowAutoAccumulate,
+              levelWind
+            );
+            syncWorldSnowCoverage(playSnowCov);
+            if (snowDriftSystem) {
+              snowDriftSystem.update(
+                dt,
+                gameElapsed,
+                levelWind,
+                activeLevel.snowDriftIntensity ?? 0.68,
+                camera,
+                heroX,
+                heroY,
+                heroZ
+              );
+            }
+
+            // Weather particles (throttled ~30Hz buffer upload, localized around hero)
+            if (weatherPts) {
+              weatherSyncTimer += dt;
+              if (weatherSyncTimer >= 0.032) {
+                const wDt = Math.min(0.1, weatherSyncTimer);
+                weatherSyncTimer = 0;
+                const posAttr = weatherPts.geometry.getAttribute('position') as THREE.BufferAttribute;
+                const kind = weatherPts.userData.weather;
+                const halfBox = 60;
+                const gustSurge = snowDriftSystem?.currentGustSurge ?? 0;
+                const snowWindPush = levelWind * 3.4 + gustSurge * 4.8;
+                for (let i = 0; i < posAttr.count; i++) {
+                  let px = posAttr.getX(i);
+                  let py = posAttr.getY(i);
+                  let pz = posAttr.getZ(i);
+                  if (kind === 'fireflies') {
+                    px += Math.sin(gameElapsed * 0.9 + i * 1.3) * wDt * 0.7;
+                    py += Math.cos(gameElapsed * 1.4 + i * 0.7) * wDt * 0.45;
+                    pz += Math.cos(gameElapsed * 0.8 + i * 1.1) * wDt * 0.7;
+                    if (py < 0.4) py = 0.6;
+                    if (py > 7.5) py = 6.5;
+                  } else if (kind === 'leaves') {
+                    py -= wDt * 2.1;
+                    px += Math.sin(gameElapsed * 1.5 + i) * wDt * 1.3;
+                    if (py < -1) {
+                      py = 24;
+                      px = heroX + (Math.random() - 0.5) * 120;
+                      pz = heroZ + (Math.random() - 0.5) * 120;
+                    }
+                  } else {
+                    const isStorm = kind === 'storm';
+                    const isRain = kind === 'rain' || isStorm;
+                    if (isRain) {
+                      py -= wDt * (isStorm ? 26 : 18);
+                      px += isStorm ? wDt * 7.5 : wDt * 1.4;
+                    } else {
+                      const floatFlutter = 0.72 + (i % 5) * 0.13;
+                      py -= wDt * (1.75 + levelWind * 0.32) * floatFlutter;
+                      px += wDt * (snowWindPush * 0.68 + Math.sin(gameElapsed * 1.35 + i * 0.9) * 1.15);
+                      pz += wDt * (snowWindPush * 0.44 + Math.cos(gameElapsed * 1.12 + i * 0.7) * 0.85);
+                    }
+                    if (py < -2) {
+                      py = 24;
+                      px = heroX + (Math.random() - 0.5) * 120;
+                      pz = heroZ + (Math.random() - 0.5) * 120;
+                    }
+                  }
+                  if (px < heroX - halfBox) px += halfBox * 2;
+                  else if (px > heroX + halfBox) px -= halfBox * 2;
+                  if (pz < heroZ - halfBox) pz += halfBox * 2;
+                  else if (pz > heroZ + halfBox) pz -= halfBox * 2;
+                  posAttr.setXYZ(i, px, py, pz);
+                }
+                posAttr.needsUpdate = true;
+              }
             }
           }
+          hitchProfiler.addSpan(HITCH_SLOTS.WEATHER, performance.now() - _profWeatherStart);
 
           // Texel-snapped directional shadow camera following hero to prevent shimmer & redundant updates
           const shadowSpan = 72;
@@ -17605,7 +17720,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           const texelWorld = shadowSpan / shadowRes;
           const snapX = Math.round(heroX / texelWorld) * texelWorld;
           const snapZ = Math.round(heroZ / texelWorld) * texelWorld;
-          if (Math.abs(snapX - lastShadowSnapX) > 0.25 || Math.abs(snapZ - lastShadowSnapZ) > 0.25) {
+          if (Math.abs(snapX - lastShadowSnapX) > 0.75 || Math.abs(snapZ - lastShadowSnapZ) > 0.75) {
             lastShadowSnapX = snapX;
             lastShadowSnapZ = snapZ;
             if (!isSoftwareGl && sun.castShadow) {
@@ -17619,14 +17734,14 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 sun.shadow.needsUpdate = true;
               }
             }
-          } else if (!isSoftwareGl && sun.castShadow && !sunCsm && gameElapsed - lastShadowUpdateTime >= 0.28) {
+          } else if (!isSoftwareGl && sun.castShadow && !sunCsm && gameElapsed - lastShadowUpdateTime >= 0.65) {
             lastShadowUpdateTime = gameElapsed;
             sun.shadow.needsUpdate = true;
           }
 
-          // Sync HUD smoothly (~6Hz check, only triggers React re-render when visible HUD values change)
+          // Sync HUD smoothly (~4Hz check, only triggers React re-render when meaningful HUD values change)
           hudSyncTimer += dt;
-          if (hudSyncTimer >= 0.16) {
+          if (hudSyncTimer >= 0.25) {
             hudSyncTimer = 0;
             const mins = Math.floor(gameElapsed / 60);
             const secs = Math.floor(gameElapsed % 60);
@@ -17700,9 +17815,10 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               cachedHotbarItems = nextHotbar;
             }
 
-            const stamRound = Math.round((stamina / maxStamina) * 100);
-            const energyRound = Math.round(energy);
-            const magicRound = Math.round(magic);
+            const quantizeMeter = (v: number) => (v <= 0 ? 0 : v >= 100 ? 100 : Math.round(v / 5) * 5);
+            const stamRound = quantizeMeter((stamina / maxStamina) * 100);
+            const energyRound = quantizeMeter(energy);
+            const magicRound = quantizeMeter(magic);
             const flashHp = hitInvuln > 0.7;
             // Exclude hero/baddie board coordinates (minimap is rendered by PersistentMinimapHUD via live telemetry)
             const timePart = hasVisibleTimerWidget ? timeText : '';
@@ -17757,11 +17873,35 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               }
             }
             const curEnv = liveEnvControlRef.current;
-            const totalMin = Math.floor(((curEnv.hour % 24) + 24) % 24 * 60);
+            const normHour = ((curEnv.hour % 24) + 24) % 24;
+            const totalMin = Math.floor(normHour * 60);
+            const hhStr = Math.floor(totalMin / 60).toString().padStart(2, '0');
+            const mmStr = (totalMin % 60).toString().padStart(2, '0');
+            const clockStr = `${hhStr}:${mmStr}`;
             const secLeft = curEnv.autoCycleSeasons
               ? Math.max(0, Math.ceil(curEnv.seasonDurationSec - curEnv.seasonElapsed))
               : Math.round(curEnv.seasonDurationSec);
-            const sKey = `${Math.floor(totalMin / 2)}|${curEnv.season}|${curEnv.autoCycleTime ? 1 : 0}|${curEnv.autoCycleSeasons ? 1 : 0}|${secLeft}|${curEnv.dayCycleSpeed.toFixed(2)}|${Math.round(curEnv.seasonDurationSec)}`;
+
+            // Direct zero-render DOM updates for the compact clock & season timer pill
+            if (clockStr !== lastCompactClockStr) {
+              lastCompactClockStr = clockStr;
+              if (compactClockTextRef.current) {
+                compactClockTextRef.current.textContent = clockStr;
+              }
+            }
+            if (secLeft !== lastCompactSeasonSec) {
+              lastCompactSeasonSec = secLeft;
+              if (compactSeasonSecRef.current) {
+                compactSeasonSecRef.current.textContent = `${secLeft}s`;
+              }
+            }
+
+            // Only trigger full React setSeasonHud when popover is open OR icon/season/toggles actually change
+            const isDayIcon = normHour >= 6 && normHour < 18.25 ? 1 : 0;
+            const popoverOpenNow = seasonClockPopoverOpenRef.current;
+            const sKey = popoverOpenNow
+              ? `open|${Math.floor(totalMin / 4)}|${curEnv.season}|${curEnv.autoCycleTime ? 1 : 0}|${curEnv.autoCycleSeasons ? 1 : 0}|${secLeft}|${curEnv.dayCycleSpeed.toFixed(2)}|${Math.round(curEnv.seasonDurationSec)}`
+              : `closed|${isDayIcon}|${curEnv.season}|${curEnv.autoCycleTime ? 1 : 0}|${curEnv.autoCycleSeasons ? 1 : 0}`;
             if (sKey !== lastSeasonHudKey) {
               lastSeasonHudKey = sKey;
               setSeasonHud({
@@ -17776,14 +17916,14 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             }
           }
 
-          // Stream live player position & template progress (~5Hz) to EditorShell PersistentMinimapHUD
+          // Stream live player position & template progress (~3.3Hz) to EditorShell PersistentMinimapHUD
           telemetrySyncTimer += dt;
-          if (telemetrySyncTimer >= 0.2) {
+          if (telemetrySyncTimer >= 0.3) {
             telemetrySyncTimer = 0;
             const curPt = levelWorldToBoard(activeLevel, heroX, heroZ);
             const lastPt = boardTrail[boardTrail.length - 1];
             let trailChanged = false;
-            if (!lastPt || Math.hypot(curPt.x - lastPt.x, curPt.y - lastPt.y) > 0.018) {
+            if (!lastPt || Math.hypot(curPt.x - lastPt.x, curPt.y - lastPt.y) > 0.022) {
               boardTrail.push(curPt);
               if (boardTrail.length > 48) boardTrail.shift();
               trailChanged = true;
@@ -17793,13 +17933,28 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             const cpChanged = clearedCheckpointIds.length !== lastPubCheckpointCount;
             const movedChanged =
               Number.isNaN(lastPubPointX) ||
-              Math.abs(curPt.x - lastPubPointX) >= 0.001 ||
-              Math.abs(curPt.y - lastPubPointY) >= 0.001 ||
-              Math.abs(heroYaw - lastPubYaw) >= 0.03 ||
+              Math.abs(curPt.x - lastPubPointX) >= 0.0025 ||
+              Math.abs(curPt.y - lastPubPointY) >= 0.0025 ||
+              Math.abs(heroYaw - lastPubYaw) >= 0.05 ||
               speedNow !== lastPubSpeed;
 
             if (trailChanged || buddyChanged || cpChanged || movedChanged) {
-              const [mapX, mapZ] = revealAtHero();
+              let mapX = heroX;
+              let mapZ = heroZ;
+              // Throttle 128x128 fog-of-war grid reveals to >= 2.5m movement & >= 0.85s interval
+              const fogMovedSq =
+                (heroX - lastFogRevealX) * (heroX - lastFogRevealX) +
+                (heroZ - lastFogRevealZ) * (heroZ - lastFogRevealZ);
+              if (fogMovedSq >= 6.25 && gameElapsed - lastFogRevealAt >= 0.85) {
+                lastFogRevealX = heroX;
+                lastFogRevealZ = heroZ;
+                lastFogRevealAt = gameElapsed;
+                [mapX, mapZ] = revealAtHero();
+              } else {
+                const effMap = getEffectiveMapInfo(activeProject, activeLevel);
+                mapX = effMap.originX + heroX;
+                mapZ = effMap.originZ + heroZ;
+              }
               liveHeroTransformRef.current = { x: heroX, z: heroZ, yaw: heroYaw };
               if (buddyChanged) {
                 lastPubBuddyCount = recruitedBuddyIds.length;
@@ -18567,44 +18722,79 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           }
         }
 
-        syncSkyDomeToCamera(scene, camera.position);
+        const _profPostStart = performance.now();
+        if (_diag.skyAndClouds) {
+          syncSkyDomeToCamera(scene, camera.position);
+        }
 
         monsterVfx.update(dt);
+
+        // Diagnostic toggle for Shadows (CSM)
+        if (_diag.shadows !== lastDiagShadowsOn) {
+          lastDiagShadowsOn = _diag.shadows;
+          sun.castShadow = !isSoftwareGl && _diag.shadows;
+          if (sun.castShadow) {
+            sunCsm?.markDirty(true);
+            sun.shadow.needsUpdate = true;
+          }
+        }
 
         islandHandles.updateTerrainQualityUniforms?.(liveQualityValuesRef.current.terrainQuality);
         if (scene.userData.__makerTerrainQuality !== liveQualityValuesRef.current.terrainQuality) {
           applyAtmosphereQualityToScene(scene, liveQualityValuesRef.current.terrainQuality);
         }
-        islandHandles.chunkedTerrain?.updateLOD(
-          camera.position,
-          liveQualityValuesRef.current.terrainQuality
-        );
 
-        islandHandles.grassSystem?.update(
-          camera,
-          sun,
-          hemi,
-          scene,
-          gameElapsed,
-          islandHandles.windUniform.value,
-          heroRoot.position
-        );
+        const _profTerrainStart = performance.now();
+        if (_diag.grassAndLod !== lastDiagGrassOn) {
+          lastDiagGrassOn = _diag.grassAndLod;
+          if (islandHandles.grassSystem) {
+            islandHandles.grassSystem.group.visible = _diag.grassAndLod;
+          }
+        }
+        if (_diag.grassAndLod) {
+          islandHandles.chunkedTerrain?.updateLOD(
+            camera.position,
+            liveQualityValuesRef.current.terrainQuality
+          );
 
-        if (islandHandles.volumetricAtmosphere && currentAtmoRef) {
-          islandHandles.volumetricAtmosphere.update(
+          islandHandles.grassSystem?.update(
             camera,
-            dt,
+            sun,
+            hemi,
+            scene,
             gameElapsed,
-            currentAtmoRef,
+            islandHandles.windUniform.value,
             heroRoot.position
           );
         }
+        const _profTerrainEnd = performance.now();
+        hitchProfiler.addSpan(HITCH_SLOTS.TERRAIN_GRASS, _profTerrainEnd - _profTerrainStart);
+
+        if (islandHandles.volumetricAtmosphere && currentAtmoRef) {
+          islandHandles.volumetricAtmosphere.group.visible = _diag.volumetricFog;
+          if (_diag.volumetricFog) {
+            islandHandles.volumetricAtmosphere.update(
+              camera,
+              dt,
+              gameElapsed,
+              currentAtmoRef,
+              heroRoot.position
+            );
+          }
+        }
+        const _profVolEnd = performance.now();
+        hitchProfiler.addSpan(HITCH_SLOTS.SKY_ATMO, _profVolEnd - _profTerrainEnd + (_profTerrainStart - _profPostStart));
 
         // Wave 2: Step Rapier dynamic props/tumbles, living wildlife flocks (hero-reactive fish!), and cave eye adaptation
         if (!pausedNow && rapierPhysics?.isReady()) {
           rapierPhysics.step(dt, heroX, heroY, heroZ);
         }
-        wildlifeSystem?.update(dt, gameElapsed, heroRoot.position);
+        const _profRapierEnd = performance.now();
+        hitchProfiler.addSpan(HITCH_SLOTS.HERO_PHYSICS, _profRapierEnd - _profVolEnd);
+        if (_diag.villageAndEntities) {
+          wildlifeSystem?.update(dt, gameElapsed, heroRoot.position);
+        }
+        hitchProfiler.addSpan(HITCH_SLOTS.ENTITIES, performance.now() - _profRapierEnd);
         if (env !== 'dungeon') {
           const inCaveNow = isInsideAnyCave(activeLevel.terrain, heroX, heroZ);
           caveEyeAdaptBlend = THREE.MathUtils.damp(caveEyeAdaptBlend, inCaveNow ? 1 : 0, 2.6, dt);
@@ -18628,8 +18818,9 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           }
         }
 
+        const _profRenderStart = performance.now();
         try {
-          if (postPipeline) {
+          if (postPipeline && _diag.postProcessing) {
             if (currentAtmoRef) {
               _volFogColorScratch.copy(currentAtmoRef.fogColor);
               if (currentAtmoRef.nightFactor > 0.55) {
@@ -18643,7 +18834,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               _volFogColorScratch.copy(scene.fog.color);
               _volFogInscatterScratch.copy(scene.fog.color).lerp(sun.color, 0.55);
             }
-            _volFogCfgScratch.enabled = activeLevel.volumetricFogEnabled ?? true;
+            _volFogCfgScratch.enabled = _diag.volumetricFog && (activeLevel.volumetricFogEnabled ?? true);
             _volFogCfgScratch.density = activeLevel.volumetricFogDensity ?? 1.0;
             _volFogCfgScratch.height = activeLevel.volumetricFogHeight ?? 2.2;
             _volFogCfgScratch.softness = activeLevel.volumetricFogSoftness ?? 8.5;
@@ -18670,9 +18861,22 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           console.error('PlayMode post-pipeline error; falling back to direct render:', renderErr);
           renderer.render(scene, camera);
         }
+        const _profRenderEnd = performance.now();
+        hitchProfiler.addSpan(HITCH_SLOTS.GPU_RENDER, _profRenderEnd - _profRenderStart);
+        const _capturedHitch = hitchProfiler.endFrame(
+          _profRenderEnd,
+          playViewRenderCountRef.current,
+          liveHour,
+          liveSeason
+        );
+        if (_capturedHitch && compactHitchBadgeRef.current) {
+          const hc = hitchProfiler.getHitchCount();
+          compactHitchBadgeRef.current.textContent = `${hc}!`;
+          compactHitchBadgeRef.current.style.display = hc > 0 ? 'inline-block' : 'none';
+        }
 
         perfFrames++;
-        const nowPerfMs = performance.now();
+        const nowPerfMs = _profRenderEnd;
         const elapsedPerfMs = nowPerfMs - perfWindowStart;
         if (elapsedPerfMs >= 350) {
           const fps = Math.round((perfFrames * 1000) / Math.max(1, elapsedPerfMs));
@@ -18684,33 +18888,30 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           ) {
             lastPerfHudUiMs = nowPerfMs;
             lastCompactFps = fps;
-            const renderInfo = renderer.info?.render as { calls?: number; triangles?: number } | undefined;
+            const renderInfo = renderer.info?.render as { drawCalls?: number; calls?: number; triangles?: number } | undefined;
             const backendObj = renderer.backend as { isWebGPUBackend?: boolean } | undefined;
             const heap = showPerfHudRef.current ? readJsHeapUsageMB() : undefined;
             const snapshot = {
               fps,
               frameMs,
-              calls: renderInfo?.calls ?? 0,
+              calls: renderInfo?.drawCalls ?? renderInfo?.calls ?? 0,
               triangles: renderInfo?.triangles ?? 0,
               backend: backendObj?.isWebGPUBackend ? 'WebGPU' : 'WebGL2',
               heapMB: heap?.usedMB,
               heapLimitMB: heap?.limitMB,
             };
             latestPerfSnapshotRef.current = snapshot;
-            if (showPerfHudRef.current) {
-              setPerfStats(snapshot);
-            } else {
-              if (compactFpsDotRef.current) {
-                compactFpsDotRef.current.className = `w-2 h-2 rounded-full ${
-                  fps >= 50 ? 'bg-emerald-400' : fps >= 30 ? 'bg-amber-300' : 'bg-rose-400'
-                }`;
-              }
-              if (compactFpsTextRef.current) {
-                compactFpsTextRef.current.textContent = fps > 0 ? `${fps} FPS` : '-- FPS';
-              }
-              if (compactMsTextRef.current) {
-                compactMsTextRef.current.textContent = `${frameMs.toFixed(0)}ms`;
-              }
+            // Direct zero-render DOM updates for the compact FPS pill (PlayHitchDebugPanel reads latestPerfSnapshotRef on its own timer)
+            if (compactFpsDotRef.current) {
+              compactFpsDotRef.current.className = `w-2 h-2 rounded-full ${
+                fps >= 50 ? 'bg-emerald-400' : fps >= 30 ? 'bg-amber-300' : 'bg-rose-400'
+              }`;
+            }
+            if (compactFpsTextRef.current) {
+              compactFpsTextRef.current.textContent = fps > 0 ? `${fps} FPS` : '-- FPS';
+            }
+            if (compactMsTextRef.current) {
+              compactMsTextRef.current.textContent = showPerfHudRef.current ? '▲' : `${frameMs.toFixed(0)}ms`;
             }
           }
 
@@ -18786,8 +18987,12 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       heroSlashMat.opacity = 0;
       waterRipple.visible = true;
       heroSlashArc.visible = true;
+      // Build static village batches BEFORE WebGPU precompile so village shaders compile upfront (zero Frame 1-5 stalls)
+      playerBuilder?.ensureStaticBatchReady();
       // Guarantee every mesh/points geometry (including procedural or legacy saved assets) has a `uv` attribute before WebGPU shader compilation
       ensureObjectGeometriesHaveUV(scene);
+      // Run WASM physics + NavMesh init in parallel with WebGPU shader precompile so gameplay starts stutter-free
+      const bgSystemsPromise = startDeferredBackgroundSystems();
       try {
         if (postPipeline) {
           await postPipeline.precompileAsync(currentProject?.postProcessing);
@@ -18800,6 +19005,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         waterRipple.visible = prevRippleVis;
         heroSlashArc.visible = prevSlashVis;
       }
+      await bgSystemsPromise;
       if (disposed) return;
       const postCompileResize = pendingResize as { w: number; h: number } | null;
       if (postCompileResize) {
@@ -18810,11 +19016,12 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
       if (disposed) return;
 
-      // Reset frame delta timer after async boot so frame 1 starts cleanly, then launch time-sliced background systems
+      // Reset frame delta timer & start hitch profiler AFTER async boot/precompile/WASM warmup finishes
       timer.update();
       perfWindowStart = performance.now();
+      hitchProfiler.reset();
+      hitchProfiler.start();
       tick();
-      startDeferredBackgroundSystems();
     };
 
     void bootAndRun();
@@ -18842,6 +19049,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       setWorldActionPrompt(null);
       setGlidePrompt(null);
       liveQualityTargetRef.current = null;
+      hitchProfilerRef.current?.stop();
       platformerCtrlHandle?.dispose();
       platformerCtrlHandle = null;
       cancelAnimationFrame(frameId);
@@ -19594,7 +19802,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 ) : (
                   <Moon size={12} className="text-indigo-200" />
                 )}
-                <span className="font-mono">
+                <span ref={compactClockTextRef} className="font-mono">
                   {(() => {
                     const m = Math.floor(((seasonHud.hour % 24) + 24) % 24 * 60);
                     const hh = Math.floor(m / 60).toString().padStart(2, '0');
@@ -19603,7 +19811,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   })()}
                 </span>
                 {seasonHud.autoCycleSeasons && (
-                  <span className="text-[10px] text-white/55 font-mono">
+                  <span ref={compactSeasonSecRef} className="text-[10px] text-white/55 font-mono">
                     {seasonHud.seasonSecLeft}s
                   </span>
                 )}
@@ -19618,7 +19826,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 })
               }
               className="px-2.5 py-1.5 rounded-xl bg-black/75 hover:bg-black/90 text-white text-[11px] font-mono font-bold border border-white/15 inline-flex items-center gap-1.5 tabular-nums shadow-lg"
-              title="Toggle detailed framerate, frame time, draw calls, triangles, and JS heap"
+              title="Open Play Stats & Hitch Test Profiler (subsystem timings, pause log, live isolation toggles)"
             >
               <span
                 ref={compactFpsDotRef}
@@ -19634,6 +19842,12 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               <span ref={compactMsTextRef} className="text-white/55 text-[10px] font-sans">
                 {showPerfHud ? '▲' : `${perfStats.frameMs.toFixed(0)}ms`}
               </span>
+              <span
+                ref={compactHitchBadgeRef}
+                style={{ display: 'none' }}
+                className="px-1 rounded bg-rose-500/85 text-white text-[9px] font-mono leading-tight"
+                title="Captured pauses >= threshold"
+              />
             </button>
           </div>
           {seasonClockPopoverOpen && envType !== 'dungeon' && (
@@ -19808,38 +20022,14 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               </div>
             </div>
           )}
-          {showPerfHud && (
-            <div className="px-3 py-2 rounded-xl bg-black/85 text-white text-[11px] font-mono border border-white/15 shadow-xl space-y-0.5 tabular-nums min-w-[170px]">
-              <div className="flex items-center justify-between gap-4 pb-1 mb-1 border-b border-white/10">
-                <span className="font-sans font-bold text-[10px] uppercase tracking-wider text-slate-300">
-                  Play Stats
-                </span>
-                <span className="text-[10px] font-sans font-semibold text-emerald-400">
-                  {perfStats.backend}
-                </span>
-              </div>
-              <div className="flex justify-between gap-4">
-                <span className="text-slate-400">Frame</span>
-                <span>{perfStats.frameMs.toFixed(1)} ms</span>
-              </div>
-              <div className="flex justify-between gap-4">
-                <span className="text-slate-400">Draws</span>
-                <span>{perfStats.calls.toLocaleString()}</span>
-              </div>
-              <div className="flex justify-between gap-4">
-                <span className="text-slate-400">Triangles</span>
-                <span>{perfStats.triangles.toLocaleString()}</span>
-              </div>
-              {perfStats.heapMB !== undefined && (
-                <div className="flex justify-between gap-4">
-                  <span className="text-slate-400">JS Heap</span>
-                  <span>
-                    {perfStats.heapMB.toFixed(1)} MB
-                    {perfStats.heapLimitMB ? ` / ${Math.round(perfStats.heapLimitMB)}` : ''}
-                  </span>
-                </div>
-              )}
-            </div>
+          {showPerfHud && hitchProfilerRef.current && (
+            <PlayHitchDebugPanel
+              profiler={hitchProfilerRef.current}
+              perfStatsRef={latestPerfSnapshotRef}
+              sceneRef={activeSceneRef}
+              diagTogglesRef={diagTogglesRef}
+              reactRenderCountRef={playViewRenderCountRef}
+            />
           )}
         </div>
       )}

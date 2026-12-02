@@ -12,6 +12,7 @@ import { getCachedAssetSync, type CustomModelInstance } from './gltfAssetManager
 import { applyBotwStyleToObject } from './botwStyleUtils';
 import { buildPickupItemMesh, type BaddieRig, type HeroRig } from './proceduralModels';
 import type { QuadrupedMonsterRig } from './quadrupedMonsterBuilder';
+import { buildStylizedFireAssembly } from './stylizedVfxMaterials';
 
 export interface HeroEquipmentHandles {
   handGripL?: THREE.Object3D;
@@ -700,17 +701,14 @@ function buildHeldItemsInAnchor(anchor: THREE.Group, heroScale: number): {
   const torchStick = new THREE.Mesh(new THREE.CylinderGeometry(0.032 * hs, 0.023 * hs, 0.58 * hs, 6), axeWoodMat);
   torchStick.rotation.x = Math.PI / 2 - 0.42;
   torchStick.position.set(0, 0.09 * hs, 0.20 * hs);
-  const torchFlame = new THREE.Mesh(
-    new THREE.ConeGeometry(0.088 * hs, 0.22 * hs, 6),
-    new THREE.MeshStandardMaterial({
-      color: '#FFBA49',
-      emissive: '#FF6B00',
-      emissiveIntensity: 2.0,
-      roughness: 0.2,
-      flatShading: true,
-    })
-  );
-  torchFlame.position.set(0, 0.24 * hs, 0.41 * hs);
+  const torchFlame = buildStylizedFireAssembly({
+    variant: 'torch',
+    width: 0.2 * hs,
+    height: 0.3 * hs,
+    glowRadius: 0.2 * hs,
+    includeSideLicks: false,
+  });
+  torchFlame.position.set(0, 0.16 * hs, 0.41 * hs);
   const torchLight = new THREE.PointLight('#FF9E44', 5.2, 14, 1.6);
   torchLight.position.set(0, 0.28 * hs, 0.45 * hs);
   torch.userData.torchLight = torchLight;

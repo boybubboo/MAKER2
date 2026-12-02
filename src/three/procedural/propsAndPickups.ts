@@ -12,6 +12,10 @@ import {
   createOrganicTrunkGeometry,
   createSculptedCanopyLobeGeometry,
 } from '../treeGeometry';
+import {
+  buildStylizedFireAssembly,
+  createStylizedLanternHaloMesh,
+} from '../stylizedVfxMaterials';
 
 export function buildPropPresetMesh(preset: PropPresetId): THREE.Group {
   const g = new THREE.Group();
@@ -172,7 +176,9 @@ export function buildPropPresetMesh(preset: PropPresetId): THREE.Group {
     deck.receiveShadow = true;
     const lantern = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.12, 0.26, 6), lanternGlowMat);
     lantern.position.set(1.2, 1.74, 2.4);
-    g.add(deck, lantern);
+    const lanternHalo = createStylizedLanternHaloMesh(0.46, false);
+    lanternHalo.position.set(1.2, 1.74, 2.4);
+    g.add(deck, lantern, lanternHalo);
   } else if (preset === 'campfire') {
     for (let i = 0; i < 8; i++) {
       const a = (i / 8) * Math.PI * 2;
@@ -188,9 +194,15 @@ export function buildPropPresetMesh(preset: PropPresetId): THREE.Group {
       log.position.y = 0.16;
       g.add(log);
     }
-    const flame = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.75, 6), lanternGlowMat);
-    flame.position.y = 0.5;
-    g.add(flame);
+    const campfireFlame = buildStylizedFireAssembly({
+      variant: 'campfire',
+      width: 0.68,
+      height: 0.84,
+      glowRadius: 0.68,
+      includeSideLicks: true,
+    });
+    campfireFlame.position.y = 0.18;
+    g.add(campfireFlame);
   } else if (preset === 'ramp') {
     // Wide drive-over wooden stunt ramp (4.6m wide, 6.2m long, 1.6m peak at +Z)
     const length = 6.2;
@@ -979,12 +991,15 @@ export function buildPickupItemMesh(meshKind: PickupMeshKind, colorHex: string):
     }
     case 'torch': {
       const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.038, 0.72, 6), woodMat);
-      const flame = new THREE.Mesh(
-        new THREE.ConeGeometry(0.14, 0.3, 6),
-        new THREE.MeshStandardMaterial({ color: '#FFBA49', emissive: '#FF6B00', emissiveIntensity: 1.5, flatShading: true })
-      );
-      flame.position.y = 0.45;
-      holder.add(stick, flame);
+      const torchFlame = buildStylizedFireAssembly({
+        variant: 'torch',
+        width: 0.28,
+        height: 0.42,
+        glowRadius: 0.26,
+        includeSideLicks: false,
+      });
+      torchFlame.position.y = 0.32;
+      holder.add(stick, torchFlame);
       break;
     }
     case 'stone': {

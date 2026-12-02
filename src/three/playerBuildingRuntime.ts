@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type {
   BuildingMaterialId,
   BuildingStylePackId,
@@ -24,11 +25,13 @@ import {
 } from '../data/cottageBuildingCatalog';
 import {
   buildCottagePieceMesh,
+  getSharedVertexColorMaterialFor,
   hashPieceSeed,
   resolvePlayerPiecesCollision,
   samplePlayerPieceSurfaceY,
+  updatePooledCottageGlowMaterials,
 } from './cottageBuilderMeshes';
-import { applyDoorOpenAnimation } from './buildingBlocks';
+import { applyDoorOpenAnimation, type DoorAnimationControl } from './buildingBlocks';
 import { buildMiniVillagerFigure } from './procedural/rpgBuildings';
 import { AudioEngine } from '../utils/audio';
 
@@ -188,11 +191,15 @@ function disposeObject3D(obj: THREE.Object3D): void {
   const materials = new Set<THREE.Material>();
   obj.traverse((child) => {
     const mesh = child as THREE.Mesh;
-    if (mesh.geometry) geometries.add(mesh.geometry);
+    if (mesh.geometry && !mesh.geometry.userData?.isSharedPooledGeometry) {
+      geometries.add(mesh.geometry);
+    }
     if (mesh.material) {
       if (Array.isArray(mesh.material)) {
-        mesh.material.forEach((m) => materials.add(m));
-      } else {
+        mesh.material.forEach((m) => {
+          if (!m.userData?.isSharedPooledMaterial) materials.add(m);
+        });
+      } else if (!mesh.material.userData?.isSharedPooledMaterial) {
         materials.add(mesh.material);
       }
     }
@@ -227,6 +234,7 @@ export class PlayerBuildingRuntime {
   private scene: THREE.Scene;
   private rootGroup: THREE.Group;
   private piecesGroup: THREE.Group;
+  private staticBatchGroup: THREE.Group;
   private proxyGroup: THREE.Group;
   private residentsGroup: THREE.Group;
   private fxGroup: THREE.Group;
@@ -244,6 +252,23 @@ export class PlayerBuildingRuntime {
   private cottageNames: Record<string, string> = {};
   private celebratedClusterKeys = new Set<string>();
   private residents = new Map<string, VillageResident>();
+
+  // Performance batching & cached runtime index arrays (eliminates per-frame GC & full-village scans)
+  private staticBatchDirty = true;
+  private lastBatchedEditKey = '';
+  private hiddenBatchedMeshes: THREE.Object3D[] = [];
+  private indexCachesDirty = true;
+  private solidPiecesCache: PlayerBuiltPiece[] = [];
+  private walkablePiecesCache: PlayerBuiltPiece[] = [];
+  private settlingEntriesCache: PlacedEntry[] = [];
+  private doorEntriesCache: PlacedEntry[] = [];
+  private customGlowEntriesCache: PlacedEntry[] = [];
+  private hearthEntriesCache: PlacedEntry[] = [];
+  private mechanicalEntriesCache: PlacedEntry[] = [];
+  private lanternEntriesCache: PlacedEntry[] = [];
+  private swayEntriesCache: PlacedEntry[] = [];
+  private chimneyEntriesCache: PlacedEntry[] = [];
+  private interactiveEntriesCache: PlacedEntry[] = [];
 
   // Builder state
   private active = false;
@@ -360,6 +385,14 @@ export class PlayerBuildingRuntime {
   private hearthLightPool: THREE.PointLight[] = [];
   private _lampCandidates: { x: number; y: number; z: number; distSq: number }[] = [];
   private _hearthCandidates: { x: number; y: number; z: number; distSq: number }[] = [];
+  private _lightScanAccum = 99;
+  private _lightScanHeroX = NaN;
+  private _lightScanHeroZ = NaN;
+
+  // 2D Spatial Hash Grids (8m cells) for O(1) collision & Foot-IK walkable surface queries
+  private readonly spatialCellSize = 8;
+  private solidSpatialGrid = new Map<number, PlayerBuiltPiece[]>();
+  private walkableSpatialGrid = new Map<number, PlayerBuiltPiece[]>();
 
   // Cached screen pointer NDC & camera
   private lastNdcX = 0;
@@ -387,10 +420,23 @@ export class PlayerBuildingRuntime {
     this.rootGroup = new THREE.Group();
     this.rootGroup.name = 'PlayerVillageRoot';
     this.piecesGroup = new THREE.Group();
+    this.piecesGroup.name = 'PlayerVillageDynamicPieces';
+    this.staticBatchGroup = new THREE.Group();
+    this.staticBatchGroup.name = 'PlayerVillageStaticBatch';
     this.proxyGroup = new THREE.Group();
+    this.proxyGroup.name = 'PlayerVillageBuildProxies';
+    this.proxyGroup.visible = false;
     this.residentsGroup = new THREE.Group();
+    this.residentsGroup.name = 'PlayerVillageResidents';
     this.fxGroup = new THREE.Group();
-    this.rootGroup.add(this.piecesGroup, this.proxyGroup, this.residentsGroup, this.fxGroup);
+    this.fxGroup.name = 'PlayerVillageFX';
+    this.rootGroup.add(
+      this.piecesGroup,
+      this.staticBatchGroup,
+      this.proxyGroup,
+      this.residentsGroup,
+      this.fxGroup
+    );
     this.scene.add(this.rootGroup);
 
     this.ghostMatValid = new THREE.MeshStandardMaterial({
@@ -402,6 +448,7 @@ export class PlayerBuildingRuntime {
       depthWrite: false,
       roughness: 0.55,
     });
+    this.ghostMatValid.userData.isSharedPooledMaterial = true;
     this.ghostMatInvalid = new THREE.MeshStandardMaterial({
       color: '#E05A47',
       emissive: '#8C2719',
@@ -411,6 +458,7 @@ export class PlayerBuildingRuntime {
       depthWrite: false,
       roughness: 0.55,
     });
+    this.ghostMatInvalid.userData.isSharedPooledMaterial = true;
 
     const ringGeo = new THREE.RingGeometry(0.95, 1.12, 28);
     ringGeo.rotateX(-Math.PI / 2);
@@ -738,6 +786,8 @@ export class PlayerBuildingRuntime {
     }
 
     this.recomputeClusters(false);
+    this.rebuildIndexCaches();
+    this.rebuildStaticBatch();
     this.emitHud();
   }
 
@@ -776,6 +826,7 @@ export class PlayerBuildingRuntime {
   ): void {
     if (this.active === nextActive) return;
     this.active = nextActive;
+    this.proxyGroup.visible = nextActive;
     if (!nextActive) {
       this.birdEye = false;
       this.navigateMode = false;
@@ -1319,6 +1370,7 @@ export class PlayerBuildingRuntime {
       roofAttachAnchor: entry.piece.roofAttachAnchor ? { ...entry.piece.roofAttachAnchor } : undefined,
     };
     entry.piece.interactAction = action;
+    this.indexCachesDirty = true;
     this.undoStack.push({ type: 'modify', piece: snapBefore });
     if (this.undoStack.length > 40) this.undoStack.shift();
     this.saveAll();
@@ -1423,6 +1475,10 @@ export class PlayerBuildingRuntime {
       const localMidZ = (0.2 - dims.length) * 0.5;
       entry.proxy.position.x = entry.piece.worldPos[0] + localMidZ * Math.sin(yRad);
       entry.proxy.position.z = entry.piece.worldPos[2] + localMidZ * Math.cos(yRad);
+    }
+    entry.proxy.updateMatrix();
+    if (!entry.mesh.visible) {
+      this.staticBatchDirty = true;
     }
     if (entry.piece.pieceId === 'cottageTurret') {
       this.syncAttachedTurretCaps(entry.piece.id);
@@ -1980,6 +2036,10 @@ export class PlayerBuildingRuntime {
       pzOff = localMidZ * Math.cos(yRad);
     }
     entry.proxy.position.set(newX + pxOff, newY + Math.max(0.25, ph * 0.5), newZ + pzOff);
+    entry.proxy.updateMatrix();
+    if (!entry.mesh.visible) {
+      this.staticBatchDirty = true;
+    }
     if (entry.chimneyWorldPos && def) {
       const topY = (entry.mesh.userData.chimneyTopLocalY as number | undefined) ?? def.footprint[1] + 0.15;
       entry.chimneyWorldPos.set(newX, newY + topY * (entry.piece.scale || 1), newZ);
@@ -2008,12 +2068,18 @@ export class PlayerBuildingRuntime {
 
     const glowMeshes: THREE.Mesh[] = [];
     const lanternLocalOffsets: THREE.Vector3[] = [];
+    const bakedLanterns = mesh.userData.bakedLanternOffsets as THREE.Vector3[] | undefined;
+    if (bakedLanterns && bakedLanterns.length > 0) {
+      for (let i = 0; i < bakedLanterns.length; i++) {
+        lanternLocalOffsets.push(bakedLanterns[i].clone());
+      }
+    }
     const swayNodes: THREE.Object3D[] = [];
     mesh.traverse((child) => {
       if (child.userData?.cottageGlowMesh && (child as THREE.Mesh).isMesh) {
         glowMeshes.push(child as THREE.Mesh);
       }
-      if (child.userData?.isLanternSource) {
+      if (!bakedLanterns && child.userData?.isLanternSource) {
         const lPos = new THREE.Vector3();
         let cur: THREE.Object3D | null = child;
         while (cur && cur !== mesh) {
@@ -2027,6 +2093,9 @@ export class PlayerBuildingRuntime {
       }
     });
     const hearthFireGroup = (mesh.userData.hearthFireGroup as THREE.Group | undefined) ?? null;
+    const spinningWaterwheel = (mesh.userData.spinningWaterwheel as THREE.Object3D | undefined) ?? null;
+    const bellowsPivot = (mesh.userData.bellowsPivot as THREE.Object3D | undefined) ?? null;
+    const fountainStream = (mesh.userData.fountainStream as THREE.Object3D | undefined) ?? null;
 
     let chimneyWorldPos: THREE.Vector3 | null = null;
     if (def.hasChimneySmoke || typeof mesh.userData.chimneyTopLocalY === 'number') {
@@ -2058,6 +2127,7 @@ export class PlayerBuildingRuntime {
       piece.worldPos[2] + pzOff
     );
     entry.proxy.rotation.y = (piece.rotationDeg * Math.PI) / 180;
+    entry.proxy.updateMatrix();
 
     this.piecesGroup.add(mesh);
     entry.mesh = mesh;
@@ -2066,8 +2136,13 @@ export class PlayerBuildingRuntime {
     entry.glowMeshes = glowMeshes;
     entry.lanternLocalOffsets = lanternLocalOffsets;
     entry.hearthFireGroup = hearthFireGroup;
+    entry.spinningWaterwheel = spinningWaterwheel;
+    entry.bellowsPivot = bellowsPivot;
+    entry.fountainStream = fountainStream;
     entry.swayNodes = swayNodes;
     entry.chimneyWorldPos = chimneyWorldPos;
+    this.indexCachesDirty = true;
+    this.staticBatchDirty = true;
   }
 
   private computeRoofAttachmentWorldPose(
@@ -4494,12 +4569,18 @@ export class PlayerBuildingRuntime {
 
     const glowMeshes: THREE.Mesh[] = [];
     const lanternLocalOffsets: THREE.Vector3[] = [];
+    const bakedLanterns = mesh.userData.bakedLanternOffsets as THREE.Vector3[] | undefined;
+    if (bakedLanterns && bakedLanterns.length > 0) {
+      for (let i = 0; i < bakedLanterns.length; i++) {
+        lanternLocalOffsets.push(bakedLanterns[i].clone());
+      }
+    }
     const swayNodes: THREE.Object3D[] = [];
     mesh.traverse((child) => {
       if (child.userData?.cottageGlowMesh && (child as THREE.Mesh).isMesh) {
         glowMeshes.push(child as THREE.Mesh);
       }
-      if (child.userData?.isLanternSource) {
+      if (!bakedLanterns && child.userData?.isLanternSource) {
         const lPos = new THREE.Vector3();
         let cur: THREE.Object3D | null = child;
         while (cur && cur !== mesh) {
@@ -4552,6 +4633,8 @@ export class PlayerBuildingRuntime {
       piece.worldPos[2] + pzOff
     );
     proxy.rotation.y = (piece.rotationDeg * Math.PI) / 180;
+    proxy.matrixAutoUpdate = false;
+    proxy.updateMatrix();
     proxy.userData.playerBuiltPieceId = piece.id;
 
     this.piecesGroup.add(mesh);
@@ -4574,6 +4657,8 @@ export class PlayerBuildingRuntime {
       swayNodes,
       chimneyWorldPos,
     });
+    this.indexCachesDirty = true;
+    this.staticBatchDirty = true;
   }
 
   private removePieceInternal(id: string, refund: boolean, pushUndo: boolean): boolean {
@@ -4600,6 +4685,8 @@ export class PlayerBuildingRuntime {
       this.selectedMoveId = null;
       this.moveGizmoGroup.visible = false;
     }
+    this.indexCachesDirty = true;
+    this.staticBatchDirty = true;
 
     if (refund && this.config.economyMode === 'gatherResources' && def) {
       this.cb.refundResources(def.costs);
@@ -4929,28 +5016,400 @@ export class PlayerBuildingRuntime {
   }
 
   /**
-   * Samples walkable floor & porch step height across all player-built pieces.
+   * Rebuilds flat cached index arrays whenever pieces are added, removed, or edited.
+   * Eliminates per-frame Map traversals and per-call collision array allocations.
+   */
+  private rebuildIndexCaches(): void {
+    this.solidPiecesCache.length = 0;
+    this.walkablePiecesCache.length = 0;
+    this.settlingEntriesCache.length = 0;
+    this.doorEntriesCache.length = 0;
+    this.customGlowEntriesCache.length = 0;
+    this.hearthEntriesCache.length = 0;
+    this.mechanicalEntriesCache.length = 0;
+    this.lanternEntriesCache.length = 0;
+    this.swayEntriesCache.length = 0;
+    this.chimneyEntriesCache.length = 0;
+    this.interactiveEntriesCache.length = 0;
+
+    this.solidSpatialGrid.clear();
+    this.walkableSpatialGrid.clear();
+
+    const cellSz = this.spatialCellSize;
+    const insertSpatial = (
+      grid: Map<number, PlayerBuiltPiece[]>,
+      piece: PlayerBuiltPiece,
+      padRadius: number
+    ) => {
+      const [wx, , wz] = piece.worldPos;
+      const minCX = Math.floor((wx - padRadius) / cellSz);
+      const maxCX = Math.floor((wx + padRadius) / cellSz);
+      const minCZ = Math.floor((wz - padRadius) / cellSz);
+      const maxCZ = Math.floor((wz + padRadius) / cellSz);
+      for (let cx = minCX; cx <= maxCX; cx++) {
+        for (let cz = minCZ; cz <= maxCZ; cz++) {
+          const key = (cx + 16384) * 32768 + (cz + 16384);
+          let bucket = grid.get(key);
+          if (!bucket) {
+            bucket = [];
+            grid.set(key, bucket);
+          }
+          bucket.push(piece);
+        }
+      }
+    };
+
+    this.entries.forEach((entry) => {
+      const def = COTTAGE_PIECE_BY_ID[entry.piece.pieceId];
+      if (!def) return;
+      const s = Math.max(0.4, entry.piece.scale || 1);
+      const effW = entry.piece.customDimensions?.width ?? def.footprint[0];
+      const effD = entry.piece.customDimensions?.length ?? def.footprint[2];
+      const reachR = (effW + effD) * 0.6 * s + 1.6;
+      if (def.isSolid) {
+        this.solidPiecesCache.push(entry.piece);
+        insertSpatial(this.solidSpatialGrid, entry.piece, reachR);
+      }
+      if (def.walkableHeight) {
+        this.walkablePiecesCache.push(entry.piece);
+        insertSpatial(this.walkableSpatialGrid, entry.piece, reachR);
+      }
+      if (entry.settleT < 1) this.settlingEntriesCache.push(entry);
+      if (def.isDoor || def.interactAction === 'toggleShutter') this.doorEntriesCache.push(entry);
+      if (entry.hearthFireGroup) this.hearthEntriesCache.push(entry);
+      if (entry.spinningWaterwheel || entry.bellowsPivot || entry.fountainStream) {
+        this.mechanicalEntriesCache.push(entry);
+      }
+      if (entry.lanternLocalOffsets.length > 0) this.lanternEntriesCache.push(entry);
+      if (entry.swayNodes.length > 0) this.swayEntriesCache.push(entry);
+      if (entry.chimneyWorldPos) this.chimneyEntriesCache.push(entry);
+      if (this.getEffectiveInteractAction(entry.piece) !== 'none') {
+        this.interactiveEntriesCache.push(entry);
+      }
+      // Track only entries with non-pooled custom glow meshes (hearths, forge coals, glowing potions)
+      for (let g = 0; g < entry.glowMeshes.length; g++) {
+        const m = entry.glowMeshes[g].material as THREE.Material | undefined;
+        if (!m?.userData?.isPooledNightGlow) {
+          this.customGlowEntriesCache.push(entry);
+          break;
+        }
+      }
+    });
+    this.indexCachesDirty = false;
+    this._lightScanAccum = 99;
+  }
+
+  private isEntryEditableOrSettling(entry: PlacedEntry): boolean {
+    if (entry.settleT < 1) return true;
+    const selMove = this.selectedMoveId;
+    const selRoof = this.selectedRoofId;
+    if (entry.piece.id === selMove || entry.piece.id === selRoof) return true;
+    if (
+      selMove &&
+      (entry.piece.attachedToRoofId === selMove || entry.piece.attachedToTurretId === selMove)
+    ) {
+      return true;
+    }
+    if (
+      selRoof &&
+      (entry.piece.attachedToRoofId === selRoof || entry.piece.attachedToTurretId === selRoof)
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  private collectProtectedAnimatedRoots(entry: PlacedEntry): Set<THREE.Object3D> {
+    const protectedRoots = new Set<THREE.Object3D>();
+    const dc = entry.mesh.userData.doorControl as DoorAnimationControl | undefined;
+    if (dc) {
+      if (dc.pivotLeft) protectedRoots.add(dc.pivotLeft);
+      if (dc.pivotRight) protectedRoots.add(dc.pivotRight);
+      if (dc.slidingLeaf) protectedRoots.add(dc.slidingLeaf);
+    }
+    if (entry.hearthFireGroup) protectedRoots.add(entry.hearthFireGroup);
+    if (entry.spinningWaterwheel) protectedRoots.add(entry.spinningWaterwheel);
+    if (entry.bellowsPivot) protectedRoots.add(entry.bellowsPivot);
+    if (entry.fountainStream) protectedRoots.add(entry.fountainStream);
+    for (let i = 0; i < entry.swayNodes.length; i++) {
+      protectedRoots.add(entry.swayNodes[i]);
+    }
+    for (let i = 0; i < entry.glowMeshes.length; i++) {
+      const gm = entry.glowMeshes[i];
+      const m = gm.material as THREE.Material | undefined;
+      if (!m?.userData?.isPooledNightGlow) {
+        protectedRoots.add(gm);
+      }
+    }
+    entry.mesh.traverse((child) => {
+      if (child !== entry.mesh && child.userData?.isStylizedVfx) {
+        protectedRoots.add(child);
+      }
+    });
+    return protectedRoots;
+  }
+
+  private clearStaticBatch(): void {
+    for (let i = 0; i < this.hiddenBatchedMeshes.length; i++) {
+      this.hiddenBatchedMeshes[i].visible = true;
+    }
+    this.hiddenBatchedMeshes.length = 0;
+    for (let i = this.staticBatchGroup.children.length - 1; i >= 0; i--) {
+      const ch = this.staticBatchGroup.children[i] as THREE.Mesh;
+      if (ch.geometry) ch.geometry.dispose();
+      this.staticBatchGroup.remove(ch);
+    }
+  }
+
+  /**
+   * Merges all static village geometry (including static frames/walls of doors, shuttered windows,
+   * flowerbox windows, hearths, mills, and trees) into ~18-30 world-space draw calls grouped by
+   * visual PBR material signature & shadow flags, while leaving animated pivots and selected pieces live.
+   */
+  private rebuildStaticBatch(): void {
+    this.clearStaticBatch();
+    this.lastBatchedEditKey = `${this.selectedMoveId ?? ''}|${this.selectedRoofId ?? ''}`;
+    this.staticBatchDirty = false;
+
+    this.rootGroup.updateMatrixWorld(true);
+    const invBatch = this.staticBatchGroup.matrixWorld.clone().invert();
+    const relMatrix = new THREE.Matrix4();
+
+    interface GlobalBucket {
+      mat: THREE.Material;
+      castShadow: boolean;
+      receiveShadow: boolean;
+      renderOrder: number;
+      geos: THREE.BufferGeometry[];
+    }
+    const buckets = new Map<string, GlobalBucket>();
+    const matIds = new WeakMap<THREE.Material, number>();
+    let nextMatId = 1;
+    const getMatId = (m: THREE.Material) => {
+      let id = matIds.get(m);
+      if (!id) {
+        id = nextMatId++;
+        matIds.set(m, id);
+      }
+      return id;
+    };
+
+    const getVisualMatSignature = (m: THREE.Material): string => {
+      if (m instanceof THREE.MeshStandardMaterial) {
+        const mapId = m.map?.uuid ?? '';
+        const normId = m.normalMap?.uuid ?? '';
+        const bumpId = m.bumpMap?.uuid ?? '';
+        const roughId = m.roughnessMap?.uuid ?? '';
+        const alphaId = m.alphaMap?.uuid ?? '';
+        const emMapId = m.emissiveMap?.uuid ?? '';
+        const rQ = Math.round(m.roughness * 10);
+        const mQ = Math.round(m.metalness * 10);
+        const eQ = Math.round(m.emissiveIntensity * 10);
+        const opQ = Math.round(m.opacity * 20);
+        const glowTag = m.userData?.isPooledNightGlow
+          ? `g${m.userData.glowPhaseBucket ?? 0}`
+          : '';
+        return `std|${mapId}|${normId}|${bumpId}|${roughId}|${alphaId}|${emMapId}|${m.color.getHexString()}|${
+          m.vertexColors ? 1 : 0
+        }|${rQ}|${mQ}|${m.emissive.getHexString()}|${eQ}|${m.side}|${m.transparent ? 1 : 0}|${opQ}|${
+          m.depthWrite ? 1 : 0
+        }|${glowTag}`;
+      }
+      return `ref|${getMatId(m)}`;
+    };
+
+    this.entries.forEach((entry) => {
+      if (this.isEntryEditableOrSettling(entry)) {
+        entry.mesh.visible = true;
+        return;
+      }
+
+      const protectedRoots = this.collectProtectedAnimatedRoots(entry);
+      const batchWholeEntry = protectedRoots.size === 0;
+      const isInsideProtected = (obj: THREE.Object3D): boolean => {
+        let cur: THREE.Object3D | null = obj;
+        while (cur && cur !== entry.mesh) {
+          if (protectedRoots.has(cur)) return true;
+          cur = cur.parent;
+        }
+        return false;
+      };
+
+      entry.mesh.visible = true;
+      entry.mesh.updateMatrixWorld(true);
+      if (batchWholeEntry) {
+        entry.mesh.visible = false;
+      }
+
+      entry.mesh.traverse((child) => {
+        const mesh = child as THREE.Mesh;
+        if (!mesh.isMesh || Array.isArray(mesh.material) || !mesh.material || !mesh.geometry) return;
+        if (!batchWholeEntry && isInsideProtected(mesh)) return;
+        const posAttr = mesh.geometry.getAttribute('position');
+        if (!posAttr || posAttr.count === 0) return;
+
+        if (!batchWholeEntry) {
+          mesh.visible = false;
+          this.hiddenBatchedMeshes.push(mesh);
+        }
+
+        const g = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
+        relMatrix.multiplyMatrices(invBatch, mesh.matrixWorld);
+        g.applyMatrix4(relMatrix);
+
+        // Flip winding if matrix has negative determinant so normals stay outward
+        if (relMatrix.determinant() < 0) {
+          const p = g.getAttribute('position');
+          for (let i = 0; i + 2 < p.count; i += 3) {
+            const x1 = p.getX(i + 1), y1 = p.getY(i + 1), z1 = p.getZ(i + 1);
+            p.setXYZ(i + 1, p.getX(i + 2), p.getY(i + 2), p.getZ(i + 2));
+            p.setXYZ(i + 2, x1, y1, z1);
+          }
+          p.needsUpdate = true;
+          g.deleteAttribute('normal');
+        }
+
+        const srcMat = mesh.material;
+        const canBakeUntexturedPbr =
+          srcMat instanceof THREE.MeshStandardMaterial &&
+          !srcMat.userData?.isPooledNightGlow &&
+          !srcMat.transparent &&
+          !srcMat.map &&
+          !srcMat.normalMap &&
+          !srcMat.bumpMap &&
+          !srcMat.roughnessMap &&
+          !srcMat.alphaMap &&
+          !srcMat.emissiveMap;
+
+        let targetMat: THREE.Material = srcMat;
+        const vCount = g.getAttribute('position').count;
+        if (canBakeUntexturedPbr) {
+          targetMat = getSharedVertexColorMaterialFor(
+            srcMat.roughness,
+            srcMat.metalness,
+            srcMat.emissive.getHex(),
+            srcMat.emissiveIntensity,
+            srcMat.side
+          );
+          const existingColor = g.getAttribute('color') as THREE.BufferAttribute | undefined;
+          const colors = new Float32Array(vCount * 3);
+          const cr = srcMat.color.r;
+          const cg = srcMat.color.g;
+          const cb = srcMat.color.b;
+          if (existingColor && srcMat.vertexColors) {
+            for (let vi = 0; vi < vCount; vi++) {
+              colors[vi * 3] = existingColor.getX(vi) * cr;
+              colors[vi * 3 + 1] = existingColor.getY(vi) * cg;
+              colors[vi * 3 + 2] = existingColor.getZ(vi) * cb;
+            }
+          } else {
+            for (let vi = 0; vi < vCount; vi++) {
+              colors[vi * 3] = cr;
+              colors[vi * 3 + 1] = cg;
+              colors[vi * 3 + 2] = cb;
+            }
+          }
+          g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+        }
+
+        const hasColor = Boolean(g.getAttribute('color'));
+        for (const attrName of Object.keys(g.attributes)) {
+          if (
+            attrName !== 'position' &&
+            attrName !== 'normal' &&
+            attrName !== 'uv' &&
+            !(hasColor && attrName === 'color')
+          ) {
+            g.deleteAttribute(attrName);
+          }
+        }
+        if (!g.getAttribute('normal')) g.computeVertexNormals();
+        if (!g.getAttribute('uv')) {
+          g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(vCount * 2), 2));
+        }
+
+        const bKey = `${getVisualMatSignature(targetMat)}|${mesh.castShadow ? 1 : 0}|${
+          mesh.receiveShadow ? 1 : 0
+        }|${mesh.renderOrder || 0}|${hasColor ? 1 : 0}`;
+        let bucket = buckets.get(bKey);
+        if (!bucket) {
+          bucket = {
+            mat: targetMat,
+            castShadow: mesh.castShadow,
+            receiveShadow: mesh.receiveShadow,
+            renderOrder: mesh.renderOrder || 0,
+            geos: [],
+          };
+          buckets.set(bKey, bucket);
+        }
+        bucket.geos.push(g);
+      });
+    });
+
+    buckets.forEach((bucket) => {
+      if (bucket.geos.length === 0) return;
+      const merged = bucket.geos.length === 1 ? bucket.geos[0] : mergeGeometries(bucket.geos, false);
+      if (bucket.geos.length > 1) {
+        for (let i = 0; i < bucket.geos.length; i++) bucket.geos[i].dispose();
+      }
+      if (!merged) return;
+      merged.computeBoundingSphere();
+      merged.computeBoundingBox();
+      const batchMesh = new THREE.Mesh(merged, bucket.mat);
+      batchMesh.castShadow = bucket.castShadow;
+      batchMesh.receiveShadow = bucket.receiveShadow;
+      batchMesh.renderOrder = bucket.renderOrder;
+      batchMesh.matrixAutoUpdate = false;
+      batchMesh.updateMatrix();
+      this.staticBatchGroup.add(batchMesh);
+    });
+  }
+
+  /**
+   * Builds the initial village static batch upfront before WebGPU shader precompilation
+   * so Frame 1 incurs zero pipeline-compile or geometry-merge hitches.
+   */
+  public ensureStaticBatchReady(): void {
+    if (this.staticBatchDirty) {
+      this.rebuildStaticBatch();
+    }
+  }
+
+  /**
+   * Samples walkable floor & porch step height across nearby player-built pieces via 2D spatial hash.
    */
   public sampleSurfaceY(actorX: number, actorZ: number, actorY: number): number | null {
+    if (this.indexCachesDirty) this.rebuildIndexCaches();
+    if (this.walkablePiecesCache.length === 0) return null;
+    const cx = Math.floor(actorX / this.spatialCellSize);
+    const cz = Math.floor(actorZ / this.spatialCellSize);
+    const key = (cx + 16384) * 32768 + (cz + 16384);
+    const bucket = this.walkableSpatialGrid.get(key);
+    if (!bucket || bucket.length === 0) return null;
     let bestY: number | null = null;
-    this.entries.forEach((entry) => {
-      const sy = samplePlayerPieceSurfaceY(entry.piece, actorX, actorZ, actorY);
+    for (let i = 0; i < bucket.length; i++) {
+      const sy = samplePlayerPieceSurfaceY(bucket[i], actorX, actorZ, actorY);
       if (sy !== null && (bestY === null || sy > bestY)) {
         bestY = sy;
       }
-    });
+    }
     return bestY;
   }
 
   /**
-   * Resolves horizontal player collision against player-built walls, turrets,
-   * picket fences, and closed doors/gates.
+   * Resolves horizontal player collision against nearby player-built walls, turrets,
+   * picket fences, and closed doors/gates via 2D spatial hash.
    */
   public resolveCollision(x: number, z: number, y: number, radius: number): [number, number] {
-    if (this.entries.size === 0) return [x, z];
-    const pieces: PlayerBuiltPiece[] = [];
-    this.entries.forEach((e) => pieces.push(e.piece));
-    return resolvePlayerPiecesCollision(pieces, x, z, y, radius, this.openedDoors);
+    if (this.indexCachesDirty) this.rebuildIndexCaches();
+    if (this.solidPiecesCache.length === 0) return [x, z];
+    const cx = Math.floor(x / this.spatialCellSize);
+    const cz = Math.floor(z / this.spatialCellSize);
+    const key = (cx + 16384) * 32768 + (cz + 16384);
+    const primary = this.solidSpatialGrid.get(key);
+    if (!primary || primary.length === 0) return [x, z];
+    // Fast path: center cell already includes all pieces whose padded reach overlaps this cell
+    return resolvePlayerPiecesCollision(primary, x, z, y, radius, this.openedDoors);
   }
 
   /**
@@ -4962,17 +5421,20 @@ export class PlayerBuildingRuntime {
     heroY: number,
     heroZ: number
   ): InteractivePieceTarget | null {
+    if (this.indexCachesDirty) this.rebuildIndexCaches();
     let bestScore = Infinity;
     let found: InteractivePieceTarget | null = null;
 
-    this.entries.forEach((e) => {
+    const interactives = this.interactiveEntriesCache;
+    for (let i = 0; i < interactives.length; i++) {
+      const e = interactives[i];
       const def = COTTAGE_PIECE_BY_ID[e.piece.pieceId];
-      if (!def) return;
+      if (!def) continue;
       const action = this.getEffectiveInteractAction(e.piece);
-      if (action === 'none') return;
+      if (action === 'none') continue;
 
       const [wx, wy, wz] = e.piece.worldPos;
-      if (Math.abs(heroY - wy) > 2.25) return;
+      if (Math.abs(heroY - wy) > 2.25) continue;
 
       const s = Math.max(0.4, e.piece.scale || 1);
       const maxRange =
@@ -4980,7 +5442,7 @@ export class PlayerBuildingRuntime {
       const dx = heroX - wx;
       const dz = heroZ - wz;
       const d = Math.hypot(dx, dz);
-      if (d > maxRange) return;
+      if (d > maxRange) continue;
 
       const yaw = (e.piece.rotationDeg * Math.PI) / 180;
       const cos = Math.cos(yaw);
@@ -5053,7 +5515,7 @@ export class PlayerBuildingRuntime {
           facingYaw,
         };
       }
-    });
+    }
 
     return found;
   }
@@ -5062,11 +5524,14 @@ export class PlayerBuildingRuntime {
    * Finds nearest interactive player-built door, Hobbit door, or picket garden gate.
    */
   public findNearestDoor(heroX: number, heroZ: number): { id: string; label: string; isOpen: boolean } | null {
+    if (this.indexCachesDirty) this.rebuildIndexCaches();
     let bestDist = 2.45;
     let found: { id: string; label: string; isOpen: boolean } | null = null;
-    this.entries.forEach((e) => {
+    const doors = this.doorEntriesCache;
+    for (let i = 0; i < doors.length; i++) {
+      const e = doors[i];
       const def = COTTAGE_PIECE_BY_ID[e.piece.pieceId];
-      if (!def || !def.isDoor) return;
+      if (!def || !def.isDoor) continue;
       const d = Math.hypot(heroX - e.piece.worldPos[0], heroZ - e.piece.worldPos[2]);
       if (d < bestDist) {
         bestDist = d;
@@ -5077,7 +5542,7 @@ export class PlayerBuildingRuntime {
           isOpen,
         };
       }
-    });
+    }
     return found;
   }
 
@@ -5164,9 +5629,22 @@ export class PlayerBuildingRuntime {
   ): void {
     const safeDt = Math.min(dt, 0.05);
 
+    // 0. Keep cached index arrays & static world batch synchronized
+    if (this.indexCachesDirty) {
+      this.rebuildIndexCaches();
+    }
+    const editKey = `${this.selectedMoveId ?? ''}|${this.selectedRoofId ?? ''}`;
+    if (editKey !== this.lastBatchedEditKey) {
+      this.staticBatchDirty = true;
+    }
+    if (this.staticBatchDirty) {
+      this.rebuildStaticBatch();
+    }
+
     // 1. Detect if hero is inside a roofed cottage (with exit hysteresis & vertical containment)
     let nextInsideCluster: PlayerCottageCluster | null = null;
-    for (const c of this.clusters) {
+    for (let ci = 0; ci < this.clusters.length; ci++) {
+      const c = this.clusters[ci];
       if (c.roofPieceIds.length === 0) continue;
       const pad = this.insideClusterId === c.id ? 0.18 : -0.22;
       const ceilY = c.ceilingY ?? c.floorY + 2.2;
@@ -5201,78 +5679,90 @@ export class PlayerBuildingRuntime {
       nightLampFactor = 1 - THREE.MathUtils.smoothstep(hr, 5.4, 7.0);
     }
 
+    // Update all shared pooled lantern & transparent window materials once in O(1)
+    updatePooledCottageGlowMaterials(elapsed, nightLampFactor);
+
     // Constant fire in fireplaces during Fall & Winter; unlit during Spring & Summer
     const isHearthLitSeason = activeSeason === 'fall' || activeSeason === 'winter';
 
-    // Reset pooled lamp/hearth distance slots
-    for (let li = 0; li < this._lampCandidates.length; li++) {
-      this._lampCandidates[li].distSq = Infinity;
-    }
-    for (let hi = 0; hi < this._hearthCandidates.length; hi++) {
-      this._hearthCandidates[hi].distSq = Infinity;
+    // Throttle village-wide nearest lantern & hearth spatial selection (~7Hz or on 0.75m hero move)
+    this._lightScanAccum += safeDt;
+    const heroLightDx = heroX - this._lightScanHeroX;
+    const heroLightDz = heroZ - this._lightScanHeroZ;
+    const shouldRescanLights =
+      this._lightScanAccum >= 0.14 ||
+      Number.isNaN(this._lightScanHeroX) ||
+      heroLightDx * heroLightDx + heroLightDz * heroLightDz > 0.56;
+    if (shouldRescanLights) {
+      this._lightScanAccum = 0;
+      this._lightScanHeroX = heroX;
+      this._lightScanHeroZ = heroZ;
+      for (let li = 0; li < this._lampCandidates.length; li++) {
+        this._lampCandidates[li].distSq = Infinity;
+      }
+      for (let hi = 0; hi < this._hearthCandidates.length; hi++) {
+        this._hearthCandidates[hi].distSq = Infinity;
+      }
     }
 
-    // 2. Update placed pieces (settle animation, doors, roofs, lamps/windows, hearths, sway)
-    this.entries.forEach((entry) => {
-      const def = COTTAGE_PIECE_BY_ID[entry.piece.pieceId];
-      if (!def) return;
-
-      // Elastic placement settle
+    // 2a. Elastic placement settle (only newly placed pieces)
+    let finishedAnySettle = false;
+    for (let i = 0; i < this.settlingEntriesCache.length; i++) {
+      const entry = this.settlingEntriesCache[i];
       if (entry.settleT < 1) {
         entry.settleT = Math.min(1, entry.settleT + safeDt * 4.6);
         const s = 1 - Math.pow(1 - entry.settleT, 3);
         const overshoot = Math.sin(entry.settleT * Math.PI) * 0.055;
         entry.mesh.scale.setScalar((0.86 + 0.14 * s + overshoot) * (entry.piece.scale || 1));
-      }
-
-      // Interactive hinged doors & picket garden gates
-      if (def.isDoor) {
-        applyDoorOpenAnimation(entry.mesh, this.openedDoors.has(entry.piece.id), safeDt);
-      }
-
-      // Always keep roofs, dormers & chimneys 100% intact and solid (closer interior camera handles indoor view!)
-      if (def.isRoof || entry.piece.attachedToRoofId) {
-        if (!entry.mesh.visible || entry.roofFade > 0) {
-          entry.roofFade = 0;
-          entry.mesh.visible = true;
-          entry.mesh.position.y = entry.baseY;
-          entry.mesh.traverse((child) => {
-            const m = child as THREE.Mesh;
-            if (!m.isMesh || !m.material) return;
-            if (m.userData?.isTransparentGlass) return;
-            const mats = Array.isArray(m.material) ? m.material : [m.material];
-            for (const mat of mats) {
-              const std = mat as THREE.MeshStandardMaterial;
-              std.transparent = false;
-              std.opacity = 1;
-              std.depthWrite = true;
-            }
-          });
+        if (entry.settleT >= 1) {
+          entry.mesh.scale.setScalar(entry.piece.scale || 1);
+          finishedAnySettle = true;
         }
       }
+    }
+    if (finishedAnySettle) {
+      this.indexCachesDirty = true;
+      this.staticBatchDirty = true;
+    }
 
-      // Sunset/night-only lanterns, candles & glowing window panes; season-driven hearth embers
-      if (entry.glowMeshes.length > 0) {
-        const flicker = 0.94 + Math.sin(elapsed * 4.2 + entry.piece.worldPos[0]) * 0.06;
-        for (let g = 0; g < entry.glowMeshes.length; g++) {
-          const gm = entry.glowMeshes[g];
-          const std = gm.material as THREE.MeshStandardMaterial;
-          const baseGlow = (gm.userData.baseGlowIntensity as number | undefined) ?? 0.85;
-          if (gm.userData.isHearthGlow) {
-            std.emissiveIntensity = isHearthLitSeason
-              ? baseGlow * (0.9 + Math.sin(elapsed * 11 + entry.piece.worldPos[2]) * 0.14)
-              : 0;
-          } else {
-            std.emissiveIntensity = baseGlow * nightLampFactor * 1.45 * flicker;
-          }
+    // 2b. Interactive hinged doors, picket/rustic gates, & opening window shutters
+    for (let i = 0; i < this.doorEntriesCache.length; i++) {
+      const entry = this.doorEntriesCache[i];
+      applyDoorOpenAnimation(entry.mesh, this.openedDoors.has(entry.piece.id), safeDt);
+    }
+
+    // 2c. Custom non-pooled emissive glow meshes (hearth embers, forge coals, apothecary flasks, bakery oven)
+    for (let i = 0; i < this.customGlowEntriesCache.length; i++) {
+      const entry = this.customGlowEntriesCache[i];
+      const flicker = 0.94 + Math.sin(elapsed * 4.2 + entry.piece.worldPos[0]) * 0.06;
+      for (let g = 0; g < entry.glowMeshes.length; g++) {
+        const gm = entry.glowMeshes[g];
+        const std = gm.material as THREE.MeshStandardMaterial;
+        if (std.userData?.isPooledNightGlow) continue;
+        const baseGlow = (gm.userData.baseGlowIntensity as number | undefined) ?? 0.85;
+        if (gm.userData.isHearthGlow) {
+          std.emissiveIntensity = isHearthLitSeason
+            ? baseGlow * (0.9 + Math.sin(elapsed * 11 + entry.piece.worldPos[2]) * 0.14)
+            : 0;
+        } else {
+          std.emissiveIntensity = baseGlow * nightLampFactor * 1.45 * flicker;
         }
       }
+    }
 
-      // Seasonal fireplace flames
-      if (entry.hearthFireGroup) {
-        entry.hearthFireGroup.visible = isHearthLitSeason;
-        if (isHearthLitSeason) {
-          const tongues = entry.hearthFireGroup.children;
+    // 2d. Seasonal fireplace flames & closest hearth PointLights
+    for (let i = 0; i < this.hearthEntriesCache.length; i++) {
+      const entry = this.hearthEntriesCache[i];
+      const fireGrp = entry.hearthFireGroup;
+      if (!fireGrp) continue;
+      fireGrp.visible = isHearthLitSeason;
+      if (isHearthLitSeason) {
+        const [hx, hy, hz] = entry.piece.worldPos;
+        const dxH = hx - heroX;
+        const dzH = hz - heroZ;
+        const dHearthSq = dxH * dxH + dzH * dzH;
+        if (dHearthSq < 2500 && !fireGrp.userData?.gpuAnimatedFire) {
+          const tongues = fireGrp.children;
           for (let ti = 0; ti < tongues.length; ti++) {
             const tMesh = tongues[ti];
             const phase = (tMesh.userData.flamePhase as number | undefined) ?? ti * 1.3;
@@ -5287,8 +5777,8 @@ export class PlayerBuildingRuntime {
             tMesh.position.y = baseY + flickB * 0.025;
             tMesh.rotation.z = flickA * 0.09;
           }
-          // Track closest lit hearths for pooled warm firelight
-          const [hx, hy, hz] = entry.piece.worldPos;
+        }
+        if (shouldRescanLights && dHearthSq < 2500) {
           const hYaw = (entry.piece.rotationDeg * Math.PI) / 180;
           const hs = Math.max(0.4, entry.piece.scale || 1);
           const lx = hx + 0.56 * Math.sin(hYaw) * hs;
@@ -5311,23 +5801,31 @@ export class PlayerBuildingRuntime {
           }
         }
       }
+    }
 
-      // Living town mechanical animations: overshot watermill wheel, blacksmith bellows, town fountain stream
+    // 2e. Living town mechanical animations: overshot watermill wheel, blacksmith bellows, town fountain stream
+    for (let i = 0; i < this.mechanicalEntriesCache.length; i++) {
+      const entry = this.mechanicalEntriesCache[i];
       if (entry.spinningWaterwheel) {
         entry.spinningWaterwheel.rotation.x += safeDt * 1.15;
       }
       if (entry.bellowsPivot) {
         entry.bellowsPivot.rotation.x = Math.sin(elapsed * 2.6 + entry.piece.worldPos[0]) * 0.14;
       }
-      if (entry.fountainStream) {
+      if (entry.fountainStream && !entry.fountainStream.userData?.gpuAnimatedFountain) {
         const pulse = 0.94 + Math.sin(elapsed * 6.4) * 0.08;
         entry.fountainStream.scale.set(pulse, 0.92 + Math.cos(elapsed * 7.8) * 0.1, pulse);
         entry.fountainStream.rotation.y += safeDt * 0.45;
       }
+    }
 
-      // Track closest active dusk/night lanterns for pooled PointLights
-      if (nightLampFactor > 0.02 && entry.lanternLocalOffsets.length > 0) {
+    // 2f. Track closest active dusk/night lanterns for pooled PointLights (throttled spatial rescan)
+    if (shouldRescanLights && nightLampFactor > 0.02) {
+      for (let i = 0; i < this.lanternEntriesCache.length; i++) {
+        const entry = this.lanternEntriesCache[i];
         const [px, py, pz] = entry.piece.worldPos;
+        const dCenterSq = (px - heroX) * (px - heroX) + (pz - heroZ) * (pz - heroZ);
+        if (dCenterSq > 2025) continue;
         const pYaw = (entry.piece.rotationDeg * Math.PI) / 180;
         const cos = Math.cos(pYaw);
         const sin = Math.sin(pYaw);
@@ -5355,16 +5853,23 @@ export class PlayerBuildingRuntime {
           }
         }
       }
+    }
 
-      // Gentle breeze sway on wildflowers & climbing ivy
+    // 2g. Gentle breeze sway on wildflowers, window boxes & climbing ivy (only within 48m of hero)
+    const swayAmp = 0.03 + windStrength * 0.045;
+    for (let i = 0; i < this.swayEntriesCache.length; i++) {
+      const entry = this.swayEntriesCache[i];
+      const [sx, , sz] = entry.piece.worldPos;
+      const dx = sx - heroX;
+      const dz = sz - heroZ;
+      if (dx * dx + dz * dz > 2304) continue;
       for (let s = 0; s < entry.swayNodes.length; s++) {
         const node = entry.swayNodes[s];
         const phase = (node.userData.swayPhase as number | undefined) ?? 0;
-        const amp = 0.03 + windStrength * 0.045;
-        node.rotation.z = Math.sin(elapsed * 1.9 + phase) * amp;
-        node.rotation.x = Math.cos(elapsed * 1.4 + phase * 0.7) * amp * 0.6;
+        node.rotation.z = Math.sin(elapsed * 1.9 + phase) * swayAmp;
+        node.rotation.x = Math.cos(elapsed * 1.4 + phase * 0.7) * swayAmp * 0.6;
       }
-    });
+    }
 
     // Apply pooled PointLights cleanly
     for (let li = 0; li < this.lampLightPool.length; li++) {
@@ -5394,15 +5899,14 @@ export class PlayerBuildingRuntime {
     if (this.smokeEmitAccum >= 0.42) {
       this.smokeEmitAccum = 0;
       if (isHearthLitSeason) {
-        this.entries.forEach((entry) => {
-          if (!entry.chimneyWorldPos) return;
-          this.emitSmokePuff(
-            entry.chimneyWorldPos.x,
-            entry.chimneyWorldPos.y,
-            entry.chimneyWorldPos.z,
-            windStrength
-          );
-        });
+        for (let i = 0; i < this.chimneyEntriesCache.length; i++) {
+          const cPos = this.chimneyEntriesCache[i].chimneyWorldPos;
+          if (!cPos) continue;
+          const dx = cPos.x - heroX;
+          const dz = cPos.z - heroZ;
+          if (dx * dx + dz * dz > 3600) continue;
+          this.emitSmokePuff(cPos.x, cPos.y, cPos.z, windStrength);
+        }
       }
     }
 
@@ -5445,10 +5949,15 @@ export class PlayerBuildingRuntime {
 
     // 5. Animate friendly Woodland Villagers strolling their yards & waving at hero
     this.residents.forEach((res) => {
-      const distHero = Math.hypot(heroX - res.x, heroZ - res.z);
-      if (distHero < 3.4) {
+      const dxHero = heroX - res.x;
+      const dzHero = heroZ - res.z;
+      const distHeroSq = dxHero * dxHero + dzHero * dzHero;
+      const isFar = distHeroSq > 1156; // > 34m away: skip heavy collision/surface checks
+
+      let movedResident = false;
+      if (distHeroSq < 11.56) {
         // Turn gently toward hero and wave warmly
-        const targetYaw = Math.atan2(heroX - res.x, heroZ - res.z);
+        const targetYaw = Math.atan2(dxHero, dzHero);
         res.yaw = this.dampAngle(res.yaw, targetYaw, 6, safeDt);
         res.waveFactor = THREE.MathUtils.damp(res.waveFactor, 1, 8, safeDt);
       } else {
@@ -5467,9 +5976,15 @@ export class PlayerBuildingRuntime {
             const step = Math.min(dist, 0.95 * safeDt);
             const nx = res.x + (dx / dist) * step;
             const nz = res.z + (dz / dist) * step;
-            const [rx, rz] = this.resolveCollision(nx, nz, res.y, 0.38);
-            res.x = rx;
-            res.z = rz;
+            if (isFar) {
+              res.x = nx;
+              res.z = nz;
+            } else {
+              const [rx, rz] = this.resolveCollision(nx, nz, res.y, 0.38);
+              res.x = rx;
+              res.z = rz;
+            }
+            movedResident = true;
             const targetYaw = Math.atan2(dx, dz);
             res.yaw = this.dampAngle(res.yaw, targetYaw, 5.5, safeDt);
             res.walkPhase += safeDt * 5.2;
@@ -5477,9 +5992,11 @@ export class PlayerBuildingRuntime {
         }
       }
 
-      const gy = this.cb.sampleGroundY(res.x, res.z);
-      const sy = this.sampleSurfaceY(res.x, res.z, gy + 0.6);
-      res.y = sy !== null ? Math.max(gy, sy) : gy;
+      if (!isFar && movedResident) {
+        const gy = this.cb.sampleGroundY(res.x, res.z);
+        const sy = this.sampleSurfaceY(res.x, res.z, gy + 0.6);
+        res.y = sy !== null ? Math.max(gy, sy) : gy;
+      }
       res.root.position.set(res.x, res.y, res.z);
       res.root.rotation.y = res.yaw;
 
@@ -5638,6 +6155,7 @@ export class PlayerBuildingRuntime {
   }
 
   public dispose(): void {
+    this.clearStaticBatch();
     this.entries.forEach((entry) => {
       disposeObject3D(entry.mesh);
       entry.proxy.geometry.dispose();

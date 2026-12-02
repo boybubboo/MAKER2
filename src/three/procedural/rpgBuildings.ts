@@ -15,6 +15,10 @@ import {
   isStoneArchBridgeEntity,
   type WalkInBuildingSpec,
 } from '../../utils/terrain';
+import {
+  createSoftVolumetricLightPoolMesh,
+  createStylizedLanternHaloMesh,
+} from '../stylizedVfxMaterials';
 
 export function buildRpgRewardCardsShrineMesh(entity: LevelEntity): THREE.Group {
   const root = new THREE.Group();
@@ -422,13 +426,6 @@ export function buildWalkInBuildingMesh(entity: LevelEntity, spec: WalkInBuildin
   root.add(frontDoorPivot);
 
   // 4. Interior Wall Lanterns & Framed Wall Pictures (for ALL walk-in buildings)
-  const coneMat = new THREE.MeshBasicMaterial({
-    color: isScifi ? '#38BDF8' : '#FFCC66',
-    transparent: true,
-    opacity: 0.11,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-  });
   const addWallLantern = (lx: number, ly: number, lz: number) => {
     const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.12, 0.24), ironMat);
     bracket.position.set(lx, ly + 0.14, lz);
@@ -436,9 +433,11 @@ export function buildWalkInBuildingMesh(entity: LevelEntity, spec: WalkInBuildin
     lantern.position.set(lx, ly, lz);
     const cap = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.12, 6), ironMat);
     cap.position.set(lx, ly + 0.18, lz);
-    const cone = new THREE.Mesh(new THREE.ConeGeometry(1.55, 2.2, 14, 1, true), coneMat);
-    cone.position.set(lx, ly - 1.05, lz);
-    root.add(bracket, lantern, cap, cone);
+    const halo = createStylizedLanternHaloMesh(0.46, false);
+    halo.position.set(lx, ly, lz);
+    const lightPool = createSoftVolumetricLightPoolMesh(0.18, 1.38, 2.15, false);
+    lightPool.position.set(lx, ly - 1.05, lz);
+    root.add(bracket, lantern, cap, halo, lightPool);
   };
   addWallLantern(-halfW + 0.32, floorY + wallH * 0.68, -halfD * 0.45);
   addWallLantern(-halfW + 0.32, floorY + wallH * 0.68, halfD * 0.45);
@@ -1152,17 +1151,12 @@ export function buildRpgCustomPropOrBuildingMesh(entity: LevelEntity): THREE.Gro
     const lanternCap = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.16, 6), ironMat);
     lanternCap.position.set(0.84, 2.86, 0);
 
-    const coneMat = new THREE.MeshBasicMaterial({
-      color: '#FFCC66',
-      transparent: true,
-      opacity: 0.13,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
-    const lightCone = new THREE.Mesh(new THREE.ConeGeometry(1.65, 2.6, 16, 1, true), coneMat);
-    lightCone.position.set(0.84, 1.3, 0);
+    const lightPool = createSoftVolumetricLightPoolMesh(0.22, 1.55, 2.55, false);
+    lightPool.position.set(0.84, 1.32, 0);
+    const lanternHalo = createStylizedLanternHaloMesh(0.56, false);
+    lanternHalo.position.set(0.84, 2.62, 0);
 
-    root.add(plinth, post, crossArm, brace, chain, lanternCage, lanternCap, lightCone);
+    root.add(plinth, post, crossArm, brace, chain, lanternCage, lanternCap, lanternHalo, lightPool);
     return root;
   }
 

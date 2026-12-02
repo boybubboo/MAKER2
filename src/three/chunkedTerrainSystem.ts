@@ -630,8 +630,9 @@ export class ChunkedTerrainSystem {
     }
 
     chunk.centerY = (minY + maxY) * 0.5;
-    // Only chunks with meaningful vertical relief (mountains/cliffs) need to cast terrain shadows into CSM
-    chunk.mesh.castShadow = !isWorldMap && (maxY - minY) > 4.5;
+    // Only steep cliff/mountain chunks (>12m vertical relief) cast shadows onto lower valleys;
+    // gentle hills self-shadow needlessly and inflate CSM shadow-pass triangle counts.
+    chunk.mesh.castShadow = !isWorldMap && (maxY - minY) > 12.0;
     chunk.geometry.attributes.position.needsUpdate = true;
     chunk.geometry.attributes.normal.needsUpdate = true;
     chunk.geometry.attributes.color.needsUpdate = true;

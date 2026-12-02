@@ -11,6 +11,7 @@ import type {
   RoofStyleId,
 } from '../types/maker';
 import { getTerrainTextureAtlas } from './proceduralTextures';
+import { buildStylizedFireAssembly } from './stylizedVfxMaterials';
 
 export interface BuildingMaterialMeta {
   id: BuildingMaterialId;
@@ -1946,16 +1947,16 @@ export function buildBuildingBlockMesh(
       const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.04, 0.64, 8), trimWoodMat);
       stick.position.set(0, 1.36, 0.2);
       stick.rotation.x = 0.28;
-      const flameMat = new THREE.MeshStandardMaterial({
-        color: '#FFB732',
-        emissive: '#FF6A00',
-        emissiveIntensity: 1.75,
-        roughness: 0.25,
+      const flame = buildStylizedFireAssembly({
+        variant: 'torch',
+        width: 0.32,
+        height: 0.46,
+        glowRadius: 0.32,
+        includeSideLicks: false,
       });
-      const flame = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.36, 8), flameMat);
-      flame.position.set(0, 1.78, 0.3);
+      flame.position.set(0, 1.62, 0.3);
       flame.userData.torchFlame = true;
-      flame.userData.baseY = 1.78;
+      flame.userData.baseY = 1.62;
       group.add(backplate, arm, collar, stick, flame);
       group.userData.hasWallTorchLight = true;
       break;
