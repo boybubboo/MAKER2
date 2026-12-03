@@ -9,6 +9,7 @@ import {
   Eraser,
   Eye,
   FlipHorizontal2,
+  Footprints,
   Grid2x2,
   Hammer,
   Home,
@@ -569,8 +570,8 @@ export const PlayerBuilderDock: React.FC<PlayerBuilderDockProps> = ({
             </div>
           )}
 
-          {/* Freestyle 3D Surface Brushes (Clumped Moss, Ivy Vines, Crevice Weeds, 3D Cracks, Chips) */}
-          <div className="space-y-2 pt-2 border-t border-[#683f1d]/60">
+          {/* Freestyle 3D Wall & Surface Brushes (Moss, Ivy, Weeds, Cracks, Chipped Wall, Chipped Paint) */}
+          <div className="space-y-2.5 pt-2 border-t border-[#683f1d]/60">
             <div className="flex items-center justify-between gap-1">
               <div className="flex items-center gap-1.5">
                 <Sprout className="w-3.5 h-3.5 text-[#9ec478]" />
@@ -598,7 +599,7 @@ export const PlayerBuilderDock: React.FC<PlayerBuilderDockProps> = ({
                     type="button"
                     onClick={onClearSurfaceDetails}
                     className="text-[9.5px] px-1.5 py-0.5 rounded bg-[#2b170c] hover:bg-rose-900/60 text-[#cfb692] hover:text-rose-200 border border-[#5d341b] whitespace-nowrap transition-colors"
-                    title="Remove all painted 3D moss, ivy, weeds, cracks & chips"
+                    title="Remove all painted wall & path 3D details"
                   >
                     Clear ({snapshot.surfaceDetailCount})
                   </button>
@@ -607,7 +608,7 @@ export const PlayerBuilderDock: React.FC<PlayerBuilderDockProps> = ({
             </div>
 
             <div className="grid grid-cols-3 gap-1.5">
-              {SURFACE_DETAIL_BRUSHES.map((brush) => {
+              {SURFACE_DETAIL_BRUSHES.filter((b) => b.group === 'wall').map((brush) => {
                 const isOn = snapshot.activeSurfaceBrush === brush.id;
                 return (
                   <button
@@ -623,7 +624,11 @@ export const PlayerBuilderDock: React.FC<PlayerBuilderDockProps> = ({
                   >
                     <span
                       className="w-3.5 h-3.5 rounded-full border border-white/30"
-                      style={{ backgroundColor: brush.accent }}
+                      style={{
+                        backgroundColor: brush.accent,
+                        boxShadow:
+                          brush.id === 'paintChip' ? 'inset 0 0 0 1.5px #8e908d' : undefined,
+                      }}
                     />
                     <span className="text-[9.5px] font-bold leading-tight whitespace-nowrap">
                       {brush.label}
@@ -632,6 +637,66 @@ export const PlayerBuilderDock: React.FC<PlayerBuilderDockProps> = ({
                 );
               })}
             </div>
+
+            {/* Dedicated Path & Ground Elements Section (Grass Clumps, Pebbles, Cobblestone, Puddle) */}
+            <div className="space-y-1.5 pt-2 border-t border-[#683f1d]/45">
+              <div className="flex items-center justify-between gap-1">
+                <div className="flex items-center gap-1.5">
+                  <Footprints className="w-3.5 h-3.5 text-[#e09f3e]" />
+                  <span className="text-[10px] uppercase font-bold tracking-wider text-[#f0dfc8]">
+                    Path
+                  </span>
+                </div>
+                <span className="text-[9px] text-[#bca280]">Ground & Road Brushes</span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {SURFACE_DETAIL_BRUSHES.filter((b) => b.group === 'path').map((brush) => {
+                  const isOn = snapshot.activeSurfaceBrush === brush.id;
+                  return (
+                    <button
+                      key={brush.id}
+                      type="button"
+                      onClick={() => onSetSurfaceBrush?.(isOn ? null : brush.id)}
+                      title={brush.blurb}
+                      className={`px-2 py-1.5 rounded-lg border text-left flex items-center gap-2 transition-all ${
+                        isOn
+                          ? 'border-[#e09f3e] bg-[#3b2912] text-[#faedd4] shadow-sm ring-1 ring-[#f6c166]/60'
+                          : 'border-[#5d341b]/70 bg-[#261409]/90 text-[#d8c3a5] hover:border-[#82542a] hover:bg-[#361c0d]'
+                      }`}
+                    >
+                      <span
+                        className="w-3.5 h-3.5 rounded-full border border-white/30 shrink-0"
+                        style={{ backgroundColor: brush.accent }}
+                      />
+                      <span className="text-[10px] font-bold leading-tight truncate">
+                        {brush.label}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Detail Eraser (erases both Wall & Path painted 3D strokes) */}
+            {SURFACE_DETAIL_BRUSHES.filter((b) => b.group === 'utility').map((brush) => {
+              const isOn = snapshot.activeSurfaceBrush === brush.id;
+              return (
+                <button
+                  key={brush.id}
+                  type="button"
+                  onClick={() => onSetSurfaceBrush?.(isOn ? null : brush.id)}
+                  title={brush.blurb}
+                  className={`w-full px-2.5 py-1.5 rounded-lg border flex items-center justify-center gap-1.5 text-[10px] font-bold transition-all ${
+                    isOn
+                      ? 'border-rose-400 bg-rose-950/75 text-rose-100 shadow-sm ring-1 ring-rose-400/50'
+                      : 'border-[#5d341b]/70 bg-[#261409]/90 text-[#d8c3a5] hover:border-rose-400/60 hover:bg-[#381a14]'
+                  }`}
+                >
+                  <Eraser className="w-3 h-3 text-[#E06B58]" />
+                  <span>{brush.label} (Wall &amp; Path)</span>
+                </button>
+              );
+            })}
 
             {snapshot.activeSurfaceBrush && (
               <div className="rounded-xl bg-[#1a2211]/85 border border-[#61823b]/70 p-2 space-y-1.5">
@@ -686,7 +751,11 @@ export const PlayerBuilderDock: React.FC<PlayerBuilderDockProps> = ({
                     </button>
                   ) : (
                     <span className="text-[10px] text-[#b4dc8e] truncate">
-                      Drag surface to paint · Drag sky to orbit
+                      {snapshot.activeSurfaceBrush === 'puddle'
+                        ? 'Click ground to stamp a fresh random puddle'
+                        : snapshot.activeSurfaceBrush === 'cobblestone'
+                        ? 'Drag ground — complete non-overlapping stones'
+                        : 'Drag surface to paint · Drag sky to orbit'}
                     </span>
                   )}
                   <button

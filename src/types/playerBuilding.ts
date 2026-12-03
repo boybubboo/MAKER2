@@ -308,7 +308,18 @@ export interface PlayerBuiltPiece {
   placedAt: number;
 }
 
-export type SurfaceBrushKind = 'moss' | 'ivy' | 'weeds' | 'crack' | 'chip' | 'erase';
+export type SurfaceBrushKind =
+  | 'moss'
+  | 'ivy'
+  | 'weeds'
+  | 'crack'
+  | 'chip'
+  | 'paintChip'
+  | 'grassPatch'
+  | 'pebbles'
+  | 'cobblestone'
+  | 'puddle'
+  | 'erase';
 
 export interface SurfaceDetailPoint {
   pos: [number, number, number];

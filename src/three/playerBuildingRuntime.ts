@@ -436,9 +436,10 @@ export class PlayerBuildingRuntime {
   private previewDepthOffset = 0;
   private previewBeamThickness = 0.16;
 
-  // Freestyle 3D Surface Detail Brushes (clumped moss, ivy vines, crevice weeds, 3D cracks & chips)
+  // Freestyle 3D Surface Detail Brushes (clumped moss, ivy vines, crevice weeds, 3D cracks, chips, paint chips & path brushes)
   private surfaceStrokes: SurfaceDetailStroke[] = [];
   private strokeMeshes = new Map<string, THREE.Group>();
+  private cobbleKeysByStroke = new Map<string, Set<string>>();
   private activeSurfaceBrush: SurfaceBrushKind | null = null;
   private surfaceBrushSize = 0.55;
   private surfaceBrushDensity = 0.85;
@@ -3410,8 +3411,13 @@ export class PlayerBuildingRuntime {
         ivy: 'Climbing Ivy Brush ON — drag vines along walls',
         weeds: 'Crevice Weeds Brush ON — paint grass & cobble weeds',
         crack: '3D Cracks Brush ON — draw fractured wall fissures',
-        chip: 'Chipped Stone Brush ON — dab gouges onto surfaces',
-        erase: 'Detail Eraser ON — drag over moss, ivy, weeds, cracks or chips',
+        chip: 'Chipped Wall Brush ON — dab fractured cavities onto stone/plaster',
+        paintChip: 'Chipped Paint Brush ON — dab delicate off-white peeling paint onto walls',
+        grassPatch: 'Path Grass Clumps ON — paint rounded grass mound masses along path centers',
+        pebbles: 'Path Pebbles ON — scatter small multi-hue pebbles along roads & edges',
+        cobblestone: 'Path Cobblestone ON — paint complete non-overlapping 3D cobblestones',
+        puddle: 'Path Puddle ON — click or drag to stamp unique reflective puddles',
+        erase: 'Detail Eraser ON — drag over wall or path painted details to remove',
       };
       this.cb.onToast?.(labels[kind]);
     } else {
@@ -3421,6 +3427,10 @@ export class PlayerBuildingRuntime {
       }
     }
     this.emitHud();
+  }
+
+  private isGroundPathBrush(kind: SurfaceBrushKind | null): boolean {
+    return kind === 'grassPatch' || kind === 'pebbles' || kind === 'cobblestone' || kind === 'puddle';
   }
 
   public setSurfaceBrushSettings(
@@ -3453,11 +3463,12 @@ export class PlayerBuildingRuntime {
       disposeObject3D(grp);
     });
     this.strokeMeshes.clear();
+    this.cobbleKeysByStroke.clear();
     this.surfaceStrokes = [];
     persistSavedSurfaceStrokes(this.storageSubKey, this.surfaceStrokes);
     AudioEngine.playSound('step');
     this.emitHud();
-    this.cb.onToast?.('Cleared surface moss, ivy, weeds & cracks');
+    this.cb.onToast?.('Cleared painted wall & path details');
   }
 
   private spawnStrokeMesh(stroke: SurfaceDetailStroke): void {
@@ -3467,8 +3478,28 @@ export class PlayerBuildingRuntime {
       disposeObject3D(existing);
       this.strokeMeshes.delete(stroke.id);
     }
+    this.cobbleKeysByStroke.delete(stroke.id);
     if (stroke.points.length === 0) return;
-    const grp = buildSurfaceDetailStrokeMesh(stroke);
+
+    let excludeCobbleKeys: Set<string> | undefined;
+    if (stroke.kind === 'cobblestone' && this.cobbleKeysByStroke.size > 0) {
+      excludeCobbleKeys = new Set<string>();
+      this.cobbleKeysByStroke.forEach((keys, sid) => {
+        if (sid === stroke.id) return;
+        keys.forEach((k) => excludeCobbleKeys!.add(k));
+      });
+    }
+
+    const grp = buildSurfaceDetailStrokeMesh(stroke, {
+      sampleGroundY: this.cb.sampleGroundY,
+      excludeCobbleKeys,
+      onClaimCobbleKeys:
+        stroke.kind === 'cobblestone'
+          ? (keys) => {
+              this.cobbleKeysByStroke.set(stroke.id, new Set(keys));
+            }
+          : undefined,
+    });
     this.surfaceDetailsGroup.add(grp);
     this.strokeMeshes.set(stroke.id, grp);
   }
@@ -3580,6 +3611,11 @@ export class PlayerBuildingRuntime {
           : new THREE.Vector3(0, 1, 0);
         if (n.dot(_raycaster.ray.direction) > 0) n.negate();
 
+        // Keep Path brushes (grass clumps, pebbles, cobblestones, puddles) on horizontal ground/walkways, never climbing vertical walls
+        if (this.isGroundPathBrush(this.activeSurfaceBrush) && n.y < 0.55) {
+          continue;
+        }
+
         let matId: BuildingMaterialId | undefined;
         let cur: THREE.Object3D | null = h.object;
         while (cur) {
@@ -3625,9 +3661,16 @@ export class PlayerBuildingRuntime {
     kind: Exclude<SurfaceBrushKind, 'erase'>
   ): SurfaceDetailPoint | null {
     const brushR = this.surfaceBrushSize;
-    const baseSeed = Math.floor(
-      Math.abs(hit.point.x * 73856093) ^ Math.abs(hit.point.y * 19349663) ^ Math.abs(hit.point.z * 83492791)
-    ) >>> 0;
+    const posHash =
+      (Math.abs(Math.floor(hit.point.x * 73856093)) ^
+        Math.abs(Math.floor(hit.point.y * 19349663)) ^
+        Math.abs(Math.floor(hit.point.z * 83492791))) >>>
+      0;
+    // Puddles & chipped paint receive fresh random entropy on every stamp so each dab is uniquely shaped
+    const baseSeed =
+      kind === 'puddle' || kind === 'paintChip'
+        ? (posHash ^ ((Math.random() * 0xffffffff) >>> 0) ^ (Date.now() & 0xffff)) >>> 0
+        : posHash;
 
     if (kind === 'weeds' && this.surfaceBrushCreviceLock) {
       if (hit.hitMaterialId) {
@@ -3728,6 +3771,7 @@ export class PlayerBuildingRuntime {
             disposeObject3D(oldGrp);
             this.strokeMeshes.delete(stroke.id);
           }
+          this.cobbleKeysByStroke.delete(stroke.id);
         }
       } else {
         nextStrokes.push(stroke);
@@ -4639,7 +4683,12 @@ export class PlayerBuildingRuntime {
     if (this.activeSurfaceBrush) {
       const hit = this.pickSurfaceBrushHit(ndcX, ndcY, camera);
       if (!hit) return true;
-      const stepDist = Math.max(0.11, this.surfaceBrushSize * 0.34);
+      const stepDist =
+        this.activeSurfaceBrush === 'puddle'
+          ? Math.max(0.55, this.surfaceBrushSize * 1.35)
+          : this.activeSurfaceBrush === 'paintChip'
+          ? Math.max(0.16, this.surfaceBrushSize * 0.55)
+          : Math.max(0.11, this.surfaceBrushSize * 0.34);
       if (hit.point.distanceTo(this.brushDragLastPt) < stepDist) return true;
       this.brushDragLastPt.copy(hit.point);
 
@@ -5258,6 +5307,7 @@ export class PlayerBuildingRuntime {
         disposeObject3D(grp);
         this.strokeMeshes.delete(last.stroke.id);
       }
+      this.cobbleKeysByStroke.delete(last.stroke.id);
       persistSavedSurfaceStrokes(this.storageSubKey, this.surfaceStrokes);
       AudioEngine.playSound('step');
       const kindNames: Record<Exclude<SurfaceBrushKind, 'erase'>, string> = {
@@ -5265,7 +5315,12 @@ export class PlayerBuildingRuntime {
         ivy: 'ivy',
         weeds: 'weeds',
         crack: 'crack',
-        chip: 'chip',
+        chip: 'wall chip',
+        paintChip: 'chipped paint',
+        grassPatch: 'grass clumps',
+        pebbles: 'pebbles',
+        cobblestone: 'cobblestone',
+        puddle: 'puddle',
       };
       this.cb.onToast?.(`Undid ${kindNames[last.stroke.kind] ?? 'surface'} stroke`);
     } else if (last.type === 'removeStrokes') {
@@ -5282,6 +5337,7 @@ export class PlayerBuildingRuntime {
         disposeObject3D(grp);
       });
       this.strokeMeshes.clear();
+      this.cobbleKeysByStroke.clear();
       this.surfaceStrokes = this.cloneSurfaceStrokes(last.previousStrokes);
       for (const s of this.surfaceStrokes) {
         this.spawnStrokeMesh(s);
@@ -5338,6 +5394,7 @@ export class PlayerBuildingRuntime {
       disposeObject3D(grp);
     });
     this.strokeMeshes.clear();
+    this.cobbleKeysByStroke.clear();
     this.surfaceStrokes = [];
     persistSavedSurfaceStrokes(this.storageSubKey, this.surfaceStrokes);
     this.openedDoors.clear();
@@ -7733,10 +7790,16 @@ export class PlayerBuildingRuntime {
     if (entry.bellowsPivot) protectedRoots.add(entry.bellowsPivot);
     if (entry.fountainStream) protectedRoots.add(entry.fountainStream);
     for (let i = 0; i < entry.swayNodes.length; i++) {
-      protectedRoots.add(entry.swayNodes[i]);
+      const swayNode = entry.swayNodes[i];
+      protectedRoots.add(swayNode);
+      swayNode.traverse((ch) => {
+        const m = ch as THREE.Mesh;
+        if (m.isMesh && m.castShadow) m.castShadow = false;
+      });
     }
     for (let i = 0; i < entry.glowMeshes.length; i++) {
       const gm = entry.glowMeshes[i];
+      if (gm.castShadow) gm.castShadow = false;
       const m = gm.material as THREE.Material | undefined;
       if (!m?.userData?.isPooledNightGlow) {
         protectedRoots.add(gm);

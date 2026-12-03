@@ -3,6 +3,7 @@ import type {
   CreatureBodyId,
   PropPresetId,
 } from '../../types/maker';
+import { buildGrapplingHookHandProp } from '../grapplingHookSystem';
 
 export interface CreatureAnimRefs {
   creatureType: CreatureBodyId;
@@ -38,6 +39,7 @@ export interface HeroRig {
   fishingPole?: THREE.Group;
   fishingRodTip?: THREE.Object3D;
   torch?: THREE.Group;
+  grapplingHook?: THREE.Group;
   heldGeneric?: THREE.Mesh;
   shield?: THREE.Group | THREE.Mesh;
   wearHeadHat?: THREE.Group;
@@ -929,6 +931,11 @@ export function buildHeroModel(
   wateringCan.add(wcBody, wcSpout, wcRose, wcHandle);
   forearmR.add(wateringCan);
 
+  // Grappling Hook Launcher on right forearm
+  const grapplingHook = buildGrapplingHookHandProp(1.0);
+  grapplingHook.position.set(0, -0.19, 0.08);
+  forearmR.add(grapplingHook);
+
   // Hunting Bow on LEFT forearm (right hand draws string in bowPull pose!)
   const bow = new THREE.Group();
   bow.position.set(0.04, -0.19, 0.12);
@@ -1151,6 +1158,7 @@ export function buildHeroModel(
     fishingPole,
     fishingRodTip,
     torch,
+    grapplingHook,
     heldGeneric,
     shield,
     wearHeadHat,

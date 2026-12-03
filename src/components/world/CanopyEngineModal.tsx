@@ -31,6 +31,7 @@ import {
 } from '../../ai/studioBridge';
 import { sanitizeTreeCanopyResult } from '../../ai/aiAppliers';
 import {
+  BOTW_LEAF_SPECIES_OPTIONS,
   CANOPY_BASE_GRADIENT_SCOPE_OPTIONS,
   CANOPY_BASE_PATTERN_OPTIONS,
   CANOPY_LEAF_SHAPE_OPTIONS,
@@ -98,6 +99,7 @@ import { isWebGPUFallbackAdapter } from '../../three/webglUtils';
 import { SurfaceTextureControls } from './SurfaceTextureControls';
 import { VertexPaintInspector } from './VertexPaintInspector';
 import type {
+  BotwLeafSpecies,
   CanopyBaseGradientScope,
   CanopyBasePattern,
   CanopyCrownSilhouette,
@@ -1379,6 +1381,9 @@ export const CanopyEngineModal: React.FC<CanopyEngineModalProps> = ({
 
   const supportsBroadleafCanopy =
     activeSpecies === 'oak' || activeSpecies === 'fantasy' || activeSpecies === 'custom';
+  const supportsBotwLeafShell = !isEzTree && activeSpecies !== 'conifer';
+  const isBotwShellActive = supportsBotwLeafShell && Boolean(cfg.botwLeafShellEnabled);
+  const showOvalSculptControls = supportsBroadleafCanopy || (activeSpecies === 'birch' && isBotwShellActive);
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-2.5 sm:p-4">
@@ -2798,8 +2803,84 @@ export const CanopyEngineModal: React.FC<CanopyEngineModalProps> = ({
                     </>
                   )}
 
+                  {/* BOTW PAINTERLY LEAF SHELL MODE SWITCHER (Oak, Birch, Fantasy, Custom) */}
+                  {supportsBotwLeafShell && (
+                    <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#1B202C] border border-slate-200/70 dark:border-white/[0.07] space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <span className="text-xs font-extrabold block">
+                            Canopy Render Mode
+                          </span>
+                          <span className="text-[10px] text-slate-500 dark:text-[#8E96AB] block leading-snug">
+                            Switch between solid oval puffs and Breath of the Wild normal-transferred leaf shells.
+                          </span>
+                        </div>
+                        {isBotwShellActive && (
+                          <button
+                            type="button"
+                            onClick={() => setActiveTab('leaves')}
+                            className="shrink-0 px-2.5 py-1 rounded-lg bg-[#20B46A] text-white text-[10px] font-extrabold hover:bg-[#1B9E5C] whitespace-nowrap"
+                          >
+                            Tune Leaves →
+                          </button>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateConfig(
+                              { botwLeafShellEnabled: false },
+                              'solid canopy puff mode',
+                              true
+                            )
+                          }
+                          className={`p-2 rounded-xl border text-left transition-colors ${
+                            !isBotwShellActive
+                              ? 'bg-[#20B46A]/15 border-[#20B46A] text-[#20B46A]'
+                              : 'bg-white dark:bg-[#171A23] border-slate-200/80 dark:border-white/[0.08] text-slate-700 dark:text-slate-200 hover:border-[#20B46A]/50'
+                          }`}
+                        >
+                          <span className="text-xs font-extrabold block">
+                            {activeSpecies === 'birch' ? 'Birch Twig Sprigs' : 'Solid Oval Puffs'}
+                          </span>
+                          <span className="text-[10px] text-slate-500 dark:text-[#8E96AB] block leading-tight">
+                            {activeSpecies === 'birch'
+                              ? 'Classic fine twigs & scattered leaves'
+                              : 'Sculpted spheres + optional contour leaves'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateConfig(
+                              {
+                                botwLeafShellEnabled: true,
+                                botwLeafSpecies:
+                                  cfg.botwLeafSpecies ??
+                                  (activeSpecies === 'birch' ? 'birch' : 'oak'),
+                              },
+                              'enable BotW leaf shell mode',
+                              true
+                            )
+                          }
+                          className={`p-2 rounded-xl border text-left transition-colors ${
+                            isBotwShellActive
+                              ? 'bg-[#20B46A]/15 border-[#20B46A] text-[#20B46A]'
+                              : 'bg-white dark:bg-[#171A23] border-slate-200/80 dark:border-white/[0.08] text-slate-700 dark:text-slate-200 hover:border-[#20B46A]/50'
+                          }`}
+                        >
+                          <span className="text-xs font-extrabold block">BotW Leaf Shell</span>
+                          <span className="text-[10px] text-slate-500 dark:text-[#8E96AB] block leading-tight">
+                            No solid spheres — painterly leaves on invisible ovals
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   {/* BIRCH FINE TAPERED TWIGS + CLUSTERED LEAVES */}
-                  {activeSpecies === 'birch' && (
+                  {activeSpecies === 'birch' && !isBotwShellActive && (
                     <>
                       <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#1B202C] border border-slate-200/70 dark:border-white/[0.07] space-y-3">
                         <span className="text-xs font-extrabold block">
@@ -2912,10 +2993,13 @@ export const CanopyEngineModal: React.FC<CanopyEngineModalProps> = ({
                     </>
                   )}
 
-                  {/* OAK, FANTASY & CUSTOM: OVERLAPPING GLB / TEXTURED PUFFS + BUMP GUIDE */}
-                  {supportsBroadleafCanopy && (
+                  {/* OAK, FANTASY, CUSTOM (AND BOTW BIRCH): OVERLAPPING OVAL GUIDE VOLUMES */}
+                  {showOvalSculptControls && (
                     <>
-                      {/* Upload Stylized Treetop GLB */}
+                      {/* Upload Stylized Treetop GLB & Solid Base Grain (only when solid puffs are rendered) */}
+                      {!isBotwShellActive && (
+                        <>
+                      {/* Upload Stylized Treetop .GLB Model */}
                       <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#1B202C] border border-slate-200/70 dark:border-white/[0.07] space-y-2.5">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-xs font-extrabold">
@@ -3245,12 +3329,18 @@ export const CanopyEngineModal: React.FC<CanopyEngineModalProps> = ({
                           </div>
                         </div>
                       </div>
+                        </>
+                      )}
 
                       {/* Grouping, Branch Distribution & Silhouette */}
                       <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#1B202C] border border-slate-200/70 dark:border-white/[0.07] space-y-3">
-                        <span className="text-xs font-extrabold block">
-                          Grouping, Branch Crowns &amp; Overlap
-                        </span>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-extrabold block">
+                            {isBotwShellActive
+                              ? 'Invisible Oval Guide Volumes (Leaf Shell Shape)'
+                              : 'Grouping, Branch Crowns & Overlap'}
+                          </span>
+                        </div>
 
                         <div className="grid grid-cols-2 gap-3">
                           <SliderRow
@@ -3656,15 +3746,13 @@ export const CanopyEngineModal: React.FC<CanopyEngineModalProps> = ({
                         </>
                       )}
                     </>
-                  ) : !supportsBroadleafCanopy ? (
+                  ) : !supportsBotwLeafShell ? (
                     <div className="p-4 rounded-xl bg-slate-50 dark:bg-[#1B202C] border border-slate-200/70 dark:border-white/[0.07] space-y-2.5">
                       <span className="text-xs font-extrabold block">
-                        3D Contour Leaves for Oak, Fantasy &amp; Custom Trees
+                        Conifer Layered Needle Boughs
                       </span>
                       <p className="text-xs text-slate-500 dark:text-[#949BB0] leading-relaxed">
-                        {activeSpecies === 'conifer'
-                          ? 'Conifer trees use sculpted tiered evergreen needle whorls. Adjust frond count, leaf angle, and gradients in the Canopy tab.'
-                          : 'Birch trees grow tapered twig leaf clusters along fine branches. Adjust leaf density and autumn hue scatter in the Canopy tab.'}
+                        Conifer trees use sculpted tiered evergreen needle whorls. Adjust frond count, leaf angle, and gradients in the Canopy tab.
                       </p>
                       <button
                         type="button"
@@ -3676,6 +3764,336 @@ export const CanopyEngineModal: React.FC<CanopyEngineModalProps> = ({
                     </div>
                   ) : (
                     <>
+                      {/* Breath of the Wild / Ghibli Normal-Transferred Leaf Shell Master Toggle */}
+                      <div
+                        className={`p-3 rounded-xl border space-y-2 transition-colors ${
+                          isBotwShellActive
+                            ? 'bg-[#20B46A]/10 border-[#20B46A]/55'
+                            : 'bg-slate-50 dark:bg-[#1B202C] border-slate-200/70 dark:border-white/[0.07]'
+                        }`}
+                      >
+                        <label className="flex items-center justify-between gap-2 cursor-pointer select-none">
+                          <div>
+                            <span className="text-xs font-extrabold block">
+                              BotW Painterly Leaf Shell (No Solid Spheres)
+                            </span>
+                            <span className="text-[11px] text-slate-500 dark:text-[#8E96AB] leading-snug block">
+                              Hides solid spheres &amp; wraps normal-transferred leaf clusters directly around invisible sculpted ovals for soft sunlit foliage at 60 FPS.
+                            </span>
+                          </div>
+                          <input
+                            type="checkbox"
+                            checked={isBotwShellActive}
+                            onChange={(e) =>
+                              updateConfig(
+                                {
+                                  botwLeafShellEnabled: e.target.checked,
+                                  ...(e.target.checked && !cfg.botwLeafSpecies
+                                    ? {
+                                        botwLeafSpecies:
+                                          activeSpecies === 'birch' ? 'birch' : 'oak',
+                                      }
+                                    : {}),
+                                },
+                                'toggle BotW leaf shell',
+                                true
+                              )
+                            }
+                            className="w-4 h-4 accent-[#20B46A] shrink-0"
+                          />
+                        </label>
+                      </div>
+
+                      {isBotwShellActive ? (
+                        <>
+                          {/* Leaf Species / Cluster Shape */}
+                          <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#1B202C] border border-slate-200/70 dark:border-white/[0.07] space-y-2.5">
+                            <span className="text-xs font-extrabold block">
+                              Leaf Species &amp; Cluster Silhouette
+                            </span>
+                            <div className="grid grid-cols-2 gap-1.5">
+                              {BOTW_LEAF_SPECIES_OPTIONS.map((opt) => {
+                                const isActive =
+                                  (cfg.botwLeafSpecies ??
+                                    (activeSpecies === 'birch' ? 'birch' : 'oak')) === opt.id;
+                                return (
+                                  <button
+                                    key={opt.id}
+                                    type="button"
+                                    onClick={() =>
+                                      updateConfig(
+                                        { botwLeafSpecies: opt.id as BotwLeafSpecies },
+                                        `BotW leaf species ${opt.label}`,
+                                        true
+                                      )
+                                    }
+                                    className={`p-2 rounded-xl border text-left transition-colors ${
+                                      isActive
+                                        ? 'bg-[#20B46A]/15 border-[#20B46A] text-[#20B46A]'
+                                        : 'bg-white dark:bg-[#171A23] border-slate-200/80 dark:border-white/[0.08] text-slate-700 dark:text-slate-200 hover:border-[#20B46A]/50'
+                                    }`}
+                                  >
+                                    <span className="text-xs font-extrabold block">
+                                      {opt.label}
+                                    </span>
+                                    <span className="text-[10px] text-slate-500 dark:text-[#8E96AB] block leading-tight">
+                                      {opt.blurb}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          {/* Shell Orientation, Randomness & Normal Transfer */}
+                          <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#1B202C] border border-slate-200/70 dark:border-white/[0.07] space-y-3">
+                            <span className="text-xs font-extrabold block">
+                              Leaf Angle, Randomness &amp; Painterly Lighting
+                            </span>
+                            <div className="grid grid-cols-2 gap-3">
+                              <SliderRow
+                                label="Flat ↔ Perpendicular"
+                                value={cfg.botwLeafPerpendicular ?? 0.34}
+                                min={0}
+                                max={1}
+                                step={0.02}
+                                accent="#20B46A"
+                                display={
+                                  (cfg.botwLeafPerpendicular ?? 0.34) <= 0.1
+                                    ? 'Flat Shell'
+                                    : (cfg.botwLeafPerpendicular ?? 0.34) >= 0.85
+                                    ? 'Perpendicular'
+                                    : `${Math.round((cfg.botwLeafPerpendicular ?? 0.34) * 100)}%`
+                                }
+                                hint="0% hugs flat along the invisible oval surface; 100% bristles outward perpendicularly."
+                                onChange={(v) => updateConfig({ botwLeafPerpendicular: v })}
+                              />
+                              <SliderRow
+                                label="Randomness / Chaos"
+                                value={cfg.botwLeafRandomness ?? 0.5}
+                                min={0}
+                                max={1}
+                                step={0.02}
+                                accent="#F59E0B"
+                                display={`${Math.round((cfg.botwLeafRandomness ?? 0.5) * 100)}%`}
+                                hint="Controls tilt chaos, overlap irregularity & organic scatter between neighboring leaves."
+                                onChange={(v) => updateConfig({ botwLeafRandomness: v })}
+                              />
+                              <SliderRow
+                                label="Painterly Shading"
+                                value={cfg.botwLeafNormalBlend ?? 0.9}
+                                min={0}
+                                max={1}
+                                step={0.02}
+                                accent="#7C5CFF"
+                                display={`${Math.round((cfg.botwLeafNormalBlend ?? 0.9) * 100)}%`}
+                                hint="100% transfers smooth oval-shell normals (BotW look); 0% shows crisp flat card shading."
+                                onChange={(v) => updateConfig({ botwLeafNormalBlend: v })}
+                              />
+                              <SliderRow
+                                label="Wind Flutter"
+                                value={cfg.canopyLeafWindFlutter ?? 1.15}
+                                min={0}
+                                max={2.2}
+                                step={0.05}
+                                accent="#38BDF8"
+                                display={`${(cfg.canopyLeafWindFlutter ?? 1.15).toFixed(2)}×`}
+                                hint="GPU-animated crown sway & individual leaf tip shimmer in weather wind."
+                                onChange={(v) => updateConfig({ canopyLeafWindFlutter: v })}
+                              />
+                            </div>
+                          </div>
+
+                          {/* Cluster Density, Size & Optional Inner Shade Core */}
+                          <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#1B202C] border border-slate-200/70 dark:border-white/[0.07] space-y-3">
+                            <span className="text-xs font-extrabold block">
+                              Shell Coverage, Leaf Size &amp; Depth
+                            </span>
+                            <div className="grid grid-cols-2 gap-3">
+                              <SliderRow
+                                label="Cluster Count"
+                                value={cfg.botwLeafCount ?? 540}
+                                min={80}
+                                max={1200}
+                                step={20}
+                                display={`${Math.round(cfg.botwLeafCount ?? 540)}`}
+                                hint="Higher counts wrap the entire oval shell seamlessly; auto-optimizes for instanced forests."
+                                onChange={(v) => updateConfig({ botwLeafCount: v })}
+                              />
+                              <SliderRow
+                                label="Cluster Size"
+                                value={cfg.botwLeafSize ?? 1.28}
+                                min={0.25}
+                                max={2.25}
+                                step={0.02}
+                                display={`${(cfg.botwLeafSize ?? 1.28).toFixed(2)}m`}
+                                onChange={(v) => updateConfig({ botwLeafSize: v })}
+                              />
+                              <SliderRow
+                                label="Size Variety"
+                                value={cfg.canopyLeafSizeRandomness ?? 0.42}
+                                min={0}
+                                max={1}
+                                step={0.02}
+                                display={`${Math.round((cfg.canopyLeafSizeRandomness ?? 0.42) * 100)}%`}
+                                onChange={(v) => updateConfig({ canopyLeafSizeRandomness: v })}
+                              />
+                              {cfg.botwInnerCoreEnabled === true && (
+                                <SliderRow
+                                  label="Inner Core Size"
+                                  value={cfg.botwInnerCoreScale ?? 0.55}
+                                  min={0.4}
+                                  max={0.82}
+                                  step={0.02}
+                                  display={`${Math.round((cfg.botwInnerCoreScale ?? 0.55) * 100)}%`}
+                                  hint="Optional dark core tucked inside the ovals."
+                                  onChange={(v) => updateConfig({ botwInnerCoreScale: v })}
+                                />
+                              )}
+                            </div>
+
+                            <label className="flex items-center justify-between gap-2 pt-1 cursor-pointer select-none border-t border-slate-200/70 dark:border-white/[0.06]">
+                              <div>
+                                <span className="text-[11px] font-extrabold block">
+                                  Optional Shaded Inner Core Sphere
+                                </span>
+                                <span className="text-[10px] text-slate-500 dark:text-[#8E96AB]">
+                                  Off by default for 100% sphere-free pure foliage; toggle on only for extra dark inner shadow.
+                                </span>
+                              </div>
+                              <input
+                                type="checkbox"
+                                checked={cfg.botwInnerCoreEnabled === true}
+                                onChange={(e) =>
+                                  updateConfig(
+                                    { botwInnerCoreEnabled: e.target.checked },
+                                    'toggle BotW inner core',
+                                    true
+                                  )
+                                }
+                                className="w-4 h-4 accent-[#20B46A] shrink-0"
+                              />
+                            </label>
+                          </div>
+
+                          {/* Seasonal Hue Presets */}
+                          <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#1B202C] border border-slate-200/70 dark:border-white/[0.07] space-y-2.5">
+                            <span className="text-xs font-extrabold block">
+                              Seasonal Hue Presets
+                            </span>
+                            <div className="grid grid-cols-2 gap-1.5">
+                              {LEAF_SEASON_PRESETS.map((season) => {
+                                const isActive = (cfg.canopyLeafSeason ?? 'summer') === season.id;
+                                return (
+                                  <button
+                                    key={season.id}
+                                    type="button"
+                                    onClick={() =>
+                                      updateConfig(
+                                        {
+                                          canopyLeafSeason: season.id,
+                                          canopyLeafColor: season.leafColor,
+                                          canopyLeafHueSpread: season.hueSpread,
+                                          canopyLeafValueSpread: season.valueSpread,
+                                        },
+                                        `BotW leaf season ${season.label}`,
+                                        true
+                                      )
+                                    }
+                                    className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-left transition-colors ${
+                                      isActive
+                                        ? 'bg-[#20B46A]/15 border-[#20B46A] text-[#20B46A]'
+                                        : 'bg-white dark:bg-[#171A23] border-slate-200/80 dark:border-white/[0.08] text-slate-700 dark:text-slate-300 hover:border-[#20B46A]/50'
+                                    }`}
+                                  >
+                                    <span className="flex items-center -space-x-1 shrink-0">
+                                      <span
+                                        className="w-3.5 h-3.5 rounded-full border border-white/60 dark:border-black/40"
+                                        style={{ backgroundColor: season.swatchA }}
+                                      />
+                                      <span
+                                        className="w-3.5 h-3.5 rounded-full border border-white/60 dark:border-black/40"
+                                        style={{ backgroundColor: season.swatchB }}
+                                      />
+                                    </span>
+                                    <span className="text-[11px] font-bold truncate">
+                                      {season.label}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          {/* Leaf Color & Hue Spread */}
+                          <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#1B202C] border border-slate-200/70 dark:border-white/[0.07] space-y-3">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-extrabold">
+                                Leaf Color &amp; Hue Variance
+                              </span>
+                              <label className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-white dark:bg-[#171A23] border border-slate-200/80 dark:border-white/[0.08] cursor-pointer">
+                                <input
+                                  type="color"
+                                  value={cfg.canopyLeafColor ?? '#66C247'}
+                                  onChange={(e) =>
+                                    updateConfig({
+                                      canopyLeafColor: e.target.value,
+                                      canopyLeafSeason: 'custom',
+                                    })
+                                  }
+                                  className="w-5 h-5 rounded cursor-pointer border-0 bg-transparent"
+                                />
+                                <span className="text-[10px] font-mono uppercase text-slate-500 dark:text-[#949BB0]">
+                                  Leaf
+                                </span>
+                              </label>
+                            </div>
+                            <div className="grid grid-cols-2 gap-3">
+                              <SliderRow
+                                label="Hue Spread"
+                                value={cfg.canopyLeafHueSpread ?? 15}
+                                min={0}
+                                max={90}
+                                step={1}
+                                accent="#F59E0B"
+                                display={
+                                  (cfg.canopyLeafHueSpread ?? 15) <= 1
+                                    ? 'Uniform (0°)'
+                                    : `±${Math.round(cfg.canopyLeafHueSpread ?? 15)}°`
+                                }
+                                onChange={(v) => updateConfig({ canopyLeafHueSpread: v })}
+                              />
+                              <SliderRow
+                                label="Brightness Variety"
+                                value={cfg.canopyLeafValueSpread ?? 0.14}
+                                min={0}
+                                max={0.45}
+                                step={0.01}
+                                accent="#20B46A"
+                                display={`±${Math.round((cfg.canopyLeafValueSpread ?? 0.14) * 100)}%`}
+                                onChange={(v) => updateConfig({ canopyLeafValueSpread: v })}
+                              />
+                            </div>
+                          </div>
+                        </>
+                      ) : activeSpecies === 'birch' ? (
+                        <div className="p-4 rounded-xl bg-slate-50 dark:bg-[#1B202C] border border-slate-200/70 dark:border-white/[0.07] space-y-2.5">
+                          <span className="text-xs font-extrabold block">
+                            Classic Birch Twig Leaf Clusters
+                          </span>
+                          <p className="text-xs text-slate-500 dark:text-[#949BB0] leading-relaxed">
+                            Toggle <strong>BotW Painterly Leaf Shell</strong> above for an airy sculpted leaf shell around invisible ovals, or tune classic birch twigs in the Canopy tab.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => setActiveTab('canopy')}
+                            className="px-3 py-1.5 rounded-lg bg-[#20B46A] text-white text-xs font-extrabold hover:bg-[#1B9E5C]"
+                          >
+                            Go to Canopy Controls
+                          </button>
+                        </div>
+                      ) : (
+                        <>
                       {/* Master Enable Toggle */}
                       <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#1B202C] border border-slate-200/70 dark:border-white/[0.07] space-y-2">
                         <label className="flex items-center justify-between gap-2 cursor-pointer select-none">
@@ -3948,6 +4366,8 @@ export const CanopyEngineModal: React.FC<CanopyEngineModalProps> = ({
                               />
                             </div>
                           </div>
+                        </>
+                      )}
                         </>
                       )}
                     </>

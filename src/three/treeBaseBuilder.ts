@@ -507,8 +507,8 @@ export function buildProceduralTreeBase(
       ? 24
       : isForest
       ? gnarl > 0.45 || trunkNoise > 0.45
-        ? 11
-        : 9
+        ? 9
+        : 7
       : gnarl > 0.45 || trunkNoise > 0.45
       ? 18
       : 13,
@@ -516,8 +516,8 @@ export function buildProceduralTreeBase(
       ? 22
       : isForest
       ? gnarl > 0.45 || trunkNoise > 0.45
-        ? 10
-        : 8
+        ? 8
+        : 6
       : gnarl > 0.45 || trunkNoise > 0.45
       ? 16
       : 12,
@@ -673,8 +673,8 @@ export function buildProceduralTreeBase(
     barkParts.push(
       buildTaperedCurveTube({
         curve: branchCurve,
-        tubularSegs: isForest ? 7 : 11,
-        radialSegs: isForest ? 6 : 8,
+        tubularSegs: isForest ? 5 : 11,
+        radialSegs: isForest ? 5 : 8,
         rStart: brStart,
         rEnd: brEnd,
         uvScaleU: branchUvU,
@@ -895,8 +895,8 @@ export function buildProceduralTreeBase(
       barkParts.push(
         buildTaperedCurveTube({
           curve: rootCurve,
-          tubularSegs: isForest ? 7 : 11,
-          radialSegs: isForest ? 6 : 8,
+          tubularSegs: isForest ? 5 : 11,
+          radialSegs: isForest ? 5 : 8,
           rStart: rrStart,
           rEnd: rrEnd,
           uvScaleU: rootUvU,

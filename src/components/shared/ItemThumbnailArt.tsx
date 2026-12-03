@@ -289,6 +289,32 @@ export const ItemThumbnailArt: React.FC<ItemThumbnailArtProps> = ({
         </g>
       )}
 
+      {meshKind === 'grapplingHook' && (
+        <g>
+          {/* Coiled hemp rope loop */}
+          <path
+            d="M15 47C21 53 33 52 36 44C38 38 30 35 27 40C25 44 29 48 34 47"
+            fill="none"
+            stroke="#D6B68A"
+            strokeWidth="3.2"
+            strokeLinecap="round"
+          />
+          {/* Launcher shaft & brass winch collar */}
+          <path d="M26 38L44 20" stroke="#94A3B8" strokeWidth="4.2" strokeLinecap="round" />
+          <circle cx="31" cy="33" r="4.5" fill="#D9A441" stroke="#FEF08A" strokeWidth="1.2" />
+          {/* Three-prong forged steel claw */}
+          <path
+            d="M44 20L50 14M44 20C48 24 51 30 46 34M44 20C40 16 34 13 30 18"
+            fill="none"
+            stroke="#E2E8F0"
+            strokeWidth="3.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <circle cx="44" cy="20" r="2.4" fill={colorHex} />
+        </g>
+      )}
+
       {meshKind === 'shield' && (
         <g>
           <path

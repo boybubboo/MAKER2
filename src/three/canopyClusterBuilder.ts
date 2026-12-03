@@ -19,7 +19,9 @@ import {
   positionGeometry,
   positionLocal,
   sin,
+  texture,
   uniform,
+  uv,
   vec2,
   vec3,
   vec4,
@@ -27,6 +29,7 @@ import {
 } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type {
+  BotwLeafSpecies,
   CanopyLeafShape,
   ConiferShapeStyle,
   GameLevel,
@@ -2551,6 +2554,1054 @@ function buildCanopyContourLeavesGroup(
   return group;
 }
 
+// ---------------------------------------------------------------------------
+// Breath of the Wild / Ghibli Normal-Transferred Leaf Cluster Shell
+// ---------------------------------------------------------------------------
+
+const _botwLeafClusterTexCache = new Map<BotwLeafSpecies, THREE.CanvasTexture>();
+const _botwPosNodeCache = new Map<string, ReturnType<typeof vec3>>();
+const _botwColNodeCache = new Map<string, ReturnType<typeof vec4>>();
+const _botwOpacityNodeCache = new Map<string, ReturnType<typeof float>>();
+
+/**
+ * Generates a crisp, hand-crafted multi-leaf cutout CanvasTexture (256x256 RGBA)
+ * in luminous grayscale so per-vertex seasonal & sunlit crown colors multiply cleanly.
+ * Each cluster card contains 6-11 overlapping stylized leaves with delicate outer silhouette gaps.
+ */
+function getBotwLeafClusterTexture(species: BotwLeafSpecies): THREE.CanvasTexture {
+  const cached = _botwLeafClusterTexCache.get(species);
+  if (cached) return cached;
+
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+
+  if (ctx) {
+    ctx.clearRect(0, 0, size, size);
+    const cx = size * 0.5;
+    const cy = size * 0.5;
+    const rand = createTreePrng(hashTreeSeed(`botw_leaf_tex_${species}`, 731));
+
+    const fillPainterlyLeaf = (
+      drawPath: () => void,
+      len: number,
+      baseShade: number,
+      tipShade: number,
+      drawVein = true
+    ) => {
+      const grad = ctx.createLinearGradient(0, 0, 0, -len);
+      const b = Math.round(THREE.MathUtils.clamp(baseShade, 140, 245));
+      const m = Math.round(THREE.MathUtils.clamp((baseShade + tipShade) * 0.52, 165, 252));
+      const t = Math.round(THREE.MathUtils.clamp(tipShade, 195, 255));
+      grad.addColorStop(0, `rgb(${b},${b},${b})`);
+      grad.addColorStop(0.55, `rgb(${m},${m},${m})`);
+      grad.addColorStop(1, `rgb(${t},${t},${t})`);
+
+      ctx.save();
+      drawPath();
+      ctx.fillStyle = grad;
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(135,135,135,0.28)';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      if (drawVein) {
+        ctx.beginPath();
+        ctx.moveTo(0, -len * 0.08);
+        ctx.lineTo(0, -len * 0.82);
+        ctx.strokeStyle = 'rgba(255,255,255,0.24)';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+      }
+      ctx.restore();
+    };
+
+    const drawOakLeaf = (len: number, width: number, shadeShift: number) => {
+      fillPainterlyLeaf(
+        () => {
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          ctx.bezierCurveTo(width * 0.42, -len * 0.06, width * 0.62, -len * 0.16, width * 0.44, -len * 0.28);
+          ctx.bezierCurveTo(width * 0.96, -len * 0.34, width * 0.92, -len * 0.52, width * 0.56, -len * 0.58);
+          ctx.bezierCurveTo(width * 0.88, -len * 0.68, width * 0.72, -len * 0.86, width * 0.34, -len * 0.86);
+          ctx.bezierCurveTo(width * 0.24, -len * 0.99, -width * 0.24, -len * 0.99, -width * 0.34, -len * 0.86);
+          ctx.bezierCurveTo(-width * 0.72, -len * 0.86, -width * 0.88, -len * 0.68, -width * 0.56, -len * 0.58);
+          ctx.bezierCurveTo(-width * 0.92, -len * 0.52, -width * 0.96, -len * 0.34, -width * 0.44, -len * 0.28);
+          ctx.bezierCurveTo(-width * 0.62, -len * 0.16, -width * 0.42, -len * 0.06, 0, 0);
+          ctx.closePath();
+        },
+        len,
+        182 + shadeShift,
+        248 + shadeShift * 0.4
+      );
+    };
+
+    const drawBirchLeaf = (len: number, width: number, shadeShift: number) => {
+      fillPainterlyLeaf(
+        () => {
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          ctx.quadraticCurveTo(width * 0.95, -len * 0.26, width * 0.66, -len * 0.54);
+          ctx.quadraticCurveTo(width * 0.42, -len * 0.76, 0, -len);
+          ctx.quadraticCurveTo(-width * 0.42, -len * 0.76, -width * 0.66, -len * 0.54);
+          ctx.quadraticCurveTo(-width * 0.95, -len * 0.26, 0, 0);
+          ctx.closePath();
+        },
+        len,
+        190 + shadeShift,
+        252 + shadeShift * 0.3
+      );
+    };
+
+    const drawMapleLeaf = (len: number, width: number, shadeShift: number) => {
+      fillPainterlyLeaf(
+        () => {
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          ctx.lineTo(width * 0.32, -len * 0.14);
+          ctx.lineTo(width * 0.74, -len * 0.2);
+          ctx.lineTo(width * 0.48, -len * 0.34);
+          ctx.lineTo(width * 0.98, -len * 0.54);
+          ctx.lineTo(width * 0.46, -len * 0.58);
+          ctx.lineTo(width * 0.64, -len * 0.82);
+          ctx.lineTo(width * 0.24, -len * 0.74);
+          ctx.lineTo(0, -len);
+          ctx.lineTo(-width * 0.24, -len * 0.74);
+          ctx.lineTo(-width * 0.64, -len * 0.82);
+          ctx.lineTo(-width * 0.46, -len * 0.58);
+          ctx.lineTo(-width * 0.98, -len * 0.54);
+          ctx.lineTo(-width * 0.48, -len * 0.34);
+          ctx.lineTo(-width * 0.74, -len * 0.2);
+          ctx.lineTo(-width * 0.32, -len * 0.14);
+          ctx.closePath();
+        },
+        len,
+        180 + shadeShift,
+        250 + shadeShift * 0.35
+      );
+    };
+
+    const drawBlossomFlower = (radius: number, shadeShift: number) => {
+      ctx.save();
+      const petals = 5;
+      for (let p = 0; p < petals; p++) {
+        ctx.save();
+        ctx.rotate((p / petals) * Math.PI * 2);
+        const grad = ctx.createRadialGradient(0, -radius * 0.18, radius * 0.08, 0, -radius * 0.55, radius * 0.95);
+        const inner = Math.round(THREE.MathUtils.clamp(205 + shadeShift, 175, 245));
+        const outer = Math.round(THREE.MathUtils.clamp(250 + shadeShift * 0.3, 228, 255));
+        grad.addColorStop(0, `rgb(${inner},${inner},${inner})`);
+        grad.addColorStop(1, `rgb(${outer},${outer},${outer})`);
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.bezierCurveTo(radius * 0.48, -radius * 0.24, radius * 0.52, -radius * 0.86, radius * 0.12, -radius * 0.98);
+        ctx.lineTo(0, -radius * 0.86);
+        ctx.lineTo(-radius * 0.12, -radius * 0.98);
+        ctx.bezierCurveTo(-radius * 0.52, -radius * 0.86, -radius * 0.48, -radius * 0.24, 0, 0);
+        ctx.closePath();
+        ctx.fillStyle = grad;
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(155,155,155,0.22)';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        ctx.restore();
+      }
+      ctx.beginPath();
+      ctx.arc(0, 0, radius * 0.16, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgb(255,255,255)';
+      ctx.fill();
+      ctx.restore();
+    };
+
+    const drawWillowBlade = (len: number, width: number, curve: number, shadeShift: number) => {
+      fillPainterlyLeaf(
+        () => {
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          ctx.bezierCurveTo(
+            width + curve * 0.35,
+            -len * 0.28,
+            width * 0.65 + curve,
+            -len * 0.68,
+            curve * 1.15,
+            -len
+          );
+          ctx.bezierCurveTo(
+            -width * 0.65 + curve,
+            -len * 0.68,
+            -width + curve * 0.35,
+            -len * 0.28,
+            0,
+            0
+          );
+          ctx.closePath();
+        },
+        len,
+        180 + shadeShift,
+        248 + shadeShift * 0.35,
+        false
+      );
+    };
+
+    const drawPineTuft = (radius: number, shadeShift: number) => {
+      const needles = 11;
+      for (let n = 0; n < needles; n++) {
+        const ang = (n / needles) * Math.PI * 2 + (rand() - 0.5) * 0.22;
+        const nLen = radius * (0.72 + rand() * 0.34);
+        const nW = radius * 0.16;
+        ctx.save();
+        ctx.rotate(ang);
+        fillPainterlyLeaf(
+          () => {
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.quadraticCurveTo(nW, -nLen * 0.35, 0, -nLen);
+            ctx.quadraticCurveTo(-nW, -nLen * 0.35, 0, 0);
+            ctx.closePath();
+          },
+          nLen,
+          172 + shadeShift,
+          244 + shadeShift * 0.35,
+          false
+        );
+        ctx.restore();
+      }
+    };
+
+    if (species === 'oak') {
+      // Rich outer rosette ring reaching ~92% of tile radius for lush overlap with delicate lobed edges
+      const outerCount = 10;
+      for (let i = 0; i < outerCount; i++) {
+        const ang = (i / outerCount) * Math.PI * 2 + (rand() - 0.5) * 0.24;
+        const rOff = 18 + rand() * 14;
+        ctx.save();
+        ctx.translate(cx + Math.cos(ang) * rOff, cy + Math.sin(ang) * rOff);
+        ctx.rotate(ang + Math.PI * 0.5 + (rand() - 0.5) * 0.24);
+        drawOakLeaf(94 + rand() * 22, 42 + rand() * 10, -24);
+        ctx.restore();
+      }
+      // Mid overlapping fill layer
+      const midCount = 6;
+      for (let i = 0; i < midCount; i++) {
+        const ang = (i / midCount) * Math.PI * 2 + 0.32 + (rand() - 0.5) * 0.28;
+        const rOff = 8 + rand() * 10;
+        ctx.save();
+        ctx.translate(cx + Math.cos(ang) * rOff, cy + Math.sin(ang) * rOff);
+        ctx.rotate(ang + Math.PI * 0.5);
+        drawOakLeaf(78 + rand() * 16, 36 + rand() * 8, -4);
+        ctx.restore();
+      }
+      // Front sunlit hero oak leaves covering center cleanly
+      const innerCount = 4;
+      for (let i = 0; i < innerCount; i++) {
+        const ang = (i / innerCount) * Math.PI * 2 + 0.55 + (rand() - 0.5) * 0.3;
+        ctx.save();
+        ctx.translate(cx + Math.cos(ang) * 4, cy + Math.sin(ang) * 4);
+        ctx.rotate(ang + Math.PI * 0.5);
+        drawOakLeaf(64 + rand() * 14, 30 + rand() * 6, 14);
+        ctx.restore();
+      }
+    } else if (species === 'birch') {
+      // Lush yet airy spray of 18 twinkling birch leaves filling the tile gracefully
+      const count = 18;
+      for (let i = 0; i < count; i++) {
+        const ring = i < 11 ? 2 : i < 15 ? 1 : 0;
+        const seg = ring === 2 ? 11 : ring === 1 ? 4 : 3;
+        const idxInRing = ring === 2 ? i : ring === 1 ? i - 11 : i - 15;
+        const ang = (idxInRing / seg) * Math.PI * 2 + ring * 0.42 + (rand() - 0.5) * 0.3;
+        const dist = ring === 2 ? 40 + rand() * 24 : ring === 1 ? 18 + rand() * 14 : 4 + rand() * 8;
+        ctx.save();
+        ctx.translate(cx + Math.cos(ang) * dist, cy + Math.sin(ang) * dist);
+        ctx.rotate(ang + Math.PI * 0.5 + (rand() - 0.5) * 0.55);
+        drawBirchLeaf(
+          (ring === 2 ? 62 : 56) + rand() * 20,
+          (ring === 2 ? 30 : 28) + rand() * 8,
+          ring === 2 ? -18 : ring === 1 ? 0 : 14
+        );
+        ctx.restore();
+      }
+    } else if (species === 'maple') {
+      // Lush overlapping 5-point maple fan spray reaching the edges cleanly
+      const outerCount = 8;
+      for (let i = 0; i < outerCount; i++) {
+        const ang = (i / outerCount) * Math.PI * 2 + (rand() - 0.5) * 0.22;
+        const dist = 18 + rand() * 16;
+        ctx.save();
+        ctx.translate(cx + Math.cos(ang) * dist, cy + Math.sin(ang) * dist);
+        ctx.rotate(ang + Math.PI * 0.5 + (rand() - 0.5) * 0.25);
+        drawMapleLeaf(94 + rand() * 20, 52 + rand() * 10, -22);
+        ctx.restore();
+      }
+      for (let i = 0; i < 5; i++) {
+        const ang = (i / 5) * Math.PI * 2 + 0.45;
+        ctx.save();
+        ctx.translate(cx + Math.cos(ang) * 8, cy + Math.sin(ang) * 8);
+        ctx.rotate(ang + Math.PI * 0.5);
+        drawMapleLeaf(76 + rand() * 14, 44 + rand() * 8, 12);
+        ctx.restore();
+      }
+    } else if (species === 'blossom') {
+      // Tender spring leaves tucked behind full airy 5-petal blossom clusters
+      for (let i = 0; i < 8; i++) {
+        const ang = (i / 8) * Math.PI * 2 + 0.2;
+        ctx.save();
+        ctx.translate(cx + Math.cos(ang) * 24, cy + Math.sin(ang) * 24);
+        ctx.rotate(ang + Math.PI * 0.5);
+        drawBirchLeaf(78 + rand() * 18, 30 + rand() * 8, -28);
+        ctx.restore();
+      }
+      const blooms = [
+        { x: 0, y: 0, r: 48, s: 14 },
+        { x: -56, y: -32, r: 42, s: -4 },
+        { x: 58, y: -28, r: 42, s: 4 },
+        { x: -46, y: 48, r: 40, s: -8 },
+        { x: 48, y: 46, r: 42, s: 6 },
+        { x: 0, y: -66, r: 38, s: 10 },
+        { x: 2, y: 66, r: 38, s: -6 },
+        { x: -70, y: 10, r: 34, s: -2 },
+        { x: 70, y: 12, r: 34, s: 2 },
+      ];
+      for (const b of blooms) {
+        ctx.save();
+        ctx.translate(cx + b.x + (rand() - 0.5) * 8, cy + b.y + (rand() - 0.5) * 8);
+        ctx.rotate(rand() * Math.PI * 2);
+        drawBlossomFlower(b.r, b.s);
+        ctx.restore();
+      }
+    } else if (species === 'willow') {
+      // Full cascading curtain of long slender willow blades
+      const bladeCount = 15;
+      for (let i = 0; i < bladeCount; i++) {
+        const t = i / (bladeCount - 1) - 0.5;
+        const bx = cx + t * 156 + (rand() - 0.5) * 14;
+        const by = cy - 84 + Math.abs(t) * 44 + (rand() - 0.5) * 18;
+        ctx.save();
+        ctx.translate(bx, by);
+        ctx.rotate(Math.PI + t * 0.3 + (rand() - 0.5) * 0.14);
+        drawWillowBlade(
+          142 + (1 - Math.abs(t)) * 48 + rand() * 20,
+          17 + rand() * 6,
+          t * 22 + (rand() - 0.5) * 14,
+          (i % 2 === 0 ? -18 : 10)
+        );
+        ctx.restore();
+      }
+    } else {
+      // Pine / evergreen lush radiating starburst needle fans
+      const tuftSpots = [
+        { x: 0, y: 0, r: 68, s: 12 },
+        { x: -54, y: -36, r: 56, s: -18 },
+        { x: 56, y: -32, r: 58, s: -10 },
+        { x: -48, y: 44, r: 54, s: -22 },
+        { x: 50, y: 42, r: 56, s: -14 },
+        { x: 0, y: -64, r: 52, s: 4 },
+        { x: 0, y: 62, r: 50, s: -20 },
+      ];
+      for (const sp of tuftSpots) {
+        ctx.save();
+        ctx.translate(cx + sp.x, cy + sp.y);
+        drawPineTuft(sp.r, sp.s);
+        ctx.restore();
+      }
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  _botwLeafClusterTexCache.set(species, tex);
+  return tex;
+}
+
+/**
+ * Patches a BotW Leaf Shell cutout material with GPU whole-crown wind sway + individual
+ * leaf-cluster tip flutter (`aBotwSway`), alpha cutout (`alphaTestNode`), world snow,
+ * optional 3D vertex paint (`aPaintHsv`), and Breath of the Wild painterly rim/translucency!
+ */
+function patchBotwLeafShellMaterial(
+  mat: THREE.Material,
+  opts: {
+    mapTex: THREE.Texture;
+    instanced: boolean;
+    timeUniform: { value: number };
+    weatherWindUniform: { value: number };
+    windAmp: number;
+    flutterAmp: number;
+    enableVertexPaintHsv: boolean;
+    isEvergreen: boolean;
+    alphaTest?: number;
+  }
+): NodeMaterial {
+  const {
+    mapTex,
+    instanced,
+    timeUniform,
+    weatherWindUniform,
+    windAmp,
+    flutterAmp,
+    enableVertexPaintHsv,
+    isEvergreen,
+    alphaTest = 0.4,
+  } = opts;
+
+  const nodeMat = upgradeToNodeMaterial(mat);
+  if (nodeMat !== mat) {
+    mat.dispose();
+  }
+
+  if (enableVertexPaintHsv) {
+    nodeMat.userData.hasVertexPaintHsv = true;
+  }
+  nodeMat.vertexColors = false;
+  nodeMat.userData._vpBakedVertexColors = true;
+  nodeMat.userData.uWindAmp = windAmp;
+  nodeMat.userData.uBotwFlutterAmp = flutterAmp;
+  nodeMat.userData.__canopyWeatherReady = true;
+
+  const uTime = asFloatUniformNode(timeUniform);
+  const uWeatherWind = asFloatUniformNode(weatherWindUniform);
+  const timeId = getUniformObjId(uTime);
+  const windId = getUniformObjId(uWeatherWind);
+
+  const posKey = `botw_sh_${instanced ? 'i' : 'u'}|${timeId}|${windId}`;
+  let cachedPosNode = _botwPosNodeCache.get(posKey);
+  if (!cachedPosNode) {
+    const uWindAmp = safeMaterialReference('userData.uWindAmp', 'float', 0) as unknown as ReturnType<
+      typeof float
+    >;
+    const uFlutterAmp = safeMaterialReference(
+      'userData.uBotwFlutterAmp',
+      'float',
+      0.8
+    ) as unknown as ReturnType<typeof float>;
+    const effWind = uWindAmp.mul(uWeatherWind);
+
+    const worldPos = instanced
+      ? modelWorldMatrix.mul(vec4(positionLocal, 1.0)).xyz
+      : modelWorldMatrix.mul(vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+    const crownPhase = instanced
+      ? worldPos.x.mul(0.42).add(worldPos.z.mul(0.37)).add(worldPos.y.mul(0.65))
+      : worldPos.x
+          .mul(0.42)
+          .add(worldPos.z.mul(0.37))
+          .add(worldPos.y.mul(0.65))
+          .add(positionGeometry.y.mul(0.7));
+    const radial = clamp(length(vec2(positionGeometry.x, positionGeometry.z)).mul(0.65).add(0.35), 0.25, 1.6);
+    const macroGust = sin(uTime.mul(1.85).add(crownPhase)).add(
+      sin(uTime.mul(3.3).add(crownPhase.mul(1.35))).mul(0.38)
+    );
+    const macroX = macroGust.mul(effWind).mul(0.082).mul(radial);
+    const macroZ = cos(uTime.mul(1.48).add(crownPhase.mul(0.9))).mul(effWind).mul(0.06).mul(radial);
+    const macroY = sin(uTime.mul(2.25).add(crownPhase)).mul(effWind).mul(0.022).mul(radial);
+
+    // Individual cluster tip flutter driven by `aBotwSway` (x = tipWeight 0.14..1.0, y = clusterPhase)
+    const swayAttr = attribute('aBotwSway', 'vec2');
+    const tipWeight = swayAttr.x;
+    const clusterPhase = swayAttr.y;
+    const flutterFreq = float(2.9).add(clamp(uWeatherWind, 0.3, 3.0).mul(1.25));
+    const effFlutter = uFlutterAmp.mul(uWeatherWind).mul(tipWeight);
+    const flutX = sin(uTime.mul(flutterFreq).add(clusterPhase).add(positionGeometry.y.mul(0.8)))
+      .mul(0.065)
+      .mul(effFlutter);
+    const flutZ = cos(uTime.mul(flutterFreq.mul(0.84)).add(clusterPhase.mul(1.37)))
+      .mul(0.055)
+      .mul(effFlutter);
+    const flutY = sin(uTime.mul(flutterFreq.mul(1.18)).add(clusterPhase.mul(0.72)))
+      .mul(0.032)
+      .mul(effFlutter);
+
+    cachedPosNode = positionLocal.add(
+      vec3(macroX.add(flutX), macroY.add(flutY), macroZ.add(flutZ))
+    ) as unknown as ReturnType<typeof vec3>;
+    _botwPosNodeCache.set(posKey, cachedPosNode);
+  }
+  nodeMat.positionNode = cachedPosNode;
+
+  const colKey = `botw_col_${mapTex.uuid}|${enableVertexPaintHsv ? 'vp' : 'nvp'}|${isEvergreen ? 'eg' : 'dec'}`;
+  let cachedCol = _botwColNodeCache.get(colKey);
+  if (!cachedCol) {
+    const texSample = texture(mapTex, uv());
+    const baseRgb = materialColor.rgb.mul(vertexColor().rgb);
+    const baseShift = attribute('aHsvShift', 'vec3');
+    const totalShift = enableVertexPaintHsv
+      ? baseShift.add(attribute('aPaintHsv', 'vec3'))
+      : baseShift;
+    const shiftedRgb = applyHsvShiftLinearTsl(baseRgb, totalShift);
+    const snowedRgb = applyWorldSnowRgbTsl(shiftedRgb.rgb, {
+      isFoliage: true,
+      isLeafCard: true,
+      isEvergreen,
+    });
+    _botwOpacityNodeCache.set(colKey, texSample.a as unknown as ReturnType<typeof float>);
+    cachedCol = vec4(snowedRgb, texSample.a) as unknown as ReturnType<typeof vec4>;
+    _botwColNodeCache.set(colKey, cachedCol);
+  }
+  nodeMat.colorNode = cachedCol;
+
+  const cachedOp = _botwOpacityNodeCache.get(colKey);
+  if (cachedOp) {
+    nodeMat.opacityNode = cachedOp;
+  }
+  nodeMat.alphaTestNode = float(alphaTest);
+  nodeMat.alphaTest = alphaTest;
+  nodeMat.transparent = false;
+  nodeMat.side = THREE.DoubleSide;
+
+  attachBotwPainterlyShader(nodeMat, {
+    isFoliage: true,
+    rimStrengthScale: 1.05,
+    shadowLiftScale: 0.92,
+    translucencyScale: 1.25,
+    skipWorldSnow: true,
+  });
+  nodeMat.needsUpdate = true;
+  return nodeMat;
+}
+
+/**
+ * Builds a Breath of the Wild / Ghibli style normal-transferred leaf shell directly around
+ * the invisible sculpted oval layout (`puffs`), with NO solid exterior canopy spheres.
+ * Produces ONE merged single-draw-call BufferGeometry for the entire leaf shell (plus an
+ * optional recessed low-poly shaded interior core) and works natively with InstancedMesh forests!
+ */
+function buildBotwLeafShellGroup(opts: {
+  config: StylizedCanopyConfig;
+  puffs: CanopyPuffTransform[];
+  crownMinY: number;
+  crownMaxY: number;
+  treeKey: string;
+  style: VisualStyleId;
+  timeUniform: { value: number };
+  weatherWindUniform: { value: number };
+  vpActive: boolean;
+  instancedMaterial: boolean;
+  detail: 'studio' | 'forest';
+}): THREE.Group {
+  const {
+    config,
+    puffs,
+    crownMinY,
+    crownMaxY,
+    treeKey,
+    style,
+    timeUniform,
+    weatherWindUniform,
+    vpActive,
+    instancedMaterial,
+    detail,
+  } = opts;
+
+  const group = new THREE.Group();
+  if (puffs.length === 0) return group;
+
+  const species: BotwLeafSpecies = config.botwLeafSpecies ?? (config.treeType === 'birch' ? 'birch' : 'oak');
+  const rawCount = Math.round(THREE.MathUtils.clamp(config.botwLeafCount ?? 540, 80, 1200));
+  const cardCount =
+    detail === 'forest'
+      ? Math.max(140, Math.min(440, Math.round(rawCount * 0.56)))
+      : rawCount;
+  const rawSize = THREE.MathUtils.clamp(config.botwLeafSize ?? 1.28, 0.25, 2.25);
+  const baseCardSize = detail === 'forest' ? rawSize * 1.24 : rawSize;
+  const perpendicular = THREE.MathUtils.clamp(config.botwLeafPerpendicular ?? 0.34, 0, 1);
+  const randomness = THREE.MathUtils.clamp(config.botwLeafRandomness ?? 0.5, 0, 1);
+  const normalBlend = THREE.MathUtils.clamp(config.botwLeafNormalBlend ?? 0.9, 0, 1);
+  const sizeRandomness = THREE.MathUtils.clamp(config.canopyLeafSizeRandomness ?? 0.42, 0, 1);
+  const hueSpreadNorm = THREE.MathUtils.clamp(config.canopyLeafHueSpread ?? 15, 0, 90) / 360;
+  const valueSpread = THREE.MathUtils.clamp(config.canopyLeafValueSpread ?? 0.14, 0, 0.45);
+  const globalHueNorm = (config.hueShift ?? 0) / 360;
+  const globalSatShift = (config.saturationShift ?? 0) * 0.65;
+  const globalValShift = (config.valueShift ?? 0) * 0.65;
+  const sunLiftAmt = THREE.MathUtils.clamp(config.sunCrownGradient ?? 0.44, 0, 0.6);
+  const windAmp = THREE.MathUtils.clamp(config.windSway ?? 1.0, 0, 2.2);
+  const flutterAmp = THREE.MathUtils.clamp(
+    (config.canopyLeafWindFlutter ?? 1.15) * Math.max(0.25, windAmp),
+    0,
+    3.5
+  );
+
+  const rand = createTreePrng(hashTreeSeed(treeKey, (config.seed ?? 1) + 9143));
+
+  // Precompute puff forward, inverse & normal matrices plus whole-crown center for smooth normal transfer
+  const puffMats: THREE.Matrix4[] = [];
+  const puffInvMats: THREE.Matrix4[] = [];
+  const puffNormalMats: THREE.Matrix3[] = [];
+  const puffWeights: number[] = [];
+  let totalWeight = 0;
+
+  const crownCenter = new THREE.Vector3();
+  const qTmp = new THREE.Quaternion();
+  const eTmp = new THREE.Euler();
+  const sTmp = new THREE.Vector3();
+  const pTmp = new THREE.Vector3();
+
+  for (const puff of puffs) {
+    eTmp.set(puff.rotX, puff.rotY, puff.rotZ);
+    qTmp.setFromEuler(eTmp);
+    sTmp.set(puff.scaleX, puff.scaleY, puff.scaleZ);
+    pTmp.set(puff.x, puff.y, puff.z);
+    const m = new THREE.Matrix4().compose(pTmp, qTmp, sTmp);
+    puffMats.push(m);
+    puffInvMats.push(m.clone().invert());
+    puffNormalMats.push(new THREE.Matrix3().getNormalMatrix(m));
+
+    const areaWeight =
+      puff.scaleX * puff.scaleY + puff.scaleY * puff.scaleZ + puff.scaleX * puff.scaleZ;
+    puffWeights.push(areaWeight);
+    totalWeight += areaWeight;
+    crownCenter.add(pTmp);
+  }
+  crownCenter.divideScalar(puffs.length);
+  const crownSpanY = Math.max(0.5, crownMaxY - crownMinY);
+
+  // Allocate exact cluster counts per puff proportionally to surface area so there are zero bald lobes
+  const perPuffCounts: number[] = new Array(puffs.length).fill(0);
+  let assignedTotal = 0;
+  for (let p = 0; p < puffs.length; p++) {
+    const share = Math.max(4, Math.round((puffWeights[p] / Math.max(0.001, totalWeight)) * cardCount));
+    perPuffCounts[p] = share;
+    assignedTotal += share;
+  }
+  while (assignedTotal > cardCount) {
+    let maxIdx = 0;
+    for (let p = 1; p < puffs.length; p++) {
+      if (perPuffCounts[p] > perPuffCounts[maxIdx]) maxIdx = p;
+    }
+    if (perPuffCounts[maxIdx] <= 4) break;
+    perPuffCounts[maxIdx]--;
+    assignedTotal--;
+  }
+  while (assignedTotal < cardCount) {
+    perPuffCounts[assignedTotal % puffs.length]++;
+    assignedTotal++;
+  }
+
+  // Optional soft shaded recessed inner core (OFF by default so zero solid spheres appear!)
+  const innerCoreEnabled = config.botwInnerCoreEnabled === true;
+  if (innerCoreEnabled) {
+    const coreScale = THREE.MathUtils.clamp(config.botwInnerCoreScale ?? 0.6, 0.4, 0.84);
+    const unitSphere = new THREE.IcosahedronGeometry(1, 1);
+    const nonIdxSphere = unitSphere.index ? unitSphere.toNonIndexed() : unitSphere;
+    if (nonIdxSphere !== unitSphere) unitSphere.dispose();
+
+    const baseLeafCol = new THREE.Color(config.canopyLeafColor ?? config.foliageBaseColor ?? '#66C247');
+    const coreDark = baseLeafCol.clone().offsetHSL(0.03, 0.04, -0.2);
+    const coreMid = baseLeafCol.clone().offsetHSL(0.01, 0.02, -0.1);
+    const tmpCoreCol = new THREE.Color();
+    const coreParts: THREE.BufferGeometry[] = [];
+    const cMat = new THREE.Matrix4();
+
+    for (let p = 0; p < puffs.length; p++) {
+      const puff = puffs[p];
+      const part = nonIdxSphere.clone();
+      eTmp.set(puff.rotX, puff.rotY, puff.rotZ);
+      qTmp.setFromEuler(eTmp);
+      sTmp.set(puff.scaleX * coreScale, puff.scaleY * coreScale, puff.scaleZ * coreScale);
+      pTmp.set(puff.x, puff.y, puff.z);
+      cMat.compose(pTmp, qTmp, sTmp);
+      part.applyMatrix4(cMat);
+
+      const posAttr = part.attributes.position as THREE.BufferAttribute;
+      const vCount = posAttr.count;
+      const cols = new Float32Array(vCount * 3);
+      const hsvs = new Float32Array(vCount * 3);
+      for (let v = 0; v < vCount; v++) {
+        const wy = posAttr.getY(v);
+        const hT = THREE.MathUtils.clamp((wy - crownMinY) / crownSpanY, 0, 1);
+        tmpCoreCol.copy(coreDark).lerp(coreMid, hT * 0.72);
+        cols[v * 3] = tmpCoreCol.r;
+        cols[v * 3 + 1] = tmpCoreCol.g;
+        cols[v * 3 + 2] = tmpCoreCol.b;
+        hsvs[v * 3] = globalHueNorm;
+        hsvs[v * 3 + 1] = globalSatShift;
+        hsvs[v * 3 + 2] = globalValShift;
+      }
+      part.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+      part.setAttribute('aHsvShift', new THREE.BufferAttribute(hsvs, 3));
+      coreParts.push(part);
+    }
+    nonIdxSphere.dispose();
+
+    const mergedCore = mergeGeometries(coreParts, false);
+    coreParts.forEach((pt) => pt.dispose());
+    if (mergedCore) {
+      mergedCore.computeBoundingSphere();
+      const rawCoreMat = adaptMaterialForVisualStyle(
+        new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          roughness: 0.96,
+          metalness: 0.0,
+          vertexColors: true,
+        }),
+        style
+      );
+      const patchedCoreMat = patchCanopyMaterial(rawCoreMat, {
+        instanced: instancedMaterial,
+        usePerVertexHsvAttr: true,
+        timeUniform,
+        windAmp,
+        weatherWindUniform,
+        windTipFactor: 0.082,
+        enableVertexPaintHsv: vpActive,
+        isEvergreen: species === 'pine',
+      });
+      const coreMesh = new THREE.Mesh(mergedCore, patchedCoreMat);
+      coreMesh.name = 'BotwLeafShellInnerCore';
+      coreMesh.castShadow = true;
+      coreMesh.receiveShadow = true;
+      coreMesh.userData.paintPart = 'leaves';
+      group.add(coreMesh);
+    }
+  }
+
+  // Cupped 4-triangle cluster quad template (5 control points -> 4 tris = 12 non-indexed vertices per card)
+  // Slightly cupped along +Z so edge-on cards still hold graceful volume instead of collapsing to a thin line!
+  const cupDepth = 0.14;
+  const edgeBack = -0.05;
+  const tplVerts: [number, number, number, number, number, number][] = [
+    // [x, y, z, u, v, tipWeight]
+    [0, 0, cupDepth, 0.5, 0.5, 0.14], // 0: Center
+    [-0.5, 0.5, edgeBack, 0, 1, 1.0], // 1: Top-Left
+    [0.5, 0.5, edgeBack, 1, 1, 1.0], // 2: Top-Right
+    [0.5, -0.5, edgeBack, 1, 0, 1.0], // 3: Bottom-Right
+    [-0.5, -0.5, edgeBack, 0, 0, 1.0], // 4: Bottom-Left
+  ];
+  // 4 CCW triangles facing +Z
+  const tplTris: [number, number, number][] = [
+    [0, 2, 1], // Top
+    [0, 3, 2], // Right
+    [0, 4, 3], // Bottom
+    [0, 1, 4], // Left
+  ];
+  // Precompute per-triangle geometric normal in card-local space
+  const tplTriNormals: THREE.Vector3[] = tplTris.map(([ia, ib, ic]) => {
+    const a = new THREE.Vector3(tplVerts[ia][0], tplVerts[ia][1], tplVerts[ia][2]);
+    const b = new THREE.Vector3(tplVerts[ib][0], tplVerts[ib][1], tplVerts[ib][2]);
+    const c = new THREE.Vector3(tplVerts[ic][0], tplVerts[ic][1], tplVerts[ic][2]);
+    return new THREE.Vector3().subVectors(b, a).cross(new THREE.Vector3().subVectors(c, a)).normalize();
+  });
+
+  const vertsPerCard = 12;
+  const maxVerts = assignedTotal * vertsPerCard;
+  const posArr = new Float32Array(maxVerts * 3);
+  const normArr = new Float32Array(maxVerts * 3);
+  const uvArr = new Float32Array(maxVerts * 2);
+  const colArr = new Float32Array(maxVerts * 3);
+  const hsvArr = new Float32Array(maxVerts * 3);
+  const swayArr = new Float32Array(maxVerts * 2);
+
+  const baseLeafColor = new THREE.Color(config.canopyLeafColor ?? config.foliageBaseColor ?? '#66C247');
+  const cardColor = new THREE.Color();
+  const vertColor = new THREE.Color();
+
+  const localDir = new THREE.Vector3();
+  const worldPos = new THREE.Vector3();
+  const puffNorm = new THREE.Vector3();
+  const crownNorm = new THREE.Vector3();
+  const shellNorm = new THREE.Vector3();
+  const testLocal = new THREE.Vector3();
+  const upRef = new THREE.Vector3();
+  const tangentX = new THREE.Vector3();
+  const tangentY = new THREE.Vector3();
+  const basisMat = new THREE.Matrix4();
+  const cardQuat = new THREE.Quaternion();
+  const spinQuat = new THREE.Quaternion();
+  const tiltQuat = new THREE.Quaternion();
+  const cardMatrix = new THREE.Matrix4();
+  const cardScaleVec = new THREE.Vector3();
+  const vPosTmp = new THREE.Vector3();
+  const vNormTmp = new THREE.Vector3();
+
+  const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+  let vertCursor = 0;
+
+  for (let pIdx = 0; pIdx < puffs.length; pIdx++) {
+    const countForPuff = perPuffCounts[pIdx];
+    const puffMat = puffMats[pIdx];
+    const puffNormalMat = puffNormalMats[pIdx];
+    const phaseOffset = rand() * Math.PI * 2;
+    const puffOutBias = new THREE.Vector3(
+      puffs[pIdx].x - crownCenter.x,
+      puffs[pIdx].y - crownCenter.y + 0.35,
+      puffs[pIdx].z - crownCenter.z
+    );
+    if (puffOutBias.lengthSq() < 0.001) {
+      puffOutBias.set(0, 1, 0);
+    } else {
+      puffOutBias.normalize();
+    }
+
+    for (let k = 0; k < countForPuff; k++) {
+      // 22% of clusters form a soft recessed inner-leaf depth layer (pure leaves, zero solid spheres!)
+      const isInnerLayer = k % 5 === 4;
+      let accepted = false;
+      // Full-sphere Fibonacci shell sampling with exterior-overlap rejection so zero cards are wasted inside!
+      for (let attempt = 0; attempt < 14; attempt++) {
+        let uY: number;
+        let theta: number;
+        if (attempt === 0) {
+          const frac = (k + 0.5) / countForPuff;
+          uY = 1 - frac * 1.96; // complete top-to-bottom coverage of the invisible oval!
+          uY = THREE.MathUtils.clamp(uY + (rand() - 0.5) * (0.22 + randomness * 0.22), -0.97, 0.98);
+          theta = k * goldenAngle + phaseOffset + (rand() - 0.5) * (0.45 + randomness * 0.55);
+        } else {
+          uY = -0.94 + rand() * 1.92;
+          theta = rand() * Math.PI * 2;
+        }
+        const rSin = Math.sqrt(Math.max(0, 1 - uY * uY));
+        localDir.set(Math.cos(theta) * rSin, uY, Math.sin(theta) * rSin);
+
+        // Outer shell sits at ~0.95..1.04; inner leaf layer sits tucked at ~0.72..0.82 for rich volume
+        const radialShell = isInnerLayer
+          ? 0.72 + rand() * 0.12
+          : 0.96 + (rand() - 0.5) * (0.12 + randomness * 0.2);
+        worldPos.copy(localDir).multiplyScalar(radialShell).applyMatrix4(puffMat);
+        puffNorm.copy(localDir).applyMatrix3(puffNormalMat).normalize();
+
+        // Only reject deeply buried overlaps on outer shell so the entire visible silhouette is packed lush
+        let buried = false;
+        const burySq = isInnerLayer ? 0.45 : 0.72;
+        for (let j = 0; j < puffs.length; j++) {
+          if (j === pIdx) continue;
+          testLocal.copy(worldPos).applyMatrix4(puffInvMats[j]);
+          if (testLocal.lengthSq() < burySq) {
+            buried = true;
+            break;
+          }
+        }
+        if (!buried) {
+          accepted = true;
+          break;
+        }
+      }
+      if (!accepted) {
+        // Fallback: place on the puff's guaranteed outward-facing hemisphere so no card is wasted buried!
+        localDir
+          .copy(puffOutBias)
+          .add(new THREE.Vector3((rand() - 0.5) * 1.2, (rand() - 0.5) * 1.2, (rand() - 0.5) * 1.2))
+          .normalize();
+        const radialShell = isInnerLayer ? 0.76 : 1.0;
+        worldPos.copy(localDir).multiplyScalar(radialShell).applyMatrix4(puffMat);
+        puffNorm.copy(localDir).applyMatrix3(puffNormalMat).normalize();
+      }
+
+      // Compute smooth BotW transferred shell normal: 68% puff lobe normal + 32% whole-crown dome normal
+      crownNorm.subVectors(worldPos, crownCenter);
+      crownNorm.y += crownSpanY * 0.16;
+      if (crownNorm.lengthSq() < 0.0001) {
+        crownNorm.set(0, 1, 0);
+      } else {
+        crownNorm.normalize();
+      }
+      shellNorm.copy(puffNorm).lerp(crownNorm, 0.32).normalize();
+
+      // Subtle outward lift when cards bristle perpendicularly
+      const outwardLift = (isInnerLayer ? 0 : 0.03 + perpendicular * 0.08) + (rand() - 0.5) * 0.16 * randomness;
+      worldPos.addScaledVector(puffNorm, outwardLift);
+
+      // Build surface-aligned tangent basis (local +Z = puffNorm -> 0% perpendicular lies flat on oval)
+      if (Math.abs(puffNorm.y) < 0.92) {
+        upRef.set(0, 1, 0);
+      } else {
+        upRef.set(1, 0, 0);
+      }
+      tangentX.crossVectors(upRef, puffNorm).normalize();
+      tangentY.crossVectors(puffNorm, tangentX).normalize();
+      basisMat.makeBasis(tangentX, tangentY, puffNorm);
+      cardQuat.setFromRotationMatrix(basisMat);
+
+      // Spin around shell normal (willow drapes gently downward; other species spin organically 360°)
+      const spinAngle =
+        species === 'willow'
+          ? (rand() - 0.5) * (0.45 + randomness * 0.85)
+          : rand() * Math.PI * 2;
+      spinQuat.setFromAxisAngle(puffNorm, spinAngle);
+      cardQuat.premultiply(spinQuat);
+
+      // Flat (0) ↔ Perpendicular (1) pitch + angular chaos controlled by Randomness
+      const basePitch = THREE.MathUtils.lerp(0.05, 1.46, perpendicular);
+      const pitchJitter = (rand() - 0.5) * 1.05 * randomness;
+      const rollJitter = (rand() - 0.5) * 1.12 * randomness;
+      const pitchSign = species === 'willow' ? 1 : rand() > 0.5 ? 1 : -1;
+      eTmp.set(
+        THREE.MathUtils.clamp(basePitch * pitchSign + pitchJitter, -1.55, 1.55),
+        (rand() - 0.5) * 0.52 * randomness,
+        rollJitter
+      );
+      tiltQuat.setFromEuler(eTmp);
+      cardQuat.multiply(tiltQuat);
+
+      // Cluster scale with organic size variety (inner depth leaves slightly fuller to seal internal shade)
+      const sizeFactor = THREE.MathUtils.lerp(1.0, 0.68 + rand() * 0.68, sizeRandomness);
+      const layerScale = isInnerLayer ? 1.12 : 1.0;
+      const sX = baseCardSize * sizeFactor * layerScale * (0.94 + rand() * 0.14);
+      const sY =
+        baseCardSize *
+        sizeFactor *
+        layerScale *
+        (species === 'willow' ? 1.28 : 0.94 + rand() * 0.14);
+      cardScaleVec.set(sX, sY, baseCardSize * sizeFactor * layerScale);
+      cardMatrix.compose(worldPos, cardQuat, cardScaleVec);
+
+      // Rich painterly BotW leaf color: vertical sunlit crown lift + seasonal hue/value variance + inner depth shade
+      const heightNorm = THREE.MathUtils.clamp((worldPos.y - crownMinY) / crownSpanY, 0, 1);
+      const hueJitter = (rand() - 0.5) * 2 * hueSpreadNorm;
+      const satJitter = (rand() - 0.5) * 0.12;
+      const valJitter = (rand() - 0.5) * 2 * valueSpread;
+      const crownSun = (heightNorm - 0.42) * sunLiftAmt * 0.38;
+      const undersideAo = THREE.MathUtils.clamp(shellNorm.y * 0.08, -0.09, 0.07);
+      const innerDepthAo = isInnerLayer ? -0.11 : 0;
+      const warmSunHue = (heightNorm - 0.45) * sunLiftAmt * -0.028 + (isInnerLayer ? 0.022 : 0);
+
+      cardColor
+        .copy(baseLeafColor)
+        .offsetHSL(
+          globalHueNorm + hueJitter + warmSunHue,
+          globalSatShift + satJitter,
+          globalValShift + valJitter + crownSun + undersideAo + innerDepthAo
+        );
+
+      const clusterPhase = rand() * Math.PI * 2;
+
+      // Emit 4 cupped triangles directly into flat buffers
+      for (let t = 0; t < 4; t++) {
+        const tri = tplTris[t];
+        // Geometric face normal transformed into tree space, then blended with smooth shell normal!
+        vNormTmp.copy(tplTriNormals[t]).applyQuaternion(cardQuat).normalize();
+        vNormTmp.lerp(shellNorm, normalBlend).normalize();
+
+        for (let vi = 0; vi < 3; vi++) {
+          const tv = tplVerts[tri[vi]];
+          vPosTmp.set(tv[0], tv[1], tv[2]).applyMatrix4(cardMatrix);
+
+          const p3 = vertCursor * 3;
+          const p2 = vertCursor * 2;
+          posArr[p3] = vPosTmp.x;
+          posArr[p3 + 1] = vPosTmp.y;
+          posArr[p3 + 2] = vPosTmp.z;
+
+          normArr[p3] = vNormTmp.x;
+          normArr[p3 + 1] = vNormTmp.y;
+          normArr[p3 + 2] = vNormTmp.z;
+
+          uvArr[p2] = tv[3];
+          uvArr[p2 + 1] = tv[4];
+
+          // Subtle center-to-tip tonal lift for lush Ghibli leaf depth
+          const tipLift = tv[5] > 0.5 ? 1.03 : 0.93;
+          vertColor.setRGB(
+            Math.min(1, cardColor.r * tipLift),
+            Math.min(1, cardColor.g * tipLift),
+            Math.min(1, cardColor.b * tipLift)
+          );
+          colArr[p3] = vertColor.r;
+          colArr[p3 + 1] = vertColor.g;
+          colArr[p3 + 2] = vertColor.b;
+
+          hsvArr[p3] = 0;
+          hsvArr[p3 + 1] = 0;
+          hsvArr[p3 + 2] = 0;
+
+          swayArr[p2] = tv[5];
+          swayArr[p2 + 1] = clusterPhase;
+
+          vertCursor++;
+        }
+      }
+    }
+  }
+
+  const shellGeo = new THREE.BufferGeometry();
+  shellGeo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+  shellGeo.setAttribute('normal', new THREE.BufferAttribute(normArr, 3));
+  shellGeo.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
+  shellGeo.setAttribute('color', new THREE.BufferAttribute(colArr, 3));
+  shellGeo.setAttribute('aHsvShift', new THREE.BufferAttribute(hsvArr, 3));
+  shellGeo.setAttribute('aBotwSway', new THREE.BufferAttribute(swayArr, 2));
+  shellGeo.computeBoundingSphere();
+  shellGeo.computeBoundingBox();
+
+  const clusterTex = getBotwLeafClusterTexture(species);
+  const rawLeafMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: clusterTex,
+    roughness: 0.85,
+    metalness: 0.0,
+    side: THREE.DoubleSide,
+    alphaTest: 0.4,
+    vertexColors: true,
+  });
+
+  const patchedLeafMat = patchBotwLeafShellMaterial(rawLeafMat, {
+    mapTex: clusterTex,
+    instanced: instancedMaterial,
+    timeUniform,
+    weatherWindUniform,
+    windAmp,
+    flutterAmp,
+    enableVertexPaintHsv: vpActive,
+    isEvergreen: species === 'pine',
+    alphaTest: 0.4,
+  });
+
+  const shellMesh = new THREE.Mesh(shellGeo, patchedLeafMat);
+  shellMesh.name = 'BotwLeafShell';
+  // Never shadow-cast thousands of double-sided alpha-tested leaf cards; use the lightweight solid shadow proxy below!
+  shellMesh.castShadow = false;
+  shellMesh.receiveShadow = true;
+  shellMesh.userData.paintPart = 'leaves';
+  group.add(shellMesh);
+
+  // Ultra-lightweight invisible solid shadow proxy (~20 tris per oval puff, ~120 tris/tree vs ~2,000+ alpha-tested leaf tris).
+  // Renders zero color/depth in the main pass while casting lush canopy shadows with ~95% less GPU shadow cost!
+  if (!innerCoreEnabled) {
+    const unitProxy = new THREE.IcosahedronGeometry(1, 0);
+    const nonIdxProxy = unitProxy.index ? unitProxy.toNonIndexed() : unitProxy;
+    if (nonIdxProxy !== unitProxy) unitProxy.dispose();
+
+    const proxyParts: THREE.BufferGeometry[] = [];
+    const pMat = new THREE.Matrix4();
+    for (let p = 0; p < puffs.length; p++) {
+      const puff = puffs[p];
+      const part = nonIdxProxy.clone();
+      eTmp.set(puff.rotX, puff.rotY, puff.rotZ);
+      qTmp.setFromEuler(eTmp);
+      sTmp.set(puff.scaleX * 0.88, puff.scaleY * 0.88, puff.scaleZ * 0.88);
+      pTmp.set(puff.x, puff.y, puff.z);
+      pMat.compose(pTmp, qTmp, sTmp);
+      part.applyMatrix4(pMat);
+      proxyParts.push(part);
+    }
+    nonIdxProxy.dispose();
+
+    const mergedProxy = mergeGeometries(proxyParts, false);
+    proxyParts.forEach((pt) => pt.dispose());
+    if (mergedProxy) {
+      mergedProxy.computeBoundingSphere();
+      const shadowOnlyMat = new THREE.MeshBasicMaterial({
+        colorWrite: false,
+        depthWrite: false,
+        side: THREE.FrontSide,
+      });
+      const proxyMesh = new THREE.Mesh(mergedProxy, shadowOnlyMat);
+      proxyMesh.name = 'BotwLeafShellShadowProxy';
+      proxyMesh.castShadow = true;
+      proxyMesh.receiveShadow = false;
+      proxyMesh.raycast = () => {};
+      proxyMesh.userData.noVertexPaint = true;
+      proxyMesh.userData.isShadowProxy = true;
+      group.add(proxyMesh);
+    }
+  }
+
+  return group;
+}
+
 /**
  * Merges all canopy puffs belonging to one tree into 1 BufferGeometry + 1 NodeMaterial per primitive slot,
  * cutting draw calls per tree from 12-18 down to 1 while preserving per-puff HSV shift and gradients.
@@ -2889,6 +3940,63 @@ export function buildSingleCanopyTreeGroup(
         detail
       );
       contentRoot.add(conGroup);
+    } else if (config.botwLeafShellEnabled) {
+      // 2b. Breath of the Wild / Ghibli Normal-Transferred Leaf Shell (invisible oval guide volumes, NO solid spheres!)
+      const layout = generateTreeCanopyLayout(config, treeKey, base.branchTips, base);
+      let crownMinY = Infinity;
+      let crownMaxY = -Infinity;
+      for (const puff of layout.puffs) {
+        if (puff.y - puff.scaleY < crownMinY) crownMinY = puff.y - puff.scaleY;
+        if (puff.y + puff.scaleY > crownMaxY) crownMaxY = puff.y + puff.scaleY;
+      }
+
+      const botwShellGrp = buildBotwLeafShellGroup({
+        config,
+        puffs: layout.puffs,
+        crownMinY,
+        crownMaxY,
+        treeKey,
+        style,
+        timeUniform,
+        weatherWindUniform,
+        vpActive,
+        instancedMaterial,
+        detail,
+      });
+      contentRoot.add(botwShellGrp);
+
+      if (layout.puffs.length > 0) {
+        root.userData.canopyPuffs =
+          Math.abs(treeScale - 1.0) > 0.001
+            ? layout.puffs.map((p) => ({
+                ...p,
+                x: p.x * treeScale,
+                y: p.y * treeScale,
+                z: p.z * treeScale,
+                scaleX: p.scaleX * treeScale,
+                scaleY: p.scaleY * treeScale,
+                scaleZ: p.scaleZ * treeScale,
+              }))
+            : layout.puffs;
+        if (Number.isFinite(crownMinY) && Number.isFinite(crownMaxY)) {
+          root.userData.canopyBounds = {
+            minY: crownMinY * treeScale,
+            maxY: crownMaxY * treeScale,
+          };
+        }
+      }
+
+      const fruitGrp = buildTreeFruitGroup(
+        config,
+        layout.puffs,
+        treeKey,
+        style,
+        sceneryTextures,
+        detail
+      );
+      if (fruitGrp) {
+        contentRoot.add(fruitGrp);
+      }
     } else if (species === 'birch') {
       const { group: birchGroup } = buildBirchLeafCanopyGroup(
         config,
@@ -3050,6 +4158,7 @@ interface ExtractedArchetypePart {
   castShadow: boolean;
   receiveShadow: boolean;
   isFoliage: boolean;
+  isShadowProxy?: boolean;
   paintPart?: string;
 }
 
@@ -3061,6 +4170,8 @@ function getRepresentativeTreeColorHex(
     ? config.ezTree?.leafTint ?? fallbackBaseColor ?? '#55AB42'
     : config.treeType === 'conifer'
     ? config.coniferTopColor ?? '#55A84E'
+    : config.botwLeafShellEnabled
+    ? config.canopyLeafColor ?? config.foliageBaseColor ?? fallbackBaseColor ?? '#66C247'
     : config.treeType === 'birch'
     ? config.birchLeafColor ?? '#88C846'
     : config.canopyLeavesEnabled
@@ -3233,6 +4344,7 @@ export function buildProceduralCanopyForest(
           castShadow: Boolean(mesh.castShadow),
           receiveShadow: Boolean(mesh.receiveShadow),
           isFoliage: mesh.userData?.paintPart === 'leaves',
+          isShadowProxy: Boolean(mesh.userData?.isShadowProxy),
           paintPart: mesh.userData?.paintPart as string | undefined,
         });
       });
@@ -3252,9 +4364,17 @@ export function buildProceduralCanopyForest(
 
       for (const part of parts) {
         const instMesh = new THREE.InstancedMesh(part.geometry, part.material, placements.length);
-        instMesh.name = part.isFoliage ? 'CanopyForestLeaves' : 'CanopyForestTrunks';
+        instMesh.name = part.isShadowProxy
+          ? 'CanopyForestShadowProxy'
+          : part.isFoliage
+          ? 'CanopyForestLeaves'
+          : 'CanopyForestTrunks';
         instMesh.castShadow = part.castShadow;
         instMesh.receiveShadow = part.receiveShadow;
+        if (part.isShadowProxy) {
+          instMesh.raycast = () => {};
+          instMesh.userData.isShadowProxy = true;
+        }
         if (part.paintPart) instMesh.userData.paintPart = part.paintPart;
 
         for (let i = 0; i < placedMeta.length; i++) {

@@ -1225,6 +1225,25 @@ export function buildPickupItemMesh(meshKind: PickupMeshKind, colorHex: string):
       holder.add(stave, bowStr, arrowShaft, arrowTip);
       break;
     }
+    case 'grapplingHook': {
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.04, 0.56, 7), steelMat);
+      shaft.position.y = 0.04;
+      const winch = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.08, 10), goldMat);
+      winch.rotation.z = Math.PI / 2;
+      winch.position.set(0, -0.14, 0.04);
+      const tip = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.14, 5), steelMat);
+      tip.position.y = 0.36;
+      holder.add(shaft, winch, tip);
+      for (let i = 0; i < 3; i++) {
+        const ang = (i / 3) * Math.PI * 2;
+        const arm = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.22, 0.036), steelMat);
+        arm.position.set(Math.cos(ang) * 0.1, 0.24, Math.sin(ang) * 0.1);
+        arm.rotation.set(Math.sin(ang) * 0.65, 0, -Math.cos(ang) * 0.65);
+        holder.add(arm);
+      }
+      holder.rotation.z = -0.35;
+      break;
+    }
     case 'shovel': {
       const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.035, 0.92, 6), woodMat);
       handle.position.y = 0.12;

@@ -459,10 +459,22 @@ import {
 } from '../../three/heroCombatEffects';
 import {
   attachEquipmentToCustomModel,
+  getHeroGrappleMuzzleWorldPos,
   setHeroBowDrawVisual,
+  setHeroGrappleClawLoaded,
   syncHeroEquipmentVisuals,
   type HeroEquipmentHandles,
 } from '../../three/heroEquipmentAttachments';
+import {
+  GrapplingHookController,
+  type GrappleAimTarget,
+  type GrappleCandidateEnemy,
+  type GrappleCandidateItem,
+  type GrappleCandidateSwitch,
+  type GrappleCandidateTree,
+  type GrappleHudSnapshot,
+  type GrappleStepCallbacks,
+} from '../../three/grapplingHookSystem';
 import {
   applyMotionPresetToBaddieRigRuntime,
   applyMotionPresetToHeroRigRuntime,
@@ -655,10 +667,20 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
   } | null>(null);
   const [glidePrompt, setGlidePrompt] = useState<'ready' | 'readySecond' | 'gliding' | null>(null);
   const [fishingBanner, setFishingBanner] = useState<'none' | 'waiting' | 'bite'>('none');
+  const [grappleHud, setGrappleHud] = useState<GrappleHudSnapshot>({
+    active: false,
+    phase: 'idle',
+    locked: false,
+    kind: null,
+    label: '',
+    distanceMeters: 0,
+    colorHex: '#94A3B8',
+  });
   const [inventoryStacks, setInventoryStacks] = useState<InventoryStack[]>([
     { itemId: 'iron_sword', qty: 1, durability: 100, maxDurability: 100 },
     { itemId: 'oak_shield', qty: 1, durability: 120, maxDurability: 120 },
     { itemId: 'wood_axe', qty: 1, durability: 90, maxDurability: 90 },
+    { itemId: 'grappling_hook', qty: 1, durability: 120, maxDurability: 120 },
     { itemId: 'parachute_blanket', qty: 1, durability: 100, maxDurability: 100 },
   ]);
   const [heroStatusBanner, setHeroStatusBanner] = useState<{
@@ -2876,6 +2898,29 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         }
         return;
       }
+      // While holding Use with the Grappling Hook equipped, moving the pointer/screen smoothly sweeps the crosshair
+      if (grappleAimActive) {
+        if (grappleLastMouseX < 0 || grappleLastMouseY < 0) {
+          grappleLastMouseX = e.clientX;
+          grappleLastMouseY = e.clientY;
+        } else {
+          const dx = e.clientX - grappleLastMouseX;
+          const dy = e.clientY - grappleLastMouseY;
+          grappleLastMouseX = e.clientX;
+          grappleLastMouseY = e.clientY;
+          grappleAimYaw -= dx * 0.0052;
+          grappleAimPitch = THREE.MathUtils.clamp(grappleAimPitch - dy * 0.0044, -0.82, 1.18);
+          if (resolvedCamModeRef.current === 'firstPerson') {
+            inputRef.current.cameraYaw -= dx * 0.0052;
+            inputRef.current.lookPitchOffset = THREE.MathUtils.clamp(
+              inputRef.current.lookPitchOffset - dy * 0.0044,
+              -1.1,
+              1.15
+            );
+          }
+        }
+        return;
+      }
       // When carrying a rock or boulder, moving the cursor smoothly guides the 3D orange aiming bullseye
       if (worldInteract?.carriedRock && !draggingCam) {
         const rect = dom.getBoundingClientRect();
@@ -3014,6 +3059,25 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
     const activeFxRuntimes: FxEmitterRuntime[] = [];
     const monsterVfx = new MonsterAttackVfxController(scene);
     const heroEffects = new HeroCombatEffectsController(scene);
+    const grapplingHook = new GrapplingHookController(scene);
+    let grappleAimActive = false;
+    let grappleUseWasHeld = false;
+    let grappleAimYaw = 0;
+    let grappleAimPitch = 0.1;
+    let grappleCamBlend = 0;
+    let grappleLastMouseX = -1;
+    let grappleLastMouseY = -1;
+    let lastGrappleHudKey = '';
+    const grappleSwitchesBuf: GrappleCandidateSwitch[] = [];
+    const grappleItemsBuf: GrappleCandidateItem[] = [];
+    const grappleEnemiesBuf: GrappleCandidateEnemy[] = [];
+    const grappleTreesBuf: GrappleCandidateTree[] = [];
+    const grappleRaycastRoots: THREE.Object3D[] = [];
+    const disarmedEnemyIds = new Set<string>();
+    const _grappleMuzzlePos = new THREE.Vector3();
+    const _grappleCamPos = new THREE.Vector3();
+    const _grappleLookTarget = new THREE.Vector3();
+    const _grappleAimDir = new THREE.Vector3();
     let activeRuntimeEntities: RuntimeEntity[] = [];
     const scentPuffGeo = new THREE.SphereGeometry(0.42, 10, 10);
     const sonarRingGeo = new THREE.RingGeometry(0.75, 1.08, 36);
@@ -4446,7 +4510,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         }
         if (entries.length === 0) {
           const fallbackPool = itemCatalog.filter(
-            (i) => i.id !== 'iron_sword' && i.id !== 'parachute_blanket'
+            (i) => i.id !== 'iron_sword' && i.id !== 'parachute_blanket' && i.id !== 'grappling_hook'
           );
           for (const pick of fallbackPool.slice(0, 2)) {
             const meta = resolveItemMetadata(pick);
@@ -7639,6 +7703,56 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           if (!useHeld && !inp.interactQueued) {
             interactConsumedLock = false;
           }
+
+          const holdingGrappleEquipped =
+            heldDefNow?.toolKind === 'grapplingHook' &&
+            !isDriving &&
+            !isSitting &&
+            !isSleeping &&
+            !isWarmingHearth &&
+            !worldInteract?.carriedRock &&
+            !playerBuilder?.isActive() &&
+            heroKnockdownPhase === 'none';
+
+          if (holdingGrappleEquipped && useHeld && grapplingHook.phase === 'idle') {
+            // Initialize aim yaw & pitch smoothly from current camera direction so there's zero view snap
+            camera.getWorldDirection(_grappleAimDir);
+            grappleAimYaw = Math.atan2(_grappleAimDir.x, _grappleAimDir.z);
+            grappleAimPitch = THREE.MathUtils.clamp(
+              Math.asin(THREE.MathUtils.clamp(_grappleAimDir.y, -0.75, 0.85)) + 0.06,
+              -0.45,
+              0.75
+            );
+            grappleLastMouseX = -1;
+            grappleLastMouseY = -1;
+            grappleAimActive = true;
+            grappleUseWasHeld = true;
+            grapplingHook.startAiming();
+            interactConsumedLock = true;
+          } else if (!holdingGrappleEquipped && grapplingHook.isAiming()) {
+            grapplingHook.cancelAiming();
+            grappleAimActive = false;
+            grappleUseWasHeld = false;
+            grappleLastMouseX = -1;
+            grappleLastMouseY = -1;
+          }
+          if (grappleAimActive) {
+            // Optional keyboard arrow fine-aiming alongside free pointer/screen aiming
+            const keyTurn =
+              (inp.keys.has('ArrowLeft') ? 1 : 0) - (inp.keys.has('ArrowRight') ? 1 : 0);
+            const keyPitch =
+              (inp.keys.has('ArrowUp') ? 1 : 0) - (inp.keys.has('ArrowDown') ? 1 : 0);
+            if (keyTurn !== 0) grappleAimYaw += keyTurn * 1.9 * dt;
+            if (keyPitch !== 0) {
+              grappleAimPitch = THREE.MathUtils.clamp(grappleAimPitch + keyPitch * 1.45 * dt, -0.82, 1.18);
+            }
+            const yawDiffAim = Math.atan2(
+              Math.sin(grappleAimYaw - heroYaw),
+              Math.cos(grappleAimYaw - heroYaw)
+            );
+            heroYaw += yawDiffAim * Math.min(1, dt * 16);
+          }
+
           const canRaiseShieldNow =
             !isDriving &&
             !isGliding &&
@@ -7647,6 +7761,8 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             !isWarmingHearth &&
             !isSleeping &&
             !isClimbing &&
+            !grappleAimActive &&
+            !grapplingHook.isBusy() &&
             heroKnockdownPhase === 'none' &&
             attackAnimTimer <= 0 &&
             !isBowDrawing &&
@@ -7655,7 +7771,8 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             canRaiseShieldNow &&
             !hasNearbyInteractablePrev &&
             !interactConsumedLock &&
-            heldDefNow?.toolKind !== 'fishingPole'
+            heldDefNow?.toolKind !== 'fishingPole' &&
+            heldDefNow?.toolKind !== 'grapplingHook'
           ) {
             if (inp.interactQueued) {
               shieldGuardTimer = 0.85;
@@ -7668,6 +7785,9 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           const wantsRun =
             (joyMag > 0.85 ||
               (useHeld &&
+                !holdingGrappleEquipped &&
+                !grappleAimActive &&
+                !grapplingHook.isBusy() &&
                 !isShieldBlockingNow &&
                 !isGliding &&
                 !hasNearbyInteractablePrev &&
@@ -7677,6 +7797,8 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             !isWarmingHearth &&
             !isClimbing &&
             !isGliding &&
+            !grappleAimActive &&
+            !grapplingHook.isBusy() &&
             energy > 0.5;
           isRunning = wantsRun && !staminaExhausted && stamina > 0.5 && effectiveMoveMag > 0.08;
           const shieldBraceSpeedMult = isShieldBlockingNow ? 0.72 : 1;
@@ -8090,6 +8212,13 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 isClimbing = false;
               }
             }
+          } else if (grapplingHook.isZipping()) {
+            // Hero kinematics are smoothly driven along the taut grappling rope during zipping
+            heroVelY = 0;
+            airborneTimer = 0;
+            isSwimming = false;
+            isClimbingStairs = false;
+            isGliding = false;
           } else {
           if (isGliding && canWalk) {
             collisionCtx.actorY = heroY;
@@ -9265,6 +9394,661 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               bowDrawCharge,
               isBowDrawing || bowDrawCharge > 0.02 || heldDefNow?.toolKind === 'bow'
             );
+            setHeroGrappleClawLoaded(activeHeroEquipment, grapplingHook.isClawLoadedInHand());
+          }
+
+          // Grappling Hook Aiming, Launch-on-Release, Rope Flight, Hero Zip & Remote Pulls
+          {
+            getHeroGrappleMuzzleWorldPos(
+              activeHeroEquipment,
+              heroX,
+              heroY,
+              heroZ,
+              heroYaw,
+              _grappleMuzzlePos
+            );
+
+            const grappleCallbacks: GrappleStepCallbacks = {
+              sampleSurfaceY: (sx, sz, refY) => {
+                let bestY = sampleGroundOrFrozenIceY(sx, sz);
+                for (let bi = 0; bi < buildingBlockEntries.length; bi++) {
+                  const b = buildingBlockEntries[bi];
+                  const surfY = sampleBuildingSurfaceY(
+                    b.entData,
+                    b.bx,
+                    b.bz,
+                    b.baseY,
+                    sx,
+                    sz,
+                    refY,
+                    openedDoorIds.has(b.entData.id)
+                  );
+                  if (surfY !== null && surfY > bestY) bestY = surfY;
+                }
+                if (playerBuilder) {
+                  const pbY = playerBuilder.sampleSurfaceY(sx, sz, refY);
+                  if (pbY !== null && pbY > bestY) bestY = pbY;
+                }
+                return bestY;
+              },
+              onLatch: (target: GrappleAimTarget) => {
+                shakeTimer = Math.max(shakeTimer, 0.08);
+                if (target.kind === 'switch') {
+                  AudioEngine.playLevelEventSound('door', activeLevel.audio.door);
+                } else {
+                  AudioEngine.playSound('hit');
+                }
+              },
+              onTriggerSwitch: (target: GrappleAimTarget) => {
+                const swCat = target.switchCategory;
+                if (swCat === 'interactiveProp' && target.entityId) {
+                  const ip = interactiveProps.find((p) => p.rt.id === target.entityId);
+                  if (ip && (ip.kind === 'pullLever' || ip.kind === 'pullRope')) {
+                    const pRt = ip.rt;
+                    const propY = sampleLevelHeight(activeLevel, pRt.x, pRt.z) + (pRt.elevationY ?? 0);
+                    ip.pulled = !ip.pulled;
+                    if (ip.kind === 'pullLever' && ip.indicatorMat) {
+                      ip.indicatorMat.color.set(ip.pulled ? '#22C55E' : '#F59E0B');
+                      ip.indicatorMat.emissive.set(ip.pulled ? '#16A34A' : '#D97706');
+                    }
+                    if (ip.kind === 'pullRope') {
+                      ip.ropePullOffset = -0.32;
+                      ip.ropePullVel = -1.6;
+                    }
+                    AudioEngine.playLevelEventSound('door', activeLevel.audio.door);
+                    spawnCombatSparks(pRt.x, propY + 1.1, pRt.z, ip.pulled ? '#4ADE80' : '#FACC15', 10, 4.8);
+                    const flagName =
+                      pRt.puzzleFlag?.trim() || (ip.kind === 'pullLever' ? 'lever_pulled' : 'rope_pulled');
+                    if (ip.pulled) {
+                      gameFlags.add(flagName);
+                      recentSolvedPuzzleIds.add(pRt.id);
+                      let targetDoor: RuntimeEntity | null = null;
+                      let bestDoorDist = 999;
+                      for (const dRt of runtimeEntities) {
+                        if (!dRt.alive || dRt.kind !== 'door' || dRt.opened) continue;
+                        const dd = Math.hypot(dRt.x - pRt.x, dRt.z - pRt.z);
+                        if (dd < bestDoorDist) {
+                          bestDoorDist = dd;
+                          targetDoor = dRt;
+                        }
+                      }
+                      if (targetDoor) {
+                        targetDoor.opened = true;
+                        targetDoor.requiresKey = false;
+                        openedDoorIds.add(targetDoor.id);
+                        AudioEngine.playSound('chime');
+                        showToast(`Grappled ${pRt.name} — ${targetDoor.name} unlocked!`);
+                      } else {
+                        showToast(`Grappled & activated ${pRt.name}!`);
+                      }
+                    } else {
+                      showToast(`Grappled & reset ${pRt.name}.`);
+                    }
+                  }
+                } else if (swCat === 'mechanism' && target.entityId) {
+                  const rt = runtimeEntityById.get(target.entityId);
+                  if (rt && rt.mechController && rt.mechanisms.length > 0) {
+                    const mech = rt.mechanisms[0];
+                    const changed = rt.mechController.trigger(mech.id, 'toggle');
+                    if (changed) {
+                      const nowOpen = rt.mechController.isOpen(mech.id);
+                      rt.opened = nowOpen;
+                      for (const rule of mech.triggers) {
+                        if (nowOpen && rule.setFlagOnOpen?.trim()) {
+                          gameFlags.add(rule.setFlagOnOpen.trim());
+                        }
+                        if (nowOpen && rt.mechController.markRewarded(mech.id)) {
+                          if (rule.rewardCoins && rule.rewardCoins > 0) coins += rule.rewardCoins;
+                          if (rule.rewardItemId) {
+                            const iDef = itemByIdRef.current.get(rule.rewardItemId);
+                            addItemToBag(
+                              rule.rewardItemId,
+                              1,
+                              iDef?.category === 'tool' || iDef?.category === 'weapon'
+                            );
+                          }
+                        }
+                      }
+                      AudioEngine.playSound('chime');
+                      showToast(`Grappled ${rt.name} (${nowOpen ? 'Activated' : 'Reset'})!`);
+                    }
+                  }
+                } else if (swCat === 'puzzle' && target.entityId) {
+                  const rt = runtimeEntityById.get(target.entityId);
+                  if (rt && rt.alive && !rt.opened) {
+                    rt.opened = true;
+                    recentSolvedPuzzleIds.add(rt.id);
+                    if (rt.puzzleFlag?.trim()) gameFlags.add(rt.puzzleFlag.trim());
+                    AudioEngine.playSound('chime');
+                    showToast(rt.puzzleRewardText?.trim() || `Triggered ${rt.name} remotely!`);
+                  }
+                } else if (swCat === 'door' && target.entityId) {
+                  const rt = runtimeEntityById.get(target.entityId);
+                  if (rt && rt.alive) {
+                    if (rt.requiresKey && keys <= 0) {
+                      showToast(`${rt.name} is locked — needs a Key!`);
+                    } else {
+                      if (rt.requiresKey && keys > 0) {
+                        keys -= 1;
+                        rt.requiresKey = false;
+                      }
+                      rt.opened = !rt.opened;
+                      if (rt.opened) openedDoorIds.add(rt.id);
+                      else openedDoorIds.delete(rt.id);
+                      AudioEngine.playLevelEventSound('door', activeLevel.audio.door);
+                      showToast(rt.opened ? `Pulled ${rt.name} open!` : `Pulled ${rt.name} shut!`);
+                    }
+                  }
+                } else if (swCat === 'pushBlock' && target.entityId && worldInteract) {
+                  const pb = worldInteract.pushBlocks.find((b) => b.id === target.entityId);
+                  if (pb && !pb.solved) {
+                    const dx = heroX - pb.x;
+                    const dz = heroZ - pb.z;
+                    const dLen = Math.max(0.01, Math.hypot(dx, dz));
+                    pb.x += (dx / dLen) * 1.15;
+                    pb.z += (dz / dLen) * 1.15;
+                    pb.y = sampleGroundOrFrozenIceY(pb.x, pb.z);
+                    pb.mesh.position.set(pb.x, pb.y, pb.z);
+                    AudioEngine.playSound('step');
+                    showToast('Yanked heavy stone block closer!');
+                  }
+                }
+              },
+              onGrabItem: (target: GrappleAimTarget) => {
+                const cat = target.itemCategory;
+                if (cat === 'runtimePickup' && target.entityId) {
+                  const rt = runtimeEntityById.get(target.entityId);
+                  if (rt && rt.alive) return rt.mesh;
+                } else if (cat === 'runtimeChest' && target.entityId) {
+                  const rt = runtimeEntityById.get(target.entityId);
+                  if (rt && rt.alive && !rt.opened) {
+                    return null;
+                  }
+                } else if (cat === 'droppedPickup' && target.entityId) {
+                  const dp = droppedPickups.find((d) => d.id === target.entityId && !d.collected);
+                  if (dp) return dp.mesh;
+                } else if (cat === 'fallenApple' && target.entityId) {
+                  const idx = Number(target.entityId.replace('apple_', ''));
+                  const ap = fallenApples[idx];
+                  if (ap && !ap.collected) return ap.group;
+                } else if (cat === 'pickupRock' && target.entityId && worldInteract) {
+                  const rk = worldInteract.rocks.find((r) => r.id === target.entityId && r.state === 'ground');
+                  if (rk) {
+                    rk.state = 'carried';
+                    return rk.mesh;
+                  }
+                } else if (cat === 'wallTorch' && target.entityId && worldInteract) {
+                  const wt = worldInteract.wallTorches.find((t) => t.id === target.entityId && !t.grabbed);
+                  if (wt) {
+                    worldInteract.grabWallTorch(wt);
+                    return null;
+                  }
+                }
+                return null;
+              },
+              onDisarmEnemy: (target: GrappleAimTarget) => {
+                const rt = target.entityId ? runtimeEntityById.get(target.entityId) : undefined;
+                if (rt && rt.alive) {
+                  disarmedEnemyIds.add(rt.id);
+                  rt.hitFlashTimer = 0.45;
+                  rt.recoilPitch = -0.38;
+                  rt.attackCooldown = Math.max(rt.attackCooldown, 2.4);
+                  rt.monsterAttackPower = Math.max(1, (rt.monsterAttackPower ?? 1) - 1);
+                  if (rt.aiState !== 'dying') {
+                    rt.aiState = 'stagger';
+                    rt.stateTimer = 1.1;
+                  }
+                  // Hide any weapon-named child mesh on the enemy rig when disarmed
+                  rt.mesh.traverse((ch) => {
+                    if (/sword|club|axe|spear|staff|weapon|blade|mace|hammer|bow|dagger/i.test(ch.name)) {
+                      ch.visible = false;
+                    }
+                  });
+                  spawnCombatSparks(
+                    rt.x,
+                    sampleLevelHeight(activeLevel, rt.x, rt.z) + 1.15 + rt.flightY,
+                    rt.z,
+                    '#FB923C',
+                    10,
+                    4.6
+                  );
+                  AudioEngine.playSound('hit');
+                  return {
+                    pulledMesh: null,
+                    weaponLabel: rt.isBoss ? 'Boss Blade' : `${rt.name}'s Weapon`,
+                  };
+                }
+                return { pulledMesh: null, weaponLabel: 'Enemy Weapon' };
+              },
+              onItemArrivedAtHand: (target: GrappleAimTarget) => {
+                if (target.kind === 'enemyWeapon') {
+                  const hasSword = inventoryStacksRef.current.some(
+                    (s) => s.itemId === 'iron_sword' && s.qty > 0
+                  );
+                  if (!hasSword) {
+                    addItemToBag('iron_sword', 1, false);
+                  } else {
+                    coins += 8;
+                  }
+                  AudioEngine.playSound('chime');
+                  showToast(
+                    hasSword
+                      ? `Snatched ${target.label} (+8 Gold)!`
+                      : `Snatched ${target.label} into your bag!`
+                  );
+                  return;
+                }
+                const cat = target.itemCategory;
+                if (cat === 'runtimePickup' && target.entityId) {
+                  const rt = runtimeEntityById.get(target.entityId);
+                  if (rt && rt.alive) {
+                    rt.alive = false;
+                    rt.mesh.visible = false;
+                    if (rt.kind === 'coin') {
+                      coins += 1;
+                      AudioEngine.playLevelEventSound('coin', activeLevel.audio.coin);
+                      showToast(`Reeled in ${rt.name}!`);
+                    } else if (rt.kind === 'key') {
+                      keys += 1;
+                      AudioEngine.playSound('chime');
+                      showToast(`Reeled in ${rt.name}!`);
+                    } else if (rt.pickupItemId) {
+                      const def = itemByIdRef.current.get(rt.pickupItemId);
+                      addItemToBag(rt.pickupItemId, Math.max(1, rt.pickupQty || 1), false);
+                      AudioEngine.playSound('chime');
+                      showToast(`Reeled in ${def?.name ?? rt.name}!`);
+                    } else {
+                      coins += 5;
+                      AudioEngine.playLevelEventSound('coin', activeLevel.audio.coin);
+                      showToast(`Reeled in ${rt.name} (+5 Gold)!`);
+                    }
+                  }
+                } else if (cat === 'runtimeChest' && target.entityId) {
+                  const rt = runtimeEntityById.get(target.entityId);
+                  if (rt && rt.alive && !rt.opened) {
+                    rt.opened = true;
+                    AudioEngine.playSound('chime');
+                    openChestModalFnRef.current(rt.id, rt.name);
+                  }
+                } else if (cat === 'droppedPickup' && target.entityId) {
+                  const dp = droppedPickups.find((d) => d.id === target.entityId && !d.collected);
+                  if (dp) {
+                    dp.collected = true;
+                    scene.remove(dp.mesh);
+                    const def = itemByIdRef.current.get(dp.itemId);
+                    addItemToBag(dp.itemId, dp.qty, false);
+                    AudioEngine.playSound('chime');
+                    showToast(`Reeled in ${def?.name ?? 'Item'} ×${dp.qty}!`);
+                  }
+                } else if (cat === 'fallenApple' && target.entityId) {
+                  const idx = Number(target.entityId.replace('apple_', ''));
+                  const ap = fallenApples[idx];
+                  if (ap && !ap.collected) {
+                    ap.collected = true;
+                    scene.remove(ap.group);
+                    addItemToBag('orchard_apple', 1, false);
+                    AudioEngine.playSound('chime');
+                    showToast(`Reeled in ${ap.label}!`);
+                  }
+                } else if (cat === 'pickupRock' && target.entityId && worldInteract) {
+                  const rk = worldInteract.rocks.find((r) => r.id === target.entityId);
+                  if (rk) {
+                    rk.x = heroX;
+                    rk.y = heroY + 0.8;
+                    rk.z = heroZ;
+                    rk.state = 'ground';
+                    worldInteract.pickUpRock(rk, heroX, heroZ, heroYaw);
+                    AudioEngine.playSound('step');
+                    showToast(
+                      rk.kind === 'boulder'
+                        ? 'Reeled Boulder into your hands!'
+                        : 'Reeled Rock into your hands!'
+                    );
+                  }
+                } else if (cat === 'wallTorch') {
+                  addItemToBag('campfire_torch', 1, false);
+                  AudioEngine.playSound('sparkle');
+                  showToast('Snatched Wall Torch into your bag!');
+                }
+              },
+              onZipArrive: (target, arrivalX, arrivalY, arrivalZ, vaultedEarly) => {
+                heroX = arrivalX;
+                heroY = arrivalY;
+                heroZ = arrivalZ;
+                if (vaultedEarly) {
+                  isClimbing = false;
+                  climbingTree = null;
+                  heroVelY = 10.4;
+                  jumpsUsed = 1;
+                  airborneTimer = 0.08;
+                  AudioEngine.playLevelEventSound('jump', activeLevel.audio.jump);
+                  return;
+                }
+                if (
+                  target.canClimb &&
+                  target.subKind === 'tree' &&
+                  target.treeIndex !== undefined
+                ) {
+                  const tr = islandHandles.choppableTrees[target.treeIndex];
+                  if (tr && !tr.chopped) {
+                    isClimbing = true;
+                    climbKind = 'tree';
+                    climbingTree = tr;
+                    climbAnchorX = tr.x;
+                    climbAnchorZ = tr.z;
+                    climbMaxY =
+                      target.treeMaxY ??
+                      (tr.canopyBottomOffsetY != null
+                        ? tr.y + Math.max(2.8, tr.canopyBottomOffsetY + 0.65)
+                        : tr.y + Math.max(2.8, tr.size * 2.8));
+                    heroY = THREE.MathUtils.clamp(heroY, tr.y + 0.2, climbMaxY);
+                    heroYaw = Math.atan2(tr.x - heroX, tr.z - heroZ);
+                    heroVelY = 0;
+                    airborneTimer = 0;
+                    jumpsUsed = 0;
+                    AudioEngine.playSound('step');
+                    return;
+                  }
+                }
+                if (target.canClimb && target.subKind === 'cliff' && env === 'openWorld') {
+                  isClimbing = true;
+                  climbKind = 'mountain';
+                  climbingTree = null;
+                  climbAnchorX = target.point.x;
+                  climbAnchorZ = target.point.z;
+                  climbMaxY = target.point.y + 3.2;
+                  heroYaw = Math.atan2(target.point.x - heroX, target.point.z - heroZ);
+                  heroVelY = 0;
+                  airborneTimer = 0;
+                  jumpsUsed = 0;
+                  AudioEngine.playSound('step');
+                  return;
+                }
+                if (target.canClimb && target.subKind === 'wall') {
+                  // Slight upward mantle hop so hero clears wall tops/windowsills smoothly
+                  isClimbing = false;
+                  climbingTree = null;
+                  heroVelY = 3.2;
+                  jumpsUsed = 0;
+                  airborneTimer = 0.04;
+                  AudioEngine.playSound('step');
+                  return;
+                }
+                // Roof, ledge, or lower ground: land solidly on feet ready to walk around
+                isClimbing = false;
+                climbingTree = null;
+                heroVelY = 0;
+                airborneTimer = 0;
+                jumpsUsed = 0;
+                floorY = Math.max(floorY, arrivalY);
+                AudioEngine.playSound('step');
+              },
+              onRetractComplete: () => {
+                AudioEngine.playSound('step');
+              },
+            };
+
+            // Allow jumping mid-zip to stylishly vault off the grappling hook
+            if (grapplingHook.isZipping() && inp.jumpQueued) {
+              inp.jumpQueued = false;
+              inp.jumpPressQueuedCount = 0;
+              grapplingHook.vaultCancelZip(heroX, heroY, heroZ, grappleCallbacks);
+            }
+
+            if (grapplingHook.isAiming()) {
+              if (!useHeld && grappleUseWasHeld) {
+                // Release Use -> Launch the Grappling Hook!
+                grappleUseWasHeld = false;
+                grappleAimActive = false;
+                grappleLastMouseX = -1;
+                grappleLastMouseY = -1;
+                if (isClimbing) {
+                  isClimbing = false;
+                  climbingTree = null;
+                }
+                if (grapplingHook.fire(_grappleMuzzlePos, camera)) {
+                  AudioEngine.playSound('whoosh');
+                }
+              } else {
+                // Populate zero-GC candidate lists for center crosshair aim
+                grappleSwitchesBuf.length = 0;
+                grappleItemsBuf.length = 0;
+                grappleEnemiesBuf.length = 0;
+                grappleTreesBuf.length = 0;
+                grappleRaycastRoots.length = 0;
+
+                for (let i = 0; i < interactiveProps.length; i++) {
+                  const ip = interactiveProps[i];
+                  if (ip.kind !== 'pullLever' && ip.kind !== 'pullRope') continue;
+                  const pRt = ip.rt;
+                  if (!pRt.alive) continue;
+                  const py = sampleLevelHeight(activeLevel, pRt.x, pRt.z) + (pRt.elevationY ?? 0);
+                  grappleSwitchesBuf.push({
+                    id: pRt.id,
+                    category: 'interactiveProp',
+                    label: pRt.name || (ip.kind === 'pullLever' ? 'Lever' : 'Pull Rope'),
+                    x: pRt.x,
+                    y: py + 1.0,
+                    z: pRt.z,
+                    radius: 1.05,
+                  });
+                }
+
+                for (let i = 0; i < runtimeEntities.length; i++) {
+                  const rt = runtimeEntities[i];
+                  if (!rt.alive) continue;
+                  const rBaseY =
+                    sampleLevelHeight(activeLevel, rt.x, rt.z) +
+                    (rt.elevationY ?? 0) +
+                    rt.yOffset +
+                    rt.flightY;
+                  if (rt.kind === 'baddie' && rt.aiState !== 'dying') {
+                    grappleEnemiesBuf.push({
+                      id: rt.id,
+                      label: rt.name || 'Enemy',
+                      x: rt.x,
+                      y: rBaseY,
+                      z: rt.z,
+                      radius: rt.isBoss ? 1.1 : 0.72,
+                      weaponHeight: rt.isBoss ? 1.55 : 1.05,
+                      disarmed: disarmedEnemyIds.has(rt.id),
+                    });
+                  } else if (rt.kind === 'coin' || rt.kind === 'key' || rt.pickupable) {
+                    grappleItemsBuf.push({
+                      id: rt.id,
+                      category: 'runtimePickup',
+                      label: rt.name || 'Treasure',
+                      x: rt.x,
+                      y: rBaseY + 0.55,
+                      z: rt.z,
+                      radius: 0.75,
+                    });
+                  } else if (rt.kind === 'treasure' && !rt.opened) {
+                    grappleItemsBuf.push({
+                      id: rt.id,
+                      category: 'runtimeChest',
+                      label: rt.name || 'Treasure Chest',
+                      x: rt.x,
+                      y: rBaseY + 0.65,
+                      z: rt.z,
+                      radius: 0.95,
+                    });
+                  } else if (rt.mechController && rt.mechanisms.length > 0) {
+                    grappleSwitchesBuf.push({
+                      id: rt.id,
+                      category: 'mechanism',
+                      label: rt.name || 'Switch',
+                      x: rt.x,
+                      y: rBaseY + 0.9,
+                      z: rt.z,
+                      radius: 1.05,
+                    });
+                  } else if (rt.kind === 'puzzle' && !rt.opened) {
+                    grappleSwitchesBuf.push({
+                      id: rt.id,
+                      category: 'puzzle',
+                      label: rt.name || 'Mechanism',
+                      x: rt.x,
+                      y: rBaseY + 0.9,
+                      z: rt.z,
+                      radius: 1.0,
+                    });
+                  } else if (rt.kind === 'door') {
+                    grappleSwitchesBuf.push({
+                      id: rt.id,
+                      category: 'door',
+                      label: rt.name || 'Door',
+                      x: rt.x,
+                      y: rBaseY + 1.2,
+                      z: rt.z,
+                      radius: 1.15,
+                    });
+                  }
+                }
+
+                for (let i = 0; i < droppedPickups.length; i++) {
+                  const dp = droppedPickups[i];
+                  if (dp.collected) continue;
+                  const dDef = itemByIdRef.current.get(dp.itemId);
+                  grappleItemsBuf.push({
+                    id: dp.id,
+                    category: 'droppedPickup',
+                    label: dDef?.name || 'Item',
+                    x: dp.x,
+                    y: dp.y + 0.35,
+                    z: dp.z,
+                    radius: 0.65,
+                  });
+                }
+
+                for (let i = 0; i < fallenApples.length; i++) {
+                  const ap = fallenApples[i];
+                  if (ap.collected) continue;
+                  grappleItemsBuf.push({
+                    id: `apple_${i}`,
+                    category: 'fallenApple',
+                    label: ap.label || 'Apple',
+                    x: ap.x,
+                    y: ap.y + 0.2,
+                    z: ap.z,
+                    radius: 0.55,
+                  });
+                }
+
+                if (worldInteract) {
+                  for (let i = 0; i < worldInteract.rocks.length; i++) {
+                    const rk = worldInteract.rocks[i];
+                    if (rk.state !== 'ground') continue;
+                    grappleItemsBuf.push({
+                      id: rk.id,
+                      category: 'pickupRock',
+                      label: rk.kind === 'boulder' ? 'Boulder' : 'Rock',
+                      x: rk.x,
+                      y: rk.y + rk.radius * 0.7,
+                      z: rk.z,
+                      radius: Math.max(0.55, rk.radius * 1.25),
+                    });
+                  }
+                  for (let i = 0; i < worldInteract.wallTorches.length; i++) {
+                    const wt = worldInteract.wallTorches[i];
+                    if (wt.grabbed) continue;
+                    grappleItemsBuf.push({
+                      id: wt.id,
+                      category: 'wallTorch',
+                      label: 'Wall Torch',
+                      x: wt.x,
+                      y: wt.y,
+                      z: wt.z,
+                      radius: 0.65,
+                    });
+                  }
+                  for (let i = 0; i < worldInteract.pushBlocks.length; i++) {
+                    const pb = worldInteract.pushBlocks[i];
+                    if (pb.solved) continue;
+                    grappleSwitchesBuf.push({
+                      id: pb.id,
+                      category: 'pushBlock',
+                      label: 'Stone Block',
+                      x: pb.x,
+                      y: pb.y + pb.halfSize,
+                      z: pb.z,
+                      radius: Math.max(0.85, pb.halfSize * 1.15),
+                    });
+                  }
+                }
+
+                for (let i = 0; i < islandHandles.choppableTrees.length; i++) {
+                  const tr = islandHandles.choppableTrees[i];
+                  if (tr.chopped) continue;
+                  const crownY =
+                    tr.canopyBottomOffsetY != null
+                      ? tr.y + Math.max(2.8, tr.canopyBottomOffsetY + 0.65)
+                      : tr.y + Math.max(2.8, tr.size * 2.8);
+                  grappleTreesBuf.push({
+                    index: i,
+                    label: tr.hasFruit && (tr.fruitCount ?? 0) > 0 ? 'Fruit Tree' : 'Tree',
+                    x: tr.x,
+                    y: tr.y,
+                    z: tr.z,
+                    trunkRadius: Math.max(0.45, tr.size * 0.34),
+                    height: Math.max(3.6, crownY - tr.y + 2.4),
+                    maxClimbY: crownY,
+                  });
+                }
+
+                // Collect solid world roots for raycasting (terrain, mountains, buildings, player cottages, platforms)
+                for (let i = 0; i < scene.children.length; i++) {
+                  const ch = scene.children[i];
+                  if (!ch.visible || ch === heroRoot || ch === grapplingHook.group) continue;
+                  if (ch instanceof THREE.Light) continue;
+                  grappleRaycastRoots.push(ch);
+                }
+
+                grapplingHook.updateAim(
+                  {
+                    camera,
+                    heroX,
+                    heroY,
+                    heroZ,
+                    heroObject: heroRoot,
+                    raycastRoots: grappleRaycastRoots,
+                    switches: grappleSwitchesBuf,
+                    items: grappleItemsBuf,
+                    enemies: grappleEnemiesBuf,
+                    trees: grappleTreesBuf,
+                    maxRange: heldDefNow?.weaponRange ?? 38,
+                  },
+                  simDt
+                );
+              }
+            }
+
+            const grapplePose = grapplingHook.update(
+              simDt,
+              _grappleMuzzlePos,
+              heroX,
+              heroY,
+              heroZ,
+              grappleCallbacks
+            );
+            if (grapplePose.overrideHeroPos) {
+              heroX = grapplePose.heroX;
+              heroY = grapplePose.heroY;
+              heroZ = grapplePose.heroZ;
+              heroYaw = grapplePose.heroYaw;
+              heroVelY = 0;
+              airborneTimer = 0;
+              jumpsUsed = 0;
+            }
+
+            const snap = grapplingHook.getHudSnapshot();
+            const hudKey = snap.active
+              ? `${snap.phase}|${snap.locked ? 1 : 0}|${snap.kind ?? ''}|${snap.label}|${snap.distanceMeters}`
+              : 'off';
+            if (hudKey !== lastGrappleHudKey) {
+              lastGrappleHudKey = hudKey;
+              setGrappleHud(snap);
+            }
           }
 
           const resolveAttackClipSlot = (kind: HeroAttackKind): CustomClipSlot => {
@@ -9393,9 +10177,10 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             else if (isSitting) heroCustom.setAction('sit', 0.12);
             else if (isWarmingHearth) heroCustom.setAction('idle', 0.14);
             else if (isClimbing) heroCustom.setAction('climbVertical', 0.12);
-            else if (pullAnimTimer > 0) heroCustom.setAction('pull', 0.08);
+            else if (pullAnimTimer > 0 || grapplingHook.phase === 'pullingItem' || grapplingHook.phase === 'pullingSwitch') heroCustom.setAction('pull', 0.08);
             else if (hugAnimTimer > 0) heroCustom.setAction('hug', 0.1);
-            else if (isBowDrawing) heroCustom.setAction('bowPull', 0.08);
+            else if (isBowDrawing || grappleAimActive || grapplingHook.phase === 'firing') heroCustom.setAction('bowPull', 0.08);
+            else if (grapplingHook.isZipping()) heroCustom.setAction('jump', 0.08);
             else if (attackAnimTimer > 0)
               heroCustom.setAction(resolveAttackClipSlot(activeAttackKind), 0.08);
             else if (isShieldBlockingNow) heroCustom.setAction('block', 0.08);
@@ -9784,6 +10569,33 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 targetForearmRX = -0.78 * envW;
                 targetBodyRoll = sway;
                 targetHeadX = 0.12 * envW;
+              } else if (
+                grappleAimActive ||
+                grapplingHook.phase === 'firing' ||
+                grapplingHook.phase === 'zipping'
+              ) {
+                // Aiming & flying on the grappling hook: right arm extended straight down the aim/rope line
+                const pitchLift = THREE.MathUtils.clamp(grappleAimPitch, -0.7, 1.0);
+                targetArmRX = -1.52 - pitchLift * 0.65;
+                targetArmRY = 0.08;
+                targetArmRZ = -0.06;
+                targetForearmRX = -0.14;
+                targetArmLX = grapplingHook.isZipping() ? -0.45 : -0.62;
+                targetArmLZ = 0.24;
+                targetBodyPitch = grapplingHook.isZipping() ? 0.28 : 0.04;
+                targetHeadX = -pitchLift * 0.45;
+              } else if (
+                grapplingHook.phase === 'pullingItem' ||
+                grapplingHook.phase === 'pullingSwitch'
+              ) {
+                // Braced yank pose while reeling treasure, weapon, or switch back toward hero
+                targetArmRX = -1.05;
+                targetArmRY = -0.22;
+                targetArmRZ = -0.18;
+                targetForearmRX = -0.92;
+                targetArmLX = -0.82;
+                targetForearmLX = -0.68;
+                targetBodyPitch = -0.18;
               } else if (isBowDrawing) {
                 // Aiming & drawing bowstring: left arm extended holding bow, right arm pulling string toward cheek
                 const draw = THREE.MathUtils.clamp(bowDrawCharge, 0, 1);
@@ -12321,7 +13133,9 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           // Interact action (also reels/casts fishing pole if holding it and no NPC/door nearby)
           const didInteract = inp.interactQueued;
           inp.interactQueued = false;
-          let interactConsumed = false;
+          let interactConsumed = Boolean(
+            heldDefNow?.toolKind === 'grapplingHook' || grappleAimActive || grapplingHook.isBusy()
+          );
 
           const _profBeforeBuilder = performance.now();
           hitchProfiler.addSpan(HITCH_SLOTS.HERO_PHYSICS, _profBeforeBuilder - _profHeroStart);
@@ -18753,11 +19567,54 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               );
             }
 
+            // Smoothly blend into an over-the-right-shoulder aiming camera while holding Use with the Grappling Hook
+            grappleCamBlend = THREE.MathUtils.damp(
+              grappleCamBlend,
+              grappleAimActive ? 1 : 0,
+              grappleAimActive ? 14 : 9,
+              dt
+            );
+            if (grappleCamBlend > 0.008 && !activeCutaway) {
+              const cosP = Math.cos(grappleAimPitch);
+              const sinP = Math.sin(grappleAimPitch);
+              const fwdX = Math.sin(grappleAimYaw) * cosP;
+              const fwdY = sinP;
+              const fwdZ = Math.cos(grappleAimYaw) * cosP;
+              const rightX = -Math.cos(grappleAimYaw);
+              const rightZ = Math.sin(grappleAimYaw);
+              const shoulderX = heroX + rightX * 0.66;
+              const shoulderY = heroY + 1.62;
+              const shoulderZ = heroZ + rightZ * 0.66;
+              const camBack = 2.85;
+              _grappleCamPos.set(
+                shoulderX - fwdX * camBack + shakeX * 0.35,
+                shoulderY - fwdY * camBack + shakeY * 0.35,
+                shoulderZ - fwdZ * camBack
+              );
+              const minAimCamY = sampleLevelHeight(activeLevel, _grappleCamPos.x, _grappleCamPos.z) + 0.58;
+              if (_grappleCamPos.y < minAimCamY) _grappleCamPos.y = minAimCamY;
+              if (heroInsideWalkInBuilding && insideBuildingCeilingY < 900) {
+                _grappleCamPos.y = Math.min(_grappleCamPos.y, insideBuildingCeilingY - 0.36);
+              }
+              _grappleLookTarget.set(
+                shoulderX + fwdX * 26,
+                shoulderY + fwdY * 26,
+                shoulderZ + fwdZ * 26
+              );
+              _targetCamPos.lerp(_grappleCamPos, grappleCamBlend);
+              _lookTarget.lerp(_grappleLookTarget, grappleCamBlend);
+              if (grappleAimActive) {
+                smoothCamYaw = grappleAimYaw;
+              }
+            }
+
             if (activeCutaway) {
               _cutBaseCamPos.copy(_targetCamPos);
               _cutBaseCamLook.copy(_lookTarget);
             } else {
-              camera.position.lerp(_targetCamPos, insideBuildingBounds ? 0.28 : 0.2);
+              const camLerpRate =
+                grappleCamBlend > 0.08 ? 0.38 : insideBuildingBounds ? 0.28 : 0.2;
+              camera.position.lerp(_targetCamPos, camLerpRate);
               camera.lookAt(_lookTarget);
               _cutCurrLook.copy(_lookTarget);
               camera.updateMatrixWorld();
@@ -19290,6 +20147,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       activeFxRuntimes.length = 0;
       monsterVfx.dispose();
       heroEffects.dispose();
+      grapplingHook.dispose();
       for (const rt of activeRuntimeEntities) {
         rt.hpBar?.tex.dispose();
       }
@@ -20707,6 +21565,73 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             to use{' '}
             <span style={{ color: promptBuilt.accentHex }}>Crafting Bench</span>
           </span>
+        </div>
+      )}
+
+      {/* Grappling Hook Targeting Crosshair (active while holding Use with Grappling Hook loaded) */}
+      {controlsActive && grappleHud.active && !builderHud.active && (
+        <div className="pointer-events-none fixed inset-0 z-30 flex items-center justify-center">
+          <div className="relative flex flex-col items-center">
+            <svg
+              width={grappleHud.locked ? 68 : 78}
+              height={grappleHud.locked ? 68 : 78}
+              viewBox="0 0 80 80"
+              className="transition-all duration-150 drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]"
+            >
+              {/* Outer aiming ring */}
+              <circle
+                cx="40"
+                cy="40"
+                r={grappleHud.locked ? 22 : 26}
+                fill="none"
+                stroke={grappleHud.colorHex}
+                strokeWidth={grappleHud.locked ? 2.2 : 1.5}
+                strokeDasharray={grappleHud.locked ? 'none' : '8 6'}
+                opacity={grappleHud.locked ? 0.95 : 0.72}
+              />
+              {/* Four corner grapple brackets */}
+              <path
+                d="M15 26 L15 15 L26 15 M54 15 L65 15 L65 26 M65 54 L65 65 L54 65 M26 65 L15 65 L15 54"
+                fill="none"
+                stroke={grappleHud.colorHex}
+                strokeWidth="2.4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              {/* Center aim diamond */}
+              <polygon
+                points="40,35 45,40 40,45 35,40"
+                fill={grappleHud.locked ? grappleHud.colorHex : '#FFFFFF'}
+                stroke="#0F172A"
+                strokeWidth="1.2"
+              />
+              {/* Subtle horizontal & vertical ticks */}
+              <path
+                d="M40 8 L40 16 M40 64 L40 72 M8 40 L16 40 M64 40 L72 40"
+                stroke={grappleHud.colorHex}
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                opacity="0.88"
+              />
+            </svg>
+
+            <div className="mt-2 flex flex-col items-center gap-0.5">
+              <div
+                className="px-2.5 py-1 rounded-lg bg-[#0B101B]/88 border text-[11px] font-extrabold tracking-wide shadow-md whitespace-nowrap"
+                style={{
+                  borderColor: `${grappleHud.colorHex}80`,
+                  color: grappleHud.locked ? grappleHud.colorHex : '#E2E8F0',
+                }}
+              >
+                {grappleHud.locked
+                  ? `${grappleHud.label} · ${grappleHud.distanceMeters}m`
+                  : grappleHud.label}
+              </div>
+              <div className="text-[10px] font-bold text-white/80 drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)]">
+                Move screen to aim · Release Use to fire
+              </div>
+            </div>
+          </div>
         </div>
       )}
 

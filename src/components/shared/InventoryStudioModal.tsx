@@ -69,6 +69,7 @@ const MESH_OPTIONS: { kind: PickupMeshKind; label: string; defaultIcon: string }
   { kind: 'bone', label: 'Bone Relic', defaultIcon: 'bone' },
   { kind: 'gem', label: 'Crystal Gem', defaultIcon: 'gem' },
   { kind: 'blanket', label: 'Parachute Blanket', defaultIcon: 'blanket' },
+  { kind: 'grapplingHook', label: 'Grappling Hook', defaultIcon: 'anchor' },
 ];
 
 const QUICK_KEYS = [
@@ -879,6 +880,7 @@ export const InventoryStudioModal: React.FC<{
                             <option value="axe">Axe (Chop Trees)</option>
                             <option value="fishingPole">Fishing Pole</option>
                             <option value="torch">Torch (Light)</option>
+                            <option value="grapplingHook">Grappling Hook</option>
                           </select>
                         </div>
                         <div className="space-y-1">

@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  Anchor,
   Axe,
   Backpack,
   Bone,
@@ -66,6 +67,8 @@ export const InventoryItemIcon: React.FC<{
       return <Shield {...props} />;
     case 'backpack':
       return <Backpack {...props} />;
+    case 'anchor':
+      return <Anchor {...props} />;
     case 'blanket':
     case 'wind':
       return <Wind {...props} />;

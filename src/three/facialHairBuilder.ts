@@ -2081,7 +2081,7 @@ export function buildFacialHairGroup(
     });
     const hairMesh = new THREE.Mesh(mergedStrands, strandMat);
     hairMesh.name = 'CharFacialHairStrands';
-    hairMesh.castShadow = true;
+    hairMesh.castShadow = false;
     hairMesh.receiveShadow = true;
     group.add(hairMesh);
   }

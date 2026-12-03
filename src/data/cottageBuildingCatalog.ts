@@ -1543,42 +1543,84 @@ export const SURFACE_DETAIL_BRUSHES: {
   label: string;
   blurb: string;
   accent: string;
+  group: 'wall' | 'path' | 'utility';
 }[] = [
   {
     id: 'moss',
     label: 'Moss Clumps',
     blurb: 'Paint 3D bumpy moss cushions across wall bases & stonework',
     accent: '#6E9B3E',
+    group: 'wall',
   },
   {
     id: 'ivy',
     label: 'Climbing Ivy',
     blurb: 'Drag 3D woody vines & lobed leaves anywhere on walls',
     accent: '#3F7A38',
+    group: 'wall',
   },
   {
     id: 'weeds',
     label: 'Crevice Weeds',
     blurb: 'Paint 3D weeds & clovers tucked into cobblestone cracks',
     accent: '#82A844',
+    group: 'wall',
   },
   {
     id: 'crack',
     label: '3D Cracks',
     blurb: 'Drag recessed fracture cracks with lit 3D beveled edges',
     accent: '#9C8D78',
+    group: 'wall',
   },
   {
     id: 'chip',
-    label: 'Chipped Gouges',
+    label: 'Chipped Wall',
     blurb: 'Dab 3D chipped stone & plaster cavities showing broken depth',
     accent: '#C4B6A1',
+    group: 'wall',
+  },
+  {
+    id: 'paintChip',
+    label: 'Chipped Paint',
+    blurb: 'Delicate organic flaking paint revealing off-white with a fine grey border',
+    accent: '#EFECE3',
+    group: 'wall',
+  },
+  {
+    id: 'grassPatch',
+    label: 'Grass Clumps',
+    blurb: 'Paint lush rounded organic grass clump masses down the center or edges of paths',
+    accent: '#5C8A30',
+    group: 'path',
+  },
+  {
+    id: 'pebbles',
+    label: 'Pebbles',
+    blurb: 'Scatter small imperfect multi-hue pebbles of varied sizes along roads & ground',
+    accent: '#A99984',
+    group: 'path',
+  },
+  {
+    id: 'cobblestone',
+    label: 'Cobblestone',
+    blurb: 'Paint complete non-overlapping 3D organic cobblestones with smaller stones in between',
+    accent: '#8B8982',
+    group: 'path',
+  },
+  {
+    id: 'puddle',
+    label: 'Puddle',
+    blurb: 'Stamp a uniquely randomized reflective rainwater puddle onto paths & ground',
+    accent: '#6992A8',
+    group: 'path',
   },
   {
     id: 'erase',
     label: 'Erase Detail',
-    blurb: 'Brush away nearby moss, ivy, weeds, cracks, or chips',
+    blurb: 'Brush away nearby wall or path details (moss, ivy, paint chips, grass, pebbles, cobbles, puddles)',
     accent: '#E06B58',
+    group: 'utility',
   },
 ];
 

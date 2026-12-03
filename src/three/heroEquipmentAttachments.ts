@@ -13,6 +13,7 @@ import { applyBotwStyleToObject } from './botwStyleUtils';
 import { buildPickupItemMesh, type BaddieRig, type HeroRig } from './proceduralModels';
 import type { QuadrupedMonsterRig } from './quadrupedMonsterBuilder';
 import { buildStylizedFireAssembly } from './stylizedVfxMaterials';
+import { buildGrapplingHookHandProp } from './grapplingHookSystem';
 
 export interface HeroEquipmentHandles {
   handGripL?: THREE.Object3D;
@@ -28,6 +29,7 @@ export interface HeroEquipmentHandles {
   fishingPole?: THREE.Group;
   fishingRodTip?: THREE.Object3D;
   torch?: THREE.Group;
+  grapplingHook?: THREE.Group;
   heldGeneric?: THREE.Mesh;
   shield?: THREE.Group | THREE.Mesh;
   wearHeadHat?: THREE.Group;
@@ -627,6 +629,7 @@ function buildHeldItemsInAnchor(anchor: THREE.Group, heroScale: number): {
   fishingPole: THREE.Group;
   fishingRodTip: THREE.Object3D;
   torch: THREE.Group;
+  grapplingHook: THREE.Group;
   heldGeneric: THREE.Mesh;
 } {
   const hs = heroScale;
@@ -814,7 +817,11 @@ function buildHeldItemsInAnchor(anchor: THREE.Group, heroScale: number): {
   wateringCan.add(wcBody, wcSpout, wcRose, wcHandle);
   anchor.add(wateringCan);
 
-  return { sword, axe, shovel, rake, hoe, broom, wateringCan, fishingPole, fishingRodTip, torch, heldGeneric };
+  // 11. Grappling Hook Launcher (forged iron 3-prong claw + brass winch spool)
+  const grapplingHook = buildGrapplingHookHandProp(hs);
+  anchor.add(grapplingHook);
+
+  return { sword, axe, shovel, rake, hoe, broom, wateringCan, fishingPole, fishingRodTip, torch, grapplingHook, heldGeneric };
 }
 
 /**
@@ -1254,6 +1261,7 @@ export function attachEquipmentToCustomModel(
     fishingPole: held.fishingPole,
     fishingRodTip: held.fishingRodTip,
     torch: held.torch,
+    grapplingHook: held.grapplingHook,
     heldGeneric: held.heldGeneric,
     shield: customShield,
     wearHeadHat,
@@ -1562,6 +1570,12 @@ export function syncHeroEquipmentVisuals(
     const torchLight = handles.torch.userData.torchLight as THREE.PointLight | undefined;
     if (torchLight) torchLight.intensity = torchOn ? 5.2 : 0;
   }
+  if (handles.grapplingHook) {
+    handles.grapplingHook.visible = showNativeHeld && heldTool === 'grapplingHook';
+    if (handles.grapplingHook.visible) {
+      applySavedGripOffsetToNativeHandle(handles.grapplingHook, activeHeldGrip);
+    }
+  }
   if (handles.heldGeneric) {
     const isGenericHeld = Boolean(heldDef && !heldTool && !hasCustomGlbHeld);
     handles.heldGeneric.visible = showNativeHeld && isGenericHeld;
@@ -1717,12 +1731,54 @@ function clearNativeHeroRigEquipment(heroRig: HeroRig | undefined) {
     const torchLight = heroRig.torch.userData.torchLight as THREE.PointLight | undefined;
     if (torchLight) torchLight.intensity = 0;
   }
+  if (heroRig.grapplingHook) heroRig.grapplingHook.visible = false;
   if (heroRig.heldGeneric) heroRig.heldGeneric.visible = false;
   if (heroRig.shield) heroRig.shield.visible = false;
   if (heroRig.wearHeadHat) heroRig.wearHeadHat.visible = false;
   if (heroRig.wearHeadCrown) heroRig.wearHeadCrown.visible = false;
   if (heroRig.wearBodyCloak) heroRig.wearBodyCloak.visible = false;
   if (heroRig.wearAccessoryAmulet) heroRig.wearAccessoryAmulet.visible = false;
+}
+
+export function setHeroGrappleClawLoaded(
+  handles: HeroEquipmentHandles | null | undefined,
+  loaded: boolean
+): void {
+  const gh = handles?.grapplingHook;
+  if (!gh) return;
+  const clawHead = gh.userData.clawHead as THREE.Object3D | undefined;
+  if (clawHead) {
+    clawHead.visible = loaded;
+  }
+}
+
+export function getHeroGrappleMuzzleWorldPos(
+  handles: HeroEquipmentHandles | null | undefined,
+  heroX: number,
+  heroY: number,
+  heroZ: number,
+  heroYaw: number,
+  out: THREE.Vector3
+): THREE.Vector3 {
+  const gh = handles?.grapplingHook;
+  if (gh && gh.visible) {
+    const muzzle = (gh.userData.muzzleNode as THREE.Object3D | undefined) ?? gh;
+    muzzle.updateWorldMatrix(true, false);
+    muzzle.getWorldPosition(out);
+    if (Number.isFinite(out.x) && Number.isFinite(out.y) && Number.isFinite(out.z)) {
+      return out;
+    }
+  }
+  // Fallback right-hand muzzle position in front of hero's right shoulder
+  const fwdX = Math.sin(heroYaw);
+  const fwdZ = Math.cos(heroYaw);
+  const rightX = Math.cos(heroYaw);
+  const rightZ = -Math.sin(heroYaw);
+  return out.set(
+    heroX + fwdX * 0.55 - rightX * 0.28,
+    heroY + 1.28,
+    heroZ + fwdZ * 0.55 - rightZ * 0.28
+  );
 }
 
 export function setHeroBowDrawVisual(
@@ -2165,6 +2221,8 @@ export function applyStudioInventoryAttachment(opts: {
         heroRig.torch.visible = true;
         const tl = heroRig.torch.userData.torchLight as THREE.PointLight | undefined;
         if (tl) tl.intensity = 5.2;
+      } else if (item.toolKind === 'grapplingHook' && heroRig.grapplingHook) {
+        heroRig.grapplingHook.visible = true;
       }
       return;
     }

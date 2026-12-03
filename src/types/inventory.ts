@@ -18,7 +18,8 @@ export type ToolActionKind =
   | 'rake'
   | 'hoe'
   | 'broom'
-  | 'wateringCan';
+  | 'wateringCan'
+  | 'grapplingHook';
 export type WearSlot = 'head' | 'body' | 'accessory' | 'offhand';
 
 export type ObjectAttachBodyPart =
@@ -68,7 +69,8 @@ export type PickupMeshKind =
   | 'moss'
   | 'bone'
   | 'gem'
-  | 'blanket';
+  | 'blanket'
+  | 'grapplingHook';
 
 export interface InventoryCustomStat {
   label: string;

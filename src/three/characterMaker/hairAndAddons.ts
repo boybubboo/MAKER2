@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type {
   CharacterHairDetailStyle,
   CharacterHairLayoutMode,
@@ -10,6 +11,95 @@ import type { HeadHairSpatialContext, ResolvedCharacterExtras } from './types';
 import { createClayMaterial } from './materials';
 import { hashInt01, mergeVertexColoredGeometries, paintGeometryGradient } from './surfaceCoat';
 
+/**
+ * Collapses dozens of individual hair lock/puff/curl meshes into 1 merged Mesh per material
+ * with castShadow disabled (the head silhouette already casts the character's shadow).
+ */
+function bakeHairGroupByMaterial(scaleGroup: THREE.Group): void {
+  scaleGroup.updateMatrixWorld(true);
+  const invRoot = scaleGroup.matrixWorld.clone().invert();
+  const relMat = new THREE.Matrix4();
+  const buckets = new Map<THREE.Material, THREE.BufferGeometry[]>();
+  const oldGeos: THREE.BufferGeometry[] = [];
+
+  scaleGroup.traverse((child) => {
+    const mesh = child as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.geometry || !mesh.material || Array.isArray(mesh.material)) return;
+    const pos = mesh.geometry.getAttribute('position');
+    if (!pos || pos.count === 0) return;
+
+    oldGeos.push(mesh.geometry);
+    const g = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
+    relMat.multiplyMatrices(invRoot, mesh.matrixWorld);
+    g.applyMatrix4(relMat);
+
+    if (relMat.determinant() < 0) {
+      const p = g.getAttribute('position');
+      for (let i = 0; i + 2 < p.count; i += 3) {
+        const x1 = p.getX(i + 1), y1 = p.getY(i + 1), z1 = p.getZ(i + 1);
+        p.setXYZ(i + 1, p.getX(i + 2), p.getY(i + 2), p.getZ(i + 2));
+        p.setXYZ(i + 2, x1, y1, z1);
+      }
+      p.needsUpdate = true;
+      g.deleteAttribute('normal');
+    }
+
+    const vCount = g.getAttribute('position').count;
+    const hasColor = Boolean(g.getAttribute('color'));
+    for (const attr of Object.keys(g.attributes)) {
+      if (attr !== 'position' && attr !== 'normal' && attr !== 'uv' && !(hasColor && attr === 'color')) {
+        g.deleteAttribute(attr);
+      }
+    }
+    if (!g.getAttribute('normal')) g.computeVertexNormals();
+    if (!g.getAttribute('uv')) {
+      g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(vCount * 2), 2));
+    }
+
+    let list = buckets.get(mesh.material);
+    if (!list) {
+      list = [];
+      buckets.set(mesh.material, list);
+    }
+    list.push(g);
+  });
+
+  if (buckets.size === 0) return;
+
+  for (let i = scaleGroup.children.length - 1; i >= 0; i--) {
+    scaleGroup.remove(scaleGroup.children[i]);
+  }
+  for (let i = 0; i < oldGeos.length; i++) {
+    oldGeos[i].dispose();
+  }
+
+  buckets.forEach((geos, mat) => {
+    // Harmonize optional vertex color attribute across bucket
+    const anyColor = geos.some((g) => Boolean(g.getAttribute('color')));
+    if (anyColor) {
+      for (const g of geos) {
+        if (!g.getAttribute('color')) {
+          const vc = g.getAttribute('position').count;
+          const white = new Float32Array(vc * 3);
+          white.fill(1);
+          g.setAttribute('color', new THREE.BufferAttribute(white, 3));
+        }
+      }
+    }
+    const merged = geos.length === 1 ? geos[0] : mergeGeometries(geos, false);
+    if (geos.length > 1) {
+      for (let i = 0; i < geos.length; i++) geos[i].dispose();
+    }
+    if (!merged) return;
+    merged.computeBoundingSphere();
+    const m = new THREE.Mesh(merged, mat);
+    m.name = 'CharHairMerged';
+    m.castShadow = false;
+    m.receiveShadow = true;
+    scaleGroup.add(m);
+  });
+}
+
 export function createSculptedLockGeometry(
   pts: THREE.Vector3[],
   rBase: number,
@@ -20,8 +110,8 @@ export function createSculptedLockGeometry(
   scalpCenterRef?: THREE.Vector3
 ): THREE.BufferGeometry {
   const curve = new THREE.CatmullRomCurve3(pts, false, 'centripetal', 0.45);
-  const lengthSegs = Math.max(10, Math.min(22, pts.length * 4));
-  const radialSegs = 10;
+  const lengthSegs = Math.max(7, Math.min(13, pts.length * 3));
+  const radialSegs = 7;
   const ringVerts = radialSegs + 1;
   const vertCount = (lengthSegs + 1) * ringVerts;
   const positions = new Float32Array(vertCount * 3);
@@ -1013,6 +1103,7 @@ export function buildLayeredHairGroup(
     }
   }
 
+  bakeHairGroupByMaterial(scaleGroup);
   return rootGroup;
 }
 

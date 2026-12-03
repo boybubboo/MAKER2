@@ -1329,6 +1329,8 @@ export interface EzTreeParams {
   leafTint: string;
 }
 
+export type BotwLeafSpecies = 'oak' | 'birch' | 'maple' | 'blossom' | 'willow' | 'pine';
+
 export interface StylizedCanopyConfig {
   enabled: boolean;
   targetTrees: CanopyTargetTrees;
@@ -1462,6 +1464,25 @@ export interface StylizedCanopyConfig {
   canopyLeafTiltRandomness?: number; // 0..1
   /** Leaf flutter response to scene wind & weather (0..2.2) */
   canopyLeafWindFlutter?: number; // 0..2.2
+
+  /** Breath of the Wild / Ghibli Normal-Transferred Leaf Shell (replaces solid canopy spheres with a sculptural leaf cluster shell) */
+  botwLeafShellEnabled?: boolean;
+  /** Leaf silhouette species for the BotW Leaf Shell */
+  botwLeafSpecies?: BotwLeafSpecies;
+  /** Number of multi-leaf cluster cards wrapping the invisible oval layout (80..520) */
+  botwLeafCount?: number;
+  /** World diameter of each multi-leaf cluster card in meters (0.25..1.45) */
+  botwLeafSize?: number;
+  /** 0 = lies flat/tangent along the invisible oval contour, 1 = bristles outward perpendicularly */
+  botwLeafPerpendicular?: number;
+  /** Angular chaos, tilt jitter & radial scatter between neighboring leaf clusters (0..1) */
+  botwLeafRandomness?: number;
+  /** Normal transfer blend: 0 = crisp card normals, 1 = 100% smooth BotW invisible-oval shell normals */
+  botwLeafNormalBlend?: number;
+  /** Optional recessed dark shaded inner core tucked inside the ovals to prevent empty sky pinholes */
+  botwInnerCoreEnabled?: boolean;
+  /** Relative scale of the recessed inner shade core (0.42..0.82) */
+  botwInnerCoreScale?: number;
 
   // --- CANOPY: Conifer / Pine Layered Wind-Swaying Boughs ---
   coniferTiers?: number; // 3..11

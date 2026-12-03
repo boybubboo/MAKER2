@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import type { PlayerBuiltPiece, SurfaceDetailStroke } from '../types/maker';
+import type { PlayerBuiltPiece, SurfaceDetailPoint, SurfaceDetailStroke } from '../types/maker';
 import { COTTAGE_PIECE_BY_ID } from '../data/cottageBuildingCatalog';
 import { createOrganicStoneBoxGeometry, WORLD_TEX_TILE_METERS } from './buildingBlocks';
 
@@ -555,19 +555,56 @@ export function buildArchitecturalElementGroup(
 
 const brushPooledMaterials = new Map<string, THREE.MeshStandardMaterial>();
 
+interface BrushMatOptions {
+  transparent?: boolean;
+  opacity?: number;
+  polygonOffsetFactor?: number;
+  depthWrite?: boolean;
+  physicalWater?: boolean;
+}
+
 function getBrushPooledMaterial(
   colorHex: string,
   roughness: number,
-  metalness = 0.02
+  metalness = 0.02,
+  opts?: BrushMatOptions
 ): THREE.MeshStandardMaterial {
-  const key = `${colorHex}|${roughness.toFixed(2)}|${metalness.toFixed(2)}`;
+  const po = opts?.polygonOffsetFactor ?? 0;
+  const tr = opts?.transparent ? 1 : 0;
+  const op = opts?.opacity ?? 1;
+  const dw = opts?.depthWrite === false ? 0 : 1;
+  const pw = opts?.physicalWater ? 1 : 0;
+  const key = `${colorHex}|${roughness.toFixed(2)}|${metalness.toFixed(2)}|${po}|${tr}|${op.toFixed(2)}|${dw}|${pw}`;
   let mat = brushPooledMaterials.get(key);
   if (!mat) {
-    mat = new THREE.MeshStandardMaterial({
-      color: colorHex,
-      roughness,
-      metalness,
-    });
+    if (opts?.physicalWater) {
+      mat = new THREE.MeshPhysicalMaterial({
+        color: colorHex,
+        roughness,
+        metalness,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.02,
+        envMapIntensity: 1.65,
+        transparent: Boolean(opts.transparent),
+        opacity: op,
+        depthWrite: opts.depthWrite ?? false,
+        polygonOffset: po !== 0,
+        polygonOffsetFactor: po,
+        polygonOffsetUnits: po,
+      });
+    } else {
+      mat = new THREE.MeshStandardMaterial({
+        color: colorHex,
+        roughness,
+        metalness,
+        transparent: Boolean(opts?.transparent),
+        opacity: op,
+        depthWrite: opts?.depthWrite ?? !opts?.transparent,
+        polygonOffset: po !== 0,
+        polygonOffsetFactor: po,
+        polygonOffsetUnits: po,
+      });
+    }
     mat.userData.isSharedPooledMaterial = true;
     brushPooledMaterials.set(key, mat);
   }
@@ -662,6 +699,444 @@ function getChipShardTemplate(): THREE.BufferGeometry {
   return brushTemplateGeos.chipShard;
 }
 
+/**
+ * Smooth, lush semi-rounded organic grass pillow mound template (NOT thin blades).
+ * Overlapping clusters form soft raised meadow-turf clumps down the center of dirt paths.
+ */
+function getGrassPatchLobeTemplate(): THREE.BufferGeometry {
+  if (!brushTemplateGeos.grassPatchLobe) {
+    const geo = new THREE.IcosahedronGeometry(1, 2);
+    const pos = geo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const y = pos.getY(i);
+      const z = pos.getZ(i);
+      const horizWave =
+        1.0 +
+        0.14 * Math.sin(x * 3.1 + z * 2.6) +
+        0.08 * Math.cos(x * 5.2 - z * 4.4) +
+        0.04 * Math.sin((x - z) * 7.8);
+      const topMicro = 1.0 + 0.05 * Math.sin(x * 9.5 + z * 8.1);
+      // Grounded flat underside + soft rounded cushion crown
+      const ySculpt = y < 0 ? y * 0.24 : Math.pow(y, 0.84) * 0.78 * topMicro;
+      pos.setXYZ(i, x * horizWave, ySculpt, z * horizWave);
+    }
+    pos.needsUpdate = true;
+    geo.computeVertexNormals();
+    const nonIdx = geo.toNonIndexed();
+    geo.dispose();
+    nonIdx.deleteAttribute('uv');
+    nonIdx.userData.isSharedPooledGeometry = true;
+    brushTemplateGeos.grassPatchLobe = nonIdx;
+  }
+  return brushTemplateGeos.grassPatchLobe;
+}
+
+/**
+ * Three distinct small imperfect river/road pebble templates — asymmetric, organically
+ * worn, and slightly flattened on the bottom so they rest naturally on paths & ground.
+ */
+function getPebbleTemplates(): THREE.BufferGeometry[] {
+  const keys = ['pebbleA', 'pebbleB', 'pebbleC'] as const;
+  const out: THREE.BufferGeometry[] = [];
+  for (let k = 0; k < keys.length; k++) {
+    const key = keys[k];
+    if (!brushTemplateGeos[key]) {
+      const geo = new THREE.IcosahedronGeometry(1, 1);
+      const pos = geo.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < pos.count; i++) {
+        let x = pos.getX(i);
+        let y = pos.getY(i);
+        let z = pos.getZ(i);
+        if (k === 0) {
+          // Asymmetric river pebble
+          const d = 1 + 0.16 * Math.sin(x * 3.4 + z * 2.1) - 0.11 * Math.cos(y * 4.2 + x * 2.8);
+          x = x * 1.18 * d + 0.08 * z * z;
+          z = z * 0.86 * d;
+          y = y < 0 ? y * 0.42 : y * 0.72 * (1 + 0.08 * Math.sin(x * 4.5));
+        } else if (k === 1) {
+          // Slightly pinched kidney-bean gravel nugget
+          const d = 1 + 0.19 * Math.cos(x * 2.9 - z * 3.7) + 0.09 * Math.sin(z * 5.1);
+          x = x * 0.96 * d;
+          z = z * 1.22 * d - 0.12 * Math.abs(x);
+          y = y < 0 ? y * 0.46 : y * 0.68 * d;
+        } else {
+          // Low worn angular-rounded path chip pebble
+          const d = 1 + 0.22 * Math.sin(x * 4.1 + y * 2.3) * Math.cos(z * 3.3);
+          x = x * 1.08 * d;
+          z = z * 0.94 * d;
+          y = y < 0 ? y * 0.36 : y * 0.58 * (1 - 0.12 * x);
+        }
+        pos.setXYZ(i, x, y, z);
+      }
+      pos.needsUpdate = true;
+      geo.computeVertexNormals();
+      const nonIdx = geo.toNonIndexed();
+      geo.dispose();
+      nonIdx.deleteAttribute('uv');
+      nonIdx.userData.isSharedPooledGeometry = true;
+      brushTemplateGeos[key] = nonIdx;
+    }
+    out.push(brushTemplateGeos[key]);
+  }
+  return out;
+}
+
+// -------------------------------------------------------------------------
+// WORLD-SPACE POWER-DIAGRAM (WEIGHTED VORONOI) COBBLESTONE ENGINE
+// Guarantees 100% non-overlapping, organic multi-size complete cobblestones
+// (large worn cobbles + smaller filler stones tucked cleanly in between)
+// with zero partially clipped rocks even across separate painted strokes.
+// -------------------------------------------------------------------------
+const COBBLE_GRID_CELL = 0.34;
+
+function hashCobbleCell(gx: number, gz: number, salt: number): number {
+  let h = Math.imul(gx, 374761393) ^ Math.imul(gz, 668265263) ^ Math.imul(salt, 1442695041);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+interface CobbleSeed {
+  x: number;
+  z: number;
+  w2: number;
+  isSmall: boolean;
+}
+
+function getCobbleSeed(gx: number, gz: number): CobbleSeed {
+  const jx = 0.15 + hashCobbleCell(gx, gz, 1) * 0.7;
+  const jz = 0.15 + hashCobbleCell(gx, gz, 2) * 0.7;
+  const checker = ((gx + gz) & 1) !== 0;
+  const hSmall = hashCobbleCell(gx, gz, 3);
+  const isSmall = checker ? hSmall < 0.64 : hSmall < 0.24;
+  const hRad = hashCobbleCell(gx, gz, 4);
+  const rad = isSmall ? 0.105 + hRad * 0.048 : 0.205 + hRad * 0.056;
+  return {
+    x: (gx + jx) * COBBLE_GRID_CELL,
+    z: (gz + jz) * COBBLE_GRID_CELL,
+    w2: rad * rad,
+    isSmall,
+  };
+}
+
+/**
+ * Clips a 2D polygon against half-plane: x * nx + z * nz <= dMax
+ */
+function clipPolyHalfPlane(
+  poly: Array<[number, number]>,
+  nx: number,
+  nz: number,
+  dMax: number
+): Array<[number, number]> {
+  const n = poly.length;
+  if (n < 3) return [];
+  const out: Array<[number, number]> = [];
+  let prev = poly[n - 1];
+  let prevVal = prev[0] * nx + prev[1] * nz - dMax;
+  for (let i = 0; i < n; i++) {
+    const curr = poly[i];
+    const currVal = curr[0] * nx + curr[1] * nz - dMax;
+    const prevIn = prevVal <= 0;
+    const currIn = currVal <= 0;
+    if (prevIn && currIn) {
+      out.push(curr);
+    } else if (prevIn && !currIn) {
+      const t = prevVal / (prevVal - currVal);
+      out.push([prev[0] + (curr[0] - prev[0]) * t, prev[1] + (curr[1] - prev[1]) * t]);
+    } else if (!prevIn && currIn) {
+      const t = prevVal / (prevVal - currVal);
+      out.push([prev[0] + (curr[0] - prev[0]) * t, prev[1] + (curr[1] - prev[1]) * t]);
+      out.push(curr);
+    }
+    prev = curr;
+    prevVal = currVal;
+  }
+  return out;
+}
+
+interface ComputedCobblePolygon {
+  key: string;
+  cx: number;
+  cz: number;
+  area: number;
+  isSmall: boolean;
+  ring: Array<[number, number]>;
+}
+
+function computeCobbleCellPolygon(gx: number, gz: number): ComputedCobblePolygon | null {
+  const seed = getCobbleSeed(gx, gz);
+  const halfGap = 0.014 + hashCobbleCell(gx, gz, 5) * 0.0055;
+  const bound = COBBLE_GRID_CELL * 1.45;
+  let poly: Array<[number, number]> = [
+    [seed.x - bound, seed.z - bound],
+    [seed.x + bound, seed.z - bound],
+    [seed.x + bound, seed.z + bound],
+    [seed.x - bound, seed.z + bound],
+  ];
+
+  for (let dx = -2; dx <= 2; dx++) {
+    for (let dz = -2; dz <= 2; dz++) {
+      if (dx === 0 && dz === 0) continue;
+      const nb = getCobbleSeed(gx + dx, gz + dz);
+      const vx = nb.x - seed.x;
+      const vz = nb.z - seed.z;
+      const dist = Math.hypot(vx, vz);
+      if (dist < 1e-4) continue;
+      const ux = vx / dist;
+      const uz = vz / dist;
+      const tMid = (dist * dist + seed.w2 - nb.w2) / (2 * dist);
+      const tClip = tMid - halfGap;
+      const dMax = seed.x * ux + seed.z * uz + tClip;
+      poly = clipPolyHalfPlane(poly, ux, uz, dMax);
+      if (poly.length < 3) return null;
+    }
+  }
+
+  // Compute signed area & centroid
+  let signed2A = 0;
+  let cx = 0;
+  let cz = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const [x0, z0] = poly[i];
+    const [x1, z1] = poly[(i + 1) % poly.length];
+    const cross = x0 * z1 - x1 * z0;
+    signed2A += cross;
+    cx += (x0 + x1) * cross;
+    cz += (z0 + z1) * cross;
+  }
+  const area = Math.abs(signed2A) * 0.5;
+  if (area < 0.0044) return null;
+  cx /= 3 * signed2A;
+  cz /= 3 * signed2A;
+
+  // Ensure consistent orientation where signed2A < 0 (CCW looking down +Y in Three.js XZ)
+  if (signed2A > 0) {
+    poly.reverse();
+  }
+
+  // Gently round polygon corners (pullback 24%) so stones stay distinctly irregular cobblestone-shaped, NOT ovals
+  const rounded: Array<[number, number]> = [];
+  const pn = poly.length;
+  for (let i = 0; i < pn; i++) {
+    const prev = poly[(i + pn - 1) % pn];
+    const curr = poly[i];
+    const next = poly[(i + 1) % pn];
+    const dPrev = Math.hypot(curr[0] - prev[0], curr[1] - prev[1]);
+    const dNext = Math.hypot(next[0] - curr[0], next[1] - curr[1]);
+    if (dPrev < 0.006 || dNext < 0.006) {
+      rounded.push(curr);
+      continue;
+    }
+    const pull = Math.min(dPrev * 0.25, dNext * 0.25, 0.036);
+    const qInX = curr[0] + ((prev[0] - curr[0]) / dPrev) * pull;
+    const qInZ = curr[1] + ((prev[1] - curr[1]) / dPrev) * pull;
+    const qOutX = curr[0] + ((next[0] - curr[0]) / dNext) * pull;
+    const qOutZ = curr[1] + ((next[1] - curr[1]) / dNext) * pull;
+    const qMidX = 0.25 * qInX + 0.5 * curr[0] + 0.25 * qOutX;
+    const qMidZ = 0.25 * qInZ + 0.5 * curr[1] + 0.25 * qOutZ;
+    rounded.push([qInX, qInZ], [qMidX, qMidZ], [qOutX, qOutZ]);
+  }
+
+  return {
+    key: `${gx},${gz}`,
+    cx,
+    cz,
+    area,
+    isSmall: seed.isSmall,
+    ring: rounded,
+  };
+}
+
+function buildCobblestoneBlockGeometry(
+  stone: ComputedCobblePolygon,
+  gx: number,
+  gz: number,
+  groundY: number,
+  dYdX: number,
+  dYdZ: number
+): THREE.BufferGeometry {
+  const { cx, cz, ring, isSmall } = stone;
+  const n = ring.length;
+  const stoneH = (isSmall ? 0.02 : 0.027) + hashCobbleCell(gx, gz, 6) * 0.013;
+  const domeLift = 0.0035 + hashCobbleCell(gx, gz, 7) * 0.003;
+
+  const surfY = (x: number, z: number) => groundY + (x - cx) * dYdX + (z - cz) * dYdZ;
+
+  // 3 rings (base buried slightly below ground, shoulder, chamfered flat-ish top) + center crown
+  const basePts: Array<[number, number, number]> = [];
+  const shoulderPts: Array<[number, number, number]> = [];
+  const topPts: Array<[number, number, number]> = [];
+
+  for (let i = 0; i < n; i++) {
+    const dx = ring[i][0] - cx;
+    const dz = ring[i][1] - cz;
+
+    const bx = cx + dx * 1.05;
+    const bz = cz + dz * 1.05;
+    basePts.push([bx, surfY(bx, bz) - 0.018, bz]);
+
+    const sx = cx + dx * 1.0;
+    const sz = cz + dz * 1.0;
+    shoulderPts.push([sx, surfY(sx, sz) + stoneH * 0.72, sz]);
+
+    const tx = cx + dx * 0.85;
+    const tz = cz + dz * 0.85;
+    topPts.push([tx, surfY(tx, tz) + stoneH, tz]);
+  }
+
+  const centerPt: [number, number, number] = [cx, groundY + stoneH + domeLift, cz];
+
+  // Each edge contributes: 2 lower side tris + 2 chamfer bevel tris + 1 top fan tri = 5 tris per ring vertex
+  const positions = new Float32Array(n * 5 * 9);
+  let ptr = 0;
+  const pushTri = (
+    a: [number, number, number],
+    b: [number, number, number],
+    c: [number, number, number]
+  ) => {
+    positions[ptr++] = a[0];
+    positions[ptr++] = a[1];
+    positions[ptr++] = a[2];
+    positions[ptr++] = b[0];
+    positions[ptr++] = b[1];
+    positions[ptr++] = b[2];
+    positions[ptr++] = c[0];
+    positions[ptr++] = c[1];
+    positions[ptr++] = c[2];
+  };
+
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    // Lower skirt wall (outward normal)
+    pushTri(basePts[i], basePts[j], shoulderPts[j]);
+    pushTri(basePts[i], shoulderPts[j], shoulderPts[i]);
+    // Upper chamfered bevel catching sunlight
+    pushTri(shoulderPts[i], shoulderPts[j], topPts[j]);
+    pushTri(shoulderPts[i], topPts[j], topPts[i]);
+    // Flat-ish slightly pillowed top cap (+Y upward normal)
+    pushTri(centerPt, topPts[i], topPts[j]);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Builds a flat ground-conforming organic polygon fan geometry (used for puddle water & damp mud rim).
+ */
+function buildGroundConformingOrganicDisc(
+  cx: number,
+  cz: number,
+  ringOffsets: Array<[number, number]>,
+  scale: number,
+  yLift: number,
+  fallbackY: number,
+  dYdX: number,
+  dYdZ: number,
+  sampleGroundY?: (x: number, z: number) => number
+): THREE.BufferGeometry {
+  const n = ringOffsets.length;
+  const centerY = (sampleGroundY ? sampleGroundY(cx, cz) : fallbackY) + yLift;
+  const ringPts: Array<[number, number, number]> = [];
+  for (let i = 0; i < n; i++) {
+    const wx = cx + ringOffsets[i][0] * scale;
+    const wz = cz + ringOffsets[i][1] * scale;
+    // Blend exact terrain height with gentle level-water plane so puddles hug slopes without dipping below ground
+    const planeY = fallbackY + (wx - cx) * dYdX + (wz - cz) * dYdZ;
+    const rawGroundY = sampleGroundY ? sampleGroundY(wx, wz) : planeY;
+    const wy = Math.max(rawGroundY + yLift, planeY + yLift * 0.75);
+    ringPts.push([wx, wy, wz]);
+  }
+
+  const positions = new Float32Array(n * 9);
+  let ptr = 0;
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    // Ring is generated with angle increasing in +X->-Z (CCW from +Y), so (center, i, j) faces +Y
+    positions[ptr++] = cx;
+    positions[ptr++] = centerY;
+    positions[ptr++] = cz;
+    positions[ptr++] = ringPts[i][0];
+    positions[ptr++] = ringPts[i][1];
+    positions[ptr++] = ringPts[i][2];
+    positions[ptr++] = ringPts[j][0];
+    positions[ptr++] = ringPts[j][1];
+    positions[ptr++] = ringPts[j][2];
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Generates an intricate, delicate, non-angular organic paint-peel silhouette Shape
+ * (32 smooth scalloped points with gentle bays & curved flaking peninsulas).
+ */
+function buildDelicatePaintChipShape(rBase: number, rand: () => number): THREE.Shape {
+  const count = 32;
+  const p1 = rand() * Math.PI * 2;
+  const p2 = rand() * Math.PI * 2;
+  const p3 = rand() * Math.PI * 2;
+  const p4 = rand() * Math.PI * 2;
+  const p5 = rand() * Math.PI * 2;
+  const elongX = 0.72 + rand() * 0.65;
+  const elongY = 1 / Math.sqrt(elongX);
+  const rot = rand() * Math.PI * 2;
+  const cosR = Math.cos(rot);
+  const sinR = Math.sin(rot);
+
+  // Smooth periodic micro-scallop noise around the rim
+  const rawScallops: number[] = [];
+  for (let i = 0; i < count; i++) {
+    rawScallops.push((rand() - 0.5) * 0.14);
+  }
+
+  const pts: THREE.Vector2[] = [];
+  for (let i = 0; i < count; i++) {
+    const a = (i / count) * Math.PI * 2;
+    // 3-tap box-smooth the micro jitter so edges stay intricate & delicate without harsh sharp spikes
+    const micro =
+      (rawScallops[(i + count - 1) % count] + rawScallops[i] * 2 + rawScallops[(i + 1) % count]) *
+      0.25;
+    const harmonic =
+      0.74 +
+      0.19 * Math.sin(2 * a + p1) +
+      0.13 * Math.cos(3 * a + p2) +
+      0.09 * Math.sin(5 * a + p3) +
+      0.06 * Math.cos(7 * a + p4) +
+      0.035 * Math.sin(11 * a + p5) +
+      micro;
+    const rad = Math.max(0.28, harmonic) * rBase;
+    const lx = Math.cos(a) * rad * elongX;
+    const ly = Math.sin(a) * rad * elongY;
+    pts.push(new THREE.Vector2(lx * cosR - ly * sinR, lx * sinR + ly * cosR));
+  }
+
+  const shape = new THREE.Shape();
+  // Smooth closed quadratic spline passing through midpoints for refined delicate flaking edges
+  const startMid = pts[count - 1].clone().add(pts[0]).multiplyScalar(0.5);
+  shape.moveTo(startMid.x, startMid.y);
+  for (let i = 0; i < count; i++) {
+    const curr = pts[i];
+    const next = pts[(i + 1) % count];
+    const midX = (curr.x + next.x) * 0.5;
+    const midY = (curr.y + next.y) * 0.5;
+    shape.quadraticCurveTo(curr.x, curr.y, midX, midY);
+  }
+  shape.closePath();
+  return shape;
+}
+
+export interface SurfaceDetailBuildOptions {
+  sampleGroundY?: (x: number, z: number) => number;
+  excludeCobbleKeys?: ReadonlySet<string>;
+  onClaimCobbleKeys?: (keys: string[]) => void;
+}
+
 function appendTransformedGeo(
   buckets: Map<THREE.MeshStandardMaterial, THREE.BufferGeometry[]>,
   mat: THREE.MeshStandardMaterial,
@@ -711,7 +1186,10 @@ const _basisMat = new THREE.Matrix4();
  * crevice weeds, 3D relief cracks with lit bevel edges, and fractured chipped gouges) and batches
  * sub-meshes per shared material so each entire painted stroke renders in just 1-4 draw calls.
  */
-export function buildSurfaceDetailStrokeMesh(stroke: SurfaceDetailStroke): THREE.Group {
+export function buildSurfaceDetailStrokeMesh(
+  stroke: SurfaceDetailStroke,
+  options?: SurfaceDetailBuildOptions
+): THREE.Group {
   const group = new THREE.Group();
   group.name = `SurfaceDetail_${stroke.kind}_${stroke.id}`;
   if (!stroke.points || stroke.points.length === 0) return group;
@@ -1055,6 +1533,508 @@ export function buildSurfaceDetailStrokeMesh(stroke: SurfaceDetailStroke): THREE
         appendTransformedGeo(buckets, sh % 2 === 0 ? paleLipMat : fractureMat, shardTemplate, _mTmp);
       }
     }
+  } else if (stroke.kind === 'paintChip') {
+    // Delicate wall chipped paint: intricate organic flaking silhouette revealing slight off-white
+    // undercoat with a very, very fine subtle grey paint-thickness border (never a black cavity).
+    const fineGreyBorderMat = getBrushPooledMaterial('#969894', 0.88, 0.02, {
+      polygonOffsetFactor: -1,
+    });
+    const offWhiteBaseMat = getBrushPooledMaterial('#EFECE3', 0.9, 0.01, {
+      polygonOffsetFactor: -2,
+    });
+    const offWhiteInnerMat = getBrushPooledMaterial('#F6F3EC', 0.88, 0.01, {
+      polygonOffsetFactor: -3,
+    });
+
+    for (let i = 0; i < stroke.points.length; i++) {
+      const pt = stroke.points[i];
+      const rand = mulberry32(pt.seed + 811);
+      _nTmp.set(pt.normal[0], pt.normal[1], pt.normal[2]).normalize();
+      buildSurfaceTangentFrame(_nTmp, _tRight, _tUp);
+      _basisMat.makeBasis(_tRight, _tUp, _nTmp);
+      _qTmp.setFromRotationMatrix(_basisMat);
+
+      const rMain = pt.size * (0.42 + rand() * 0.24);
+      const mainShape = buildDelicatePaintChipShape(rMain, rand);
+
+      // 1. Very fine grey border (only ~3.4% wider than the off-white reveal)
+      const borderGeo = new THREE.ExtrudeGeometry(mainShape, {
+        depth: 0.0022,
+        bevelEnabled: false,
+        curveSegments: 2,
+      });
+      _pTmp.set(pt.pos[0], pt.pos[1], pt.pos[2]).addScaledVector(_nTmp, 0.0018);
+      _sTmp.set(1.034, 1.034, 1);
+      _mTmp.compose(_pTmp, _qTmp, _sTmp);
+      appendTransformedGeo(buckets, fineGreyBorderMat, borderGeo, _mTmp, true);
+
+      // 2. Slight off-white exposed plaster/primer body
+      const offWhiteGeo = new THREE.ExtrudeGeometry(mainShape, {
+        depth: 0.003,
+        bevelEnabled: false,
+        curveSegments: 2,
+      });
+      _pTmp.set(pt.pos[0], pt.pos[1], pt.pos[2]).addScaledVector(_nTmp, 0.003);
+      _sTmp.set(1.0, 1.0, 1);
+      _mTmp.compose(_pTmp, _qTmp, _sTmp);
+      appendTransformedGeo(buckets, offWhiteBaseMat, offWhiteGeo, _mTmp, true);
+
+      // 3. Delicate inner off-white sheen variation
+      const innerGeo = new THREE.ExtrudeGeometry(mainShape, {
+        depth: 0.0018,
+        bevelEnabled: false,
+        curveSegments: 2,
+      });
+      _pTmp
+        .set(pt.pos[0], pt.pos[1], pt.pos[2])
+        .addScaledVector(_tRight, (rand() - 0.5) * rMain * 0.14)
+        .addScaledVector(_tUp, (rand() - 0.5) * rMain * 0.14)
+        .addScaledVector(_nTmp, 0.0046);
+      _sTmp.set(0.62, 0.62, 1);
+      _mTmp.compose(_pTmp, _qTmp, _sTmp);
+      appendTransformedGeo(buckets, offWhiteInnerMat, innerGeo, _mTmp, true);
+
+      // 4. 1–3 tiny delicate satellite paint flecks just outside the main peeled edge
+      const fleckCount = 1 + Math.floor(rand() * 3);
+      for (let f = 0; f < fleckCount; f++) {
+        const fa = rand() * Math.PI * 2;
+        const fDist = rMain * (1.05 + rand() * 0.45);
+        const fRad = rMain * (0.14 + rand() * 0.14);
+        const fleckShape = buildDelicatePaintChipShape(fRad, rand);
+
+        const fBorder = new THREE.ExtrudeGeometry(fleckShape, {
+          depth: 0.002,
+          bevelEnabled: false,
+          curveSegments: 1,
+        });
+        _pTmp
+          .set(pt.pos[0], pt.pos[1], pt.pos[2])
+          .addScaledVector(_tRight, Math.cos(fa) * fDist)
+          .addScaledVector(_tUp, Math.sin(fa) * fDist)
+          .addScaledVector(_nTmp, 0.0018);
+        _sTmp.set(1.045, 1.045, 1);
+        _mTmp.compose(_pTmp, _qTmp, _sTmp);
+        appendTransformedGeo(buckets, fineGreyBorderMat, fBorder, _mTmp, true);
+
+        const fCore = new THREE.ExtrudeGeometry(fleckShape, {
+          depth: 0.0026,
+          bevelEnabled: false,
+          curveSegments: 1,
+        });
+        _pTmp.addScaledVector(_nTmp, 0.0012);
+        _sTmp.set(1.0, 1.0, 1);
+        _mTmp.compose(_pTmp, _qTmp, _sTmp);
+        appendTransformedGeo(buckets, offWhiteBaseMat, fCore, _mTmp, true);
+      }
+    }
+  } else if (stroke.kind === 'grassPatch') {
+    // Organic semi-rounded lush grass clump masses for road centers & path verges
+    const grassMats = [
+      getBrushPooledMaterial('#486E24', 0.94),
+      getBrushPooledMaterial('#58812D', 0.92),
+      getBrushPooledMaterial('#6A9437', 0.91),
+      getBrushPooledMaterial('#3D5E1E', 0.95),
+      getBrushPooledMaterial('#79A243', 0.9),
+    ];
+    const lobeGeo = getGrassPatchLobeTemplate();
+    const sampleY = options?.sampleGroundY;
+
+    for (let i = 0; i < stroke.points.length; i++) {
+      const pt = stroke.points[i];
+      const rand = mulberry32(pt.seed + 907);
+      _nTmp.set(pt.normal[0], pt.normal[1], pt.normal[2]).normalize();
+      buildSurfaceTangentFrame(_nTmp, _tRight, _tUp);
+
+      // 1-2 higher lush central crown cushions (forms the raised center spine between tire tracks)
+      const crownCount = 1 + (rand() > 0.45 ? 1 : 0);
+      for (let c = 0; c < crownCount; c++) {
+        const ang = rand() * Math.PI * 2;
+        const off = rand() * pt.size * 0.22;
+        const wx = pt.pos[0] + _tRight.x * Math.cos(ang) * off + _tUp.x * Math.sin(ang) * off;
+        const wz = pt.pos[2] + _tRight.z * Math.cos(ang) * off + _tUp.z * Math.sin(ang) * off;
+        const wy = sampleY && _nTmp.y > 0.7 ? sampleY(wx, wz) : pt.pos[1];
+
+        const radX = pt.size * (0.36 + rand() * 0.2);
+        const radZ = radX * (0.76 + rand() * 0.48);
+        const moundH = THREE.MathUtils.clamp(radX * (0.4 + rand() * 0.2), 0.065, 0.22);
+
+        _pTmp.set(wx, wy, wz).addScaledVector(_nTmp, moundH * 0.14);
+        _basisMat.makeBasis(_tRight, _nTmp, _tUp);
+        _qTmp.setFromRotationMatrix(_basisMat);
+        _qTmp.premultiply(new THREE.Quaternion().setFromAxisAngle(_nTmp, rand() * Math.PI * 2));
+        _sTmp.set(radX, moundH, radZ);
+        _mTmp.compose(_pTmp, _qTmp, _sTmp);
+
+        appendTransformedGeo(
+          buckets,
+          grassMats[Math.floor(rand() * 3)], // brighter meadow crown tones
+          lobeGeo,
+          _mTmp
+        );
+      }
+
+      // Overlapping rounded skirt lobes around the core for an organic clumped mass silhouette
+      const skirtCount = Math.max(4, Math.round((5 + rand() * 4) * density));
+      for (let s = 0; s < skirtCount; s++) {
+        const ang = (s / skirtCount) * Math.PI * 2 + (rand() - 0.5) * 0.65;
+        const dist = pt.size * (0.2 + rand() * 0.54);
+        const wx = pt.pos[0] + _tRight.x * Math.cos(ang) * dist + _tUp.x * Math.sin(ang) * dist;
+        const wz = pt.pos[2] + _tRight.z * Math.cos(ang) * dist + _tUp.z * Math.sin(ang) * dist;
+        const wy = sampleY && _nTmp.y > 0.7 ? sampleY(wx, wz) : pt.pos[1];
+
+        const edgeTaper = 1 - Math.min(0.65, dist / (pt.size * 0.95)) * 0.45;
+        const radX = pt.size * (0.2 + rand() * 0.22) * edgeTaper;
+        const radZ = radX * (0.72 + rand() * 0.55);
+        const moundH = THREE.MathUtils.clamp(radX * (0.28 + rand() * 0.24), 0.032, 0.16);
+
+        _pTmp.set(wx, wy, wz).addScaledVector(_nTmp, moundH * 0.1);
+        _basisMat.makeBasis(_tRight, _nTmp, _tUp);
+        _qTmp.setFromRotationMatrix(_basisMat);
+        _qTmp.premultiply(new THREE.Quaternion().setFromAxisAngle(_nTmp, rand() * Math.PI * 2));
+        _sTmp.set(radX, moundH, radZ);
+        _mTmp.compose(_pTmp, _qTmp, _sTmp);
+
+        appendTransformedGeo(
+          buckets,
+          grassMats[Math.floor(rand() * grassMats.length)],
+          lobeGeo,
+          _mTmp
+        );
+      }
+    }
+  } else if (stroke.kind === 'pebbles') {
+    // Small imperfect randomized multi-hue pebbles (smaller than rocks/stones/boulders)
+    const pebbleMats = [
+      getBrushPooledMaterial('#B9A68B', 0.86), // warm river buff
+      getBrushPooledMaterial('#7B838B', 0.82), // cool slate grey
+      getBrushPooledMaterial('#C5A47F', 0.88), // warm ochre sandstone
+      getBrushPooledMaterial('#CFC8BB', 0.76), // pale quartz
+      getBrushPooledMaterial('#5B5F62', 0.84), // dark basalt charcoal
+      getBrushPooledMaterial('#97745E', 0.9),  // russet ironstone
+      getBrushPooledMaterial('#95A0A4', 0.8),  // pale blue-grey river pebble
+      getBrushPooledMaterial('#A1947F', 0.88), // dusty limestone taupe
+    ];
+    const templates = getPebbleTemplates();
+    const sampleY = options?.sampleGroundY;
+
+    for (let i = 0; i < stroke.points.length; i++) {
+      const pt = stroke.points[i];
+      const rand = mulberry32(pt.seed + 1013);
+      _nTmp.set(pt.normal[0], pt.normal[1], pt.normal[2]).normalize();
+      buildSurfaceTangentFrame(_nTmp, _tRight, _tUp);
+
+      const pebbleCount = Math.max(8, Math.round((12 + rand() * 8) * density));
+      // Keep pebbles authentically small even when painting with a wide scatter brush
+      const gentleScaleFactor = THREE.MathUtils.clamp(Math.sqrt(pt.size / 0.55), 0.75, 1.35);
+
+      for (let p = 0; p < pebbleCount; p++) {
+        const ang = rand() * Math.PI * 2;
+        // Natural clustered scatter distribution
+        const spread = Math.pow(rand(), 0.72) * pt.size * 0.9;
+        const wx = pt.pos[0] + _tRight.x * Math.cos(ang) * spread + _tUp.x * Math.sin(ang) * spread;
+        const wz = pt.pos[2] + _tRight.z * Math.cos(ang) * spread + _tUp.z * Math.sin(ang) * spread;
+        const wy = sampleY && _nTmp.y > 0.7 ? sampleY(wx, wz) : pt.pos[1];
+
+        // Wide natural pebble size variety: mostly tiny grit (0.018–0.042m) + occasional medium pebble (0.045–0.078m)
+        const sizeRoll = rand();
+        const baseR =
+          (sizeRoll < 0.62
+            ? 0.018 + rand() * 0.026
+            : sizeRoll < 0.9
+            ? 0.042 + rand() * 0.024
+            : 0.064 + rand() * 0.022) * gentleScaleFactor;
+        const sx = baseR * (0.78 + rand() * 0.52);
+        const sz = baseR * (0.72 + rand() * 0.52);
+        const sy = baseR * (0.46 + rand() * 0.34);
+
+        _pTmp.set(wx, wy, wz).addScaledVector(_nTmp, sy * 0.28);
+        _basisMat.makeBasis(_tRight, _nTmp, _tUp);
+        _qTmp.setFromRotationMatrix(_basisMat);
+        const tiltQ = new THREE.Quaternion().setFromEuler(
+          new THREE.Euler((rand() - 0.5) * 0.45, rand() * Math.PI * 2, (rand() - 0.5) * 0.45)
+        );
+        _qTmp.multiply(tiltQ);
+        _sTmp.set(sx, sy, sz);
+        _mTmp.compose(_pTmp, _qTmp, _sTmp);
+
+        const tpl = templates[Math.floor(rand() * templates.length)];
+        const mat = pebbleMats[Math.floor(rand() * pebbleMats.length)];
+        appendTransformedGeo(buckets, mat, tpl, _mTmp);
+      }
+    }
+  } else if (stroke.kind === 'cobblestone') {
+    // Non-overlapping, complete-stone-only 3D organic cobblestone tessellation
+    // (large irregular worn cobblestones + smaller interstitial filler stones in between)
+    const cobbleMats = [
+      getBrushPooledMaterial('#8E8A82', 0.84), // warm weathered granite
+      getBrushPooledMaterial('#7A7E82', 0.82), // cool slate cobble
+      getBrushPooledMaterial('#A09686', 0.86), // warm limestone buff
+      getBrushPooledMaterial('#6A6C6E', 0.8),  // dark charcoal sett
+      getBrushPooledMaterial('#988C7E', 0.88), // dusty sandstone grey
+      getBrushPooledMaterial('#838882', 0.85), // lichen-tinted grey-green
+      getBrushPooledMaterial('#ABA294', 0.87), // sun-bleached warm cobble
+    ];
+    const sampleY = options?.sampleGroundY;
+    const excludeKeys = options?.excludeCobbleKeys;
+    const claimedKeys: string[] = [];
+    const visitedInStroke = new Set<string>();
+
+    // Determine bounding grid range around all stroke points
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (let i = 0; i < stroke.points.length; i++) {
+      const pt = stroke.points[i];
+      const pad = pt.size + COBBLE_GRID_CELL * 1.4;
+      if (pt.pos[0] - pad < minX) minX = pt.pos[0] - pad;
+      if (pt.pos[0] + pad > maxX) maxX = pt.pos[0] + pad;
+      if (pt.pos[2] - pad < minZ) minZ = pt.pos[2] - pad;
+      if (pt.pos[2] + pad > maxZ) maxZ = pt.pos[2] + pad;
+    }
+
+    const minGx = Math.floor(minX / COBBLE_GRID_CELL);
+    const maxGx = Math.ceil(maxX / COBBLE_GRID_CELL);
+    const minGz = Math.floor(minZ / COBBLE_GRID_CELL);
+    const maxGz = Math.ceil(maxZ / COBBLE_GRID_CELL);
+
+    // Density gently controls organic edge sparseness (1.0 = solid full cobble pave, lower = rustic gapped stones)
+    const keepProb = THREE.MathUtils.clamp(0.45 + density * 0.55, 0.55, 1.0);
+    _mTmp.identity();
+
+    for (let gx = minGx; gx <= maxGx; gx++) {
+      for (let gz = minGz; gz <= maxGz; gz++) {
+        const cellKey = `${gx},${gz}`;
+        if (visitedInStroke.has(cellKey)) continue;
+        if (excludeKeys && excludeKeys.has(cellKey)) continue;
+
+        // Quick rejection using cell seed distance before polygon clipping
+        const seed = getCobbleSeed(gx, gz);
+        let nearPt: SurfaceDetailPoint | null = null;
+        let nearDistSq = Infinity;
+        for (let i = 0; i < stroke.points.length; i++) {
+          const pt = stroke.points[i];
+          const dx = seed.x - pt.pos[0];
+          const dz = seed.z - pt.pos[2];
+          const dSq = dx * dx + dz * dz;
+          const maxR = pt.size + COBBLE_GRID_CELL * 0.9;
+          if (dSq <= maxR * maxR && dSq < nearDistSq) {
+            nearDistSq = dSq;
+            nearPt = pt;
+          }
+        }
+        if (!nearPt) continue;
+
+        const poly = computeCobbleCellPolygon(gx, gz);
+        if (!poly) continue;
+
+        // Complete-stone inclusion check: include the ENTIRE stone only if its true centroid is inside the brush footprint
+        let insideBrush = false;
+        let bestPt = nearPt;
+        let bestDistSq = Infinity;
+        for (let i = 0; i < stroke.points.length; i++) {
+          const pt = stroke.points[i];
+          const dx = poly.cx - pt.pos[0];
+          const dz = poly.cz - pt.pos[2];
+          const dSq = dx * dx + dz * dz;
+          const effR = Math.max(0.24, pt.size * 0.94);
+          if (dSq <= effR * effR) {
+            insideBrush = true;
+            if (dSq < bestDistSq) {
+              bestDistSq = dSq;
+              bestPt = pt;
+            }
+          }
+        }
+        if (!insideBrush) continue;
+
+        if (keepProb < 0.99 && hashCobbleCell(gx, gz, 9) > keepProb) continue;
+
+        visitedInStroke.add(cellKey);
+        claimedKeys.push(cellKey);
+
+        let gY = bestPt.pos[1];
+        let dYdX = 0;
+        let dYdZ = 0;
+        if (sampleY && bestPt.normal[1] > 0.72) {
+          gY = sampleY(poly.cx, poly.cz);
+          const hL = sampleY(poly.cx - 0.14, poly.cz);
+          const hR = sampleY(poly.cx + 0.14, poly.cz);
+          const hD = sampleY(poly.cx, poly.cz - 0.14);
+          const hU = sampleY(poly.cx, poly.cz + 0.14);
+          dYdX = (hR - hL) / 0.28;
+          dYdZ = (hU - hD) / 0.28;
+        } else if (Math.abs(bestPt.normal[1]) > 0.25) {
+          dYdX = -bestPt.normal[0] / bestPt.normal[1];
+          dYdZ = -bestPt.normal[2] / bestPt.normal[1];
+          gY = bestPt.pos[1] + (poly.cx - bestPt.pos[0]) * dYdX + (poly.cz - bestPt.pos[2]) * dYdZ;
+        }
+
+        const blockGeo = buildCobblestoneBlockGeometry(poly, gx, gz, gY, dYdX, dYdZ);
+        const matIdx = Math.floor(hashCobbleCell(gx, gz, 8) * cobbleMats.length);
+        appendTransformedGeo(buckets, cobbleMats[matIdx], blockGeo, _mTmp, true);
+      }
+    }
+
+    if (options?.onClaimCobbleKeys) {
+      options.onClaimCobbleKeys(claimedKeys);
+    }
+  } else if (stroke.kind === 'puddle') {
+    // Randomized organic rainwater puddle with damp earth rim + glossy reflective water surface
+    const dampRimMat = getBrushPooledMaterial('#392F24', 0.44, 0.04, {
+      transparent: true,
+      opacity: 0.56,
+      depthWrite: false,
+      polygonOffsetFactor: -1,
+    });
+    const waterSurfaceMat = getBrushPooledMaterial('#6A8D9E', 0.03, 0.14, {
+      transparent: true,
+      opacity: 0.8,
+      depthWrite: false,
+      polygonOffsetFactor: -2,
+      physicalWater: true,
+    });
+    const waterDepthMat = getBrushPooledMaterial('#344D5A', 0.04, 0.1, {
+      transparent: true,
+      opacity: 0.36,
+      depthWrite: false,
+      polygonOffsetFactor: -3,
+      physicalWater: true,
+    });
+    const sampleY = options?.sampleGroundY;
+    _mTmp.identity();
+
+    const buildPuddleContour = (baseR: number, rand: () => number): Array<[number, number]> => {
+      const segs = 28;
+      const p1 = rand() * Math.PI * 2;
+      const p2 = rand() * Math.PI * 2;
+      const p3 = rand() * Math.PI * 2;
+      const p4 = rand() * Math.PI * 2;
+      const a1 = 0.14 + rand() * 0.18;
+      const a2 = 0.08 + rand() * 0.14;
+      const a3 = 0.05 + rand() * 0.09;
+      const a4 = 0.03 + rand() * 0.06;
+      const elong = 0.68 + rand() * 0.72;
+      const invElong = 1 / Math.sqrt(elong);
+      const rot = rand() * Math.PI * 2;
+      const cosR = Math.cos(rot);
+      const sinR = Math.sin(rot);
+
+      const offsets: Array<[number, number]> = [];
+      // Angle descends so ring winds CCW looking down +Y in Three.js XZ
+      for (let s = 0; s < segs; s++) {
+        const ang = -(s / segs) * Math.PI * 2;
+        const rMod =
+          0.78 +
+          a1 * Math.sin(2 * ang + p1) +
+          a2 * Math.cos(3 * ang + p2) +
+          a3 * Math.sin(4 * ang + p3) +
+          a4 * Math.cos(5 * ang + p4);
+        const r = Math.max(0.32, rMod) * baseR;
+        const lx = Math.cos(ang) * r * elong;
+        const lz = Math.sin(ang) * r * invElong;
+        offsets.push([lx * cosR - lz * sinR, lx * sinR + lz * cosR]);
+      }
+      return offsets;
+    };
+
+    for (let i = 0; i < stroke.points.length; i++) {
+      const pt = stroke.points[i];
+      const rand = mulberry32(pt.seed + 1301);
+      const useTerrain = Boolean(sampleY && pt.normal[1] > 0.72);
+      const gY = useTerrain ? sampleY!(pt.pos[0], pt.pos[2]) : pt.pos[1];
+      let dYdX = 0;
+      let dYdZ = 0;
+      if (useTerrain) {
+        dYdX = (sampleY!(pt.pos[0] + 0.18, pt.pos[2]) - sampleY!(pt.pos[0] - 0.18, pt.pos[2])) / 0.36;
+        dYdZ = (sampleY!(pt.pos[0], pt.pos[2] + 0.18) - sampleY!(pt.pos[0], pt.pos[2] - 0.18)) / 0.36;
+      } else if (Math.abs(pt.normal[1]) > 0.25) {
+        dYdX = -pt.normal[0] / pt.normal[1];
+        dYdZ = -pt.normal[2] / pt.normal[1];
+      }
+
+      const puddleR = pt.size * (0.72 + rand() * 0.38);
+      const mainRing = buildPuddleContour(puddleR, rand);
+
+      // 1. Damp darkened earth halo around the puddle shoreline
+      const rimGeo = buildGroundConformingOrganicDisc(
+        pt.pos[0],
+        pt.pos[2],
+        mainRing,
+        1.13,
+        0.006,
+        gY,
+        dYdX,
+        dYdZ,
+        useTerrain ? sampleY : undefined
+      );
+      appendTransformedGeo(buckets, dampRimMat, rimGeo, _mTmp, true);
+
+      // 2. Reflective glossy water sheet
+      const waterGeo = buildGroundConformingOrganicDisc(
+        pt.pos[0],
+        pt.pos[2],
+        mainRing,
+        1.0,
+        0.013,
+        gY,
+        dYdX,
+        dYdZ,
+        useTerrain ? sampleY : undefined
+      );
+      appendTransformedGeo(buckets, waterSurfaceMat, waterGeo, _mTmp, true);
+
+      // 3. Deeper tinted center pool
+      const deepGeo = buildGroundConformingOrganicDisc(
+        pt.pos[0] + (rand() - 0.5) * puddleR * 0.12,
+        pt.pos[2] + (rand() - 0.5) * puddleR * 0.12,
+        mainRing,
+        0.58,
+        0.0155,
+        gY,
+        dYdX,
+        dYdZ,
+        useTerrain ? sampleY : undefined
+      );
+      appendTransformedGeo(buckets, waterDepthMat, deepGeo, _mTmp, true);
+
+      // 4. Optional 1-2 smaller randomized satellite puddle pools nearby
+      const satCount = rand() > 0.35 ? 1 + (rand() > 0.55 ? 1 : 0) : 0;
+      for (let s = 0; s < satCount; s++) {
+        const sa = rand() * Math.PI * 2;
+        const sDist = puddleR * (0.95 + rand() * 0.45);
+        const sx = pt.pos[0] + Math.cos(sa) * sDist;
+        const sz = pt.pos[2] + Math.sin(sa) * sDist;
+        const sY = useTerrain ? sampleY!(sx, sz) : gY + (sx - pt.pos[0]) * dYdX + (sz - pt.pos[2]) * dYdZ;
+        const satRing = buildPuddleContour(puddleR * (0.24 + rand() * 0.2), rand);
+
+        const sRim = buildGroundConformingOrganicDisc(
+          sx,
+          sz,
+          satRing,
+          1.14,
+          0.006,
+          sY,
+          dYdX,
+          dYdZ,
+          useTerrain ? sampleY : undefined
+        );
+        appendTransformedGeo(buckets, dampRimMat, sRim, _mTmp, true);
+
+        const sWater = buildGroundConformingOrganicDisc(
+          sx,
+          sz,
+          satRing,
+          1.0,
+          0.013,
+          sY,
+          dYdX,
+          dYdZ,
+          useTerrain ? sampleY : undefined
+        );
+        appendTransformedGeo(buckets, waterSurfaceMat, sWater, _mTmp, true);
+      }
+    }
   }
 
   // Merge each pooled material bucket into a single lightweight stroke Mesh
@@ -1068,8 +2048,12 @@ export function buildSurfaceDetailStrokeMesh(stroke: SurfaceDetailStroke): THREE
     merged.computeBoundingSphere();
     merged.computeBoundingBox();
     const m = new THREE.Mesh(merged, mat);
-    m.castShadow = stroke.kind !== 'crack' && stroke.kind !== 'chip';
+    // Surface brush elements sit flush on walls/ground — receiving shadows gives full depth without huge shadow-map bloat
+    m.castShadow = false;
     m.receiveShadow = true;
+    if (stroke.kind === 'puddle') {
+      m.renderOrder = 2;
+    }
     group.add(m);
   });
 
