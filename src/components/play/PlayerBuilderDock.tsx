@@ -578,16 +578,32 @@ export const PlayerBuilderDock: React.FC<PlayerBuilderDockProps> = ({
                   3D Surface Brushes
                 </span>
               </div>
-              {snapshot.surfaceDetailCount > 0 && (
+              <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
-                  onClick={onClearSurfaceDetails}
-                  className="text-[9.5px] px-1.5 py-0.5 rounded bg-[#2b170c] hover:bg-rose-900/60 text-[#cfb692] hover:text-rose-200 border border-[#5d341b] whitespace-nowrap transition-colors"
-                  title="Remove all painted 3D moss, ivy, weeds, cracks & chips"
+                  onClick={onUndo}
+                  disabled={!snapshot.canUndo}
+                  className={`inline-flex items-center gap-1 text-[9.5px] px-1.5 py-0.5 rounded border whitespace-nowrap transition-colors ${
+                    snapshot.canUndo
+                      ? 'bg-[#2b170c] hover:bg-[#432614] text-[#faedd4] border-[#82542a]'
+                      : 'bg-[#1e1007]/60 text-[#7d6952] border-[#3d2212] cursor-not-allowed'
+                  }`}
+                  title="Undo last paint, brush, or build action (Ctrl+Z)"
                 >
-                  Clear ({snapshot.surfaceDetailCount})
+                  <Undo2 className="w-2.5 h-2.5" />
+                  <span>Undo</span>
                 </button>
-              )}
+                {snapshot.surfaceDetailCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={onClearSurfaceDetails}
+                    className="text-[9.5px] px-1.5 py-0.5 rounded bg-[#2b170c] hover:bg-rose-900/60 text-[#cfb692] hover:text-rose-200 border border-[#5d341b] whitespace-nowrap transition-colors"
+                    title="Remove all painted 3D moss, ivy, weeds, cracks & chips"
+                  >
+                    Clear ({snapshot.surfaceDetailCount})
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="grid grid-cols-3 gap-1.5">
@@ -783,6 +799,20 @@ export const PlayerBuilderDock: React.FC<PlayerBuilderDockProps> = ({
         >
           <Paintbrush className="w-3 h-3" />
           <span>{snapshot.paintMode ? 'Paint ON (Done)' : 'Paint [P]'}</span>
+        </button>
+        <button
+          type="button"
+          onClick={onUndo}
+          disabled={!snapshot.canUndo}
+          className={`flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold border transition-all shrink-0 ${
+            snapshot.canUndo
+              ? 'bg-[#2b170c] text-[#faedd4] border-[#c28448] hover:bg-[#432614] hover:border-[#f6c166]'
+              : 'bg-[#1a0e06] text-[#7c6852] border-[#422512] cursor-not-allowed'
+          }`}
+          title="Undo last build, paint, or ivy/moss brush stroke (Ctrl+Z)"
+        >
+          <Undo2 className="w-3 h-3" />
+          <span>Undo</span>
         </button>
         <button
           type="button"

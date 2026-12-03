@@ -58,6 +58,12 @@ import {
   loadCustomAssetToCache,
 } from '../../three/gltfAssetManager';
 import {
+  instantiateFloatingIslandHumanoidEntity,
+  instantiateSavedStandardHumanoidHero,
+  shouldUseFloatingIslandHumanoidForEntity,
+} from '../../three/floatingIslandHumanoidCast';
+import { useDefaultCharacterPresetsVersion } from '../../utils/defaultCharacterPresets';
+import {
   applyAtmosphere,
   applyAtmosphereQualityToScene,
   applyLiveRendererQuality,
@@ -380,6 +386,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const defaultTreePrefs = useDefaultTreeStyles();
+  const defaultCharacterPresetsVersion = useDefaultCharacterPresetsVersion();
   const [texInvalidationTick, setTexInvalidationTick] = useState(0);
   const [sculptFinalizeNonce, setSculptFinalizeNonce] = useState(0);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -3645,6 +3652,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
       project.savePlinthAssetId,
       customAssets.length,
       texInvalidationTick,
+      defaultCharacterPresetsVersion,
     ]);
 
     // Pure World Map view renders landmasses and region colors without level actors/props
@@ -3813,6 +3821,14 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
             void refs.precompileObject(heroAnchor);
           });
         }
+      } else if (project.heroBody === 'StandardHumanoid') {
+        const inst = instantiateSavedStandardHumanoidHero(customAssets, {
+          scaleAdjust: project.heroModelScale ?? 1,
+          offsetY: project.heroModelOffsetY ?? 0,
+          visualStyle: style,
+        });
+        heroAnchor.add(inst.group);
+        refs.customUpdaters.push((stepDt) => inst.update(stepDt));
       } else {
         const heroRig = buildHeroModel(project.heroBody, project.heroColors);
         heroRig.group.scale.setScalar(Math.max(0.25, Math.min(3.5, project.heroModelScale ?? 1)));
@@ -3916,8 +3932,24 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
         continue;
       }
 
-      const mesh = buildEntityMesh(ent);
-      applyVisualStyleToObject(mesh, style);
+      const isFloatingHumanoid =
+        !resolvedCustomAssetId && shouldUseFloatingIslandHumanoidForEntity(ent, level, project);
+
+      let mesh: THREE.Group;
+      if (isFloatingHumanoid) {
+        const inst = instantiateFloatingIslandHumanoidEntity(ent, customAssets, {
+          visualStyle: style,
+          resolution: 34,
+        });
+        mesh = inst.group;
+        mesh.scale.setScalar(ent.scale);
+        mesh.rotation.y = (ent.rotation * Math.PI) / 180;
+        mesh.userData.entityId = ent.id;
+        refs.customUpdaters.push((stepDt) => inst.update(stepDt));
+      } else {
+        mesh = buildEntityMesh(ent);
+        applyVisualStyleToObject(mesh, style);
+      }
 
       if (ent.vertexPaintStrokes && ent.vertexPaintStrokes.length > 0) {
         applyVertexPaintStrokesToObject(mesh, ent.vertexPaintStrokes);
@@ -4229,6 +4261,7 @@ export const WorldViewport3D: React.FC<WorldViewport3DProps> = ({
     customAssets,
     entitiesCoreSig,
     texInvalidationTick,
+    defaultCharacterPresetsVersion,
   ]);
 
   // Manual Preview / Burst trigger from Inspector

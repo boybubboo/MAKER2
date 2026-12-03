@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Backpack,
   Compass,
@@ -17,6 +17,7 @@ import {
   Sparkles,
   Sword,
   Target,
+  Undo2,
   Users,
   Volume2,
   VolumeX,
@@ -75,6 +76,8 @@ export interface RpgGameHudOverlayProps {
   playerBuildingEnabled?: boolean;
   buildModeActive?: boolean;
   onToggleBuildMode?: () => void;
+  canBuildUndo?: boolean;
+  onBuildUndo?: () => void;
 }
 
 export const RpgGameHudOverlay: React.FC<RpgGameHudOverlayProps> = ({
@@ -113,7 +116,16 @@ export const RpgGameHudOverlay: React.FC<RpgGameHudOverlayProps> = ({
   playerBuildingEnabled,
   buildModeActive,
   onToggleBuildMode,
+  canBuildUndo,
+  onBuildUndo,
 }) => {
+  const [confirmRestart, setConfirmRestart] = useState(false);
+
+  useEffect(() => {
+    if (!confirmRestart) return;
+    const t = window.setTimeout(() => setConfirmRestart(false), 3500);
+    return () => window.clearTimeout(t);
+  }, [confirmRestart]);
   const maxHearts = Math.max(1, hudState.maxHealth);
   const curHearts = Math.max(0, Math.min(maxHearts, hudState.health));
   const hpPct = Math.min(100, Math.max(0, (curHearts / maxHearts) * 100));
@@ -423,13 +435,46 @@ export const RpgGameHudOverlay: React.FC<RpgGameHudOverlayProps> = ({
             {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
           </button>
 
+          {buildModeActive && onBuildUndo && (
+            <button
+              type="button"
+              onClick={onBuildUndo}
+              disabled={!canBuildUndo}
+              className={`px-2.5 h-8 rounded-xl text-xs font-bold inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 ${
+                canBuildUndo
+                  ? 'bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-400/50'
+                  : 'text-slate-500 border border-transparent cursor-not-allowed'
+              }`}
+              title="Undo last build, paint, or ivy/moss stroke (Ctrl+Z)"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+              <span>Undo</span>
+            </button>
+          )}
+
           <button
             type="button"
-            onClick={onRestart}
-            className="w-8 h-8 rounded-xl hover:bg-white/10 text-slate-200 flex items-center justify-center transition-colors shrink-0"
-            title="Restart Adventure"
+            onClick={() => {
+              if (!confirmRestart) {
+                setConfirmRestart(true);
+                return;
+              }
+              setConfirmRestart(false);
+              onRestart();
+            }}
+            className={`px-2.5 h-8 rounded-xl text-xs font-bold inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 ${
+              confirmRestart
+                ? 'bg-rose-600/90 hover:bg-rose-500 text-white border border-rose-300/60 shadow-sm'
+                : 'hover:bg-white/10 text-slate-200'
+            }`}
+            title={
+              confirmRestart
+                ? 'Click again to restart the entire level from the beginning'
+                : 'Restart entire level from the beginning (does not undo single build strokes)'
+            }
           >
             <RotateCcw className="w-3.5 h-3.5" />
+            <span>{confirmRestart ? 'Confirm Restart?' : 'Restart'}</span>
           </button>
 
           <button

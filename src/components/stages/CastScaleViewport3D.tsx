@@ -11,7 +11,13 @@ import type {
   VisualStyleId,
 } from '../../types/maker';
 import { resolveEffectiveVistaTreeConfig } from '../../utils/defaultTreeStyles';
+import { useDefaultCharacterPresetsVersion } from '../../utils/defaultCharacterPresets';
 import { buildSingleCanopyTreeGroup } from '../../three/canopyClusterBuilder';
+import {
+  instantiateFloatingIslandHumanoidEntity,
+  instantiateSavedStandardHumanoidHero,
+  shouldUseFloatingIslandHumanoidForEntity,
+} from '../../three/floatingIslandHumanoidCast';
 import {
   applyVisualStyleToObject,
   getCachedAssetSync,
@@ -181,6 +187,8 @@ export const CastScaleViewport3D: React.FC<CastScaleViewport3DProps> = ({
     effectiveTarget === 'hero'
       ? project.heroName || 'Hero'
       : selectedEntity?.name || 'Cast Member';
+
+  const defaultCharPresetsVersion = useDefaultCharacterPresetsVersion();
 
   const boundEntityAsset = useMemo(
     () =>
@@ -578,6 +586,13 @@ export const CastScaleViewport3D: React.FC<CastScaleViewport3DProps> = ({
             }
           }
         });
+      } else if (project.heroBody === 'StandardHumanoid') {
+        const inst = instantiateSavedStandardHumanoidHero(customAssets, {
+          scaleAdjust: 1,
+          offsetY: 0,
+          visualStyle: style,
+        });
+        setPreviewObject(inst.group, (dt) => inst.update(dt));
       } else {
         const heroRig = buildHeroModel(project.heroBody, project.heroColors);
         applyVisualStyleToObject(heroRig.group, style);
@@ -628,6 +643,16 @@ export const CastScaleViewport3D: React.FC<CastScaleViewport3DProps> = ({
             }
           }
         });
+      } else if (shouldUseFloatingIslandHumanoidForEntity(selectedEntity, level, project)) {
+        const inst = instantiateFloatingIslandHumanoidEntity(selectedEntity, customAssets, {
+          scaleAdjust: 1,
+          offsetY: 0,
+          visualStyle: style,
+        });
+        if (selectedEntity.vertexPaintStrokes && selectedEntity.vertexPaintStrokes.length > 0) {
+          applyVertexPaintStrokesToObject(inst.group, selectedEntity.vertexPaintStrokes);
+        }
+        setPreviewObject(inst.group, (dt) => inst.update(dt));
       } else {
         const built = buildEntityMesh({ ...selectedEntity, scale: 1, rotation: 0 });
         applyVisualStyleToObject(built, style);
@@ -658,12 +683,19 @@ export const CastScaleViewport3D: React.FC<CastScaleViewport3DProps> = ({
   }, [
     effectiveTarget,
     level.visualStyle,
+    level.id,
+    level.name,
+    project.name,
     project.heroBody,
     project.heroColors,
     project.heroCustomAssetId,
     boundHeroAsset,
+    customAssets,
+    defaultCharPresetsVersion,
     selectedEntity?.id,
+    selectedEntity?.name,
     selectedEntity?.kind,
+    selectedEntity?.styleTint,
     selectedEntity?.customAssetId,
     selectedEntity?.creatureType,
     selectedEntity?.buildingBlock,

@@ -68,6 +68,7 @@ import {
   Sparkles,
   Sun,
   Trees,
+  Undo2,
   Users,
   Volume2,
   VolumeX,
@@ -223,6 +224,12 @@ import {
   loadCustomAssetToCache,
   type CustomModelInstance,
 } from '../../three/gltfAssetManager';
+import {
+  instantiateFloatingIslandHumanoidEntity,
+  instantiateSavedStandardHumanoidHero,
+  shouldUseFloatingIslandHumanoidForEntity,
+} from '../../three/floatingIslandHumanoidCast';
+import { useDefaultCharacterPresetsVersion } from '../../utils/defaultCharacterPresets';
 import {
   isStorybookBluebirdHero,
   resolveEffectiveAutoHeadFocus,
@@ -543,6 +550,7 @@ const _bubbleProjVec = new THREE.Vector3();
 
 export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
   useCustomFontsVersion();
+  const defaultCharacterPresetsVersion = useDefaultCharacterPresetsVersion();
   const { currentProject, currentLevel } = store;
   const [showTitle, setShowTitle] = useState(
     !store.playFromPoint && !store.rehearseSkitId
@@ -551,7 +559,14 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
   const [finished, setFinished] = useState(false);
   const [dead, setDead] = useState(false);
   const [muted, setMuted] = useState(AudioEngine.isMuted());
+  const [confirmTopRestart, setConfirmTopRestart] = useState(false);
   const [resetTick, setResetTick] = useState(0);
+
+  useEffect(() => {
+    if (!confirmTopRestart) return;
+    const t = window.setTimeout(() => setConfirmTopRestart(false), 3500);
+    return () => window.clearTimeout(t);
+  }, [confirmTopRestart]);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [showPerfHud, setShowPerfHud] = useState(false);
   const showPerfHudRef = useRef(showPerfHud);
@@ -3322,6 +3337,12 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           offsetY: activeProject.heroModelOffsetY ?? 0,
           visualStyle: style,
         });
+      } else if (activeProject.heroBody === 'StandardHumanoid') {
+        heroCustom = instantiateSavedStandardHumanoidHero(activeAssets, {
+          scaleAdjust: activeProject.heroModelScale ?? 1,
+          offsetY: activeProject.heroModelOffsetY ?? 0,
+          visualStyle: style,
+        });
       }
       if (heroCustom) {
         const heroMeta = activeAssets.find((a) => a.id === activeProject.heroCustomAssetId);
@@ -3734,6 +3755,14 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
               scaleAdjust: ent.modelScaleAdjust ?? 1,
               offsetY: ent.modelOffsetY ?? 0,
               visualStyle: style,
+            });
+          } else if (shouldUseFloatingIslandHumanoidForEntity(ent, activeLevel, activeProject)) {
+            customInst = instantiateFloatingIslandHumanoidEntity(ent, activeAssets, {
+              scaleAdjust: ent.modelScaleAdjust ?? 1,
+              offsetY: ent.modelOffsetY ?? 0,
+              visualStyle: style,
+              resolution: 34,
+              cloneMaterials: ent.kind === 'baddie',
             });
           }
           if (customInst) {
@@ -4739,6 +4768,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             levelId: activeLevel.id,
             config: pbCfg,
             initialPromotedPieces: activeLevel.promotedVillagePieces,
+            customAssets: activeAssets,
             callbacks: {
               sampleGroundY: (gx, gz) => sampleLevelHeight(activeLevel, gx, gz),
               canAfford: (costs) => {
@@ -19299,6 +19329,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
     currentLevel?.id,
     currentProject?.id,
     resetTick,
+    defaultCharacterPresetsVersion,
     isRoguelike ? roguelikeRun.floorNumber : 0,
     isRoguelike ? roguelikeRun.runSeed : 0,
   ]);
@@ -19907,20 +19938,63 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                   {muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
                 </span>
               </button>
+              {builderHud.active && (
+                <button
+                  type="button"
+                  onClick={() => playerBuilderRef.current?.undo()}
+                  disabled={!builderHud.canUndo}
+                  className={`relative overflow-hidden px-2.5 h-9 text-xs font-bold inline-flex items-center gap-1.5 transition-transform active:scale-95 whitespace-nowrap ${
+                    builderHud.canUndo
+                      ? 'hover:brightness-110'
+                      : 'opacity-45 cursor-not-allowed'
+                  }`}
+                  style={topBarIdle.style}
+                  title="Undo last build, paint, or ivy/moss stroke (Ctrl+Z)"
+                >
+                  {topBarIdle.burnOverlayStyle && (
+                    <span
+                      className="pointer-events-none absolute inset-0"
+                      style={topBarIdle.burnOverlayStyle}
+                    />
+                  )}
+                  <Undo2 size={14} className="relative z-10" />
+                  <span className="relative z-10">Undo</span>
+                </button>
+              )}
               <button
                 type="button"
-                onClick={handleRestart}
-                className="relative overflow-hidden w-9 h-9 flex items-center justify-center transition-transform hover:brightness-110 active:scale-95"
-                style={topBarIdle.style}
-                title="Restart level"
+                onClick={() => {
+                  if (!confirmTopRestart) {
+                    setConfirmTopRestart(true);
+                    return;
+                  }
+                  setConfirmTopRestart(false);
+                  handleRestart();
+                }}
+                className={`relative overflow-hidden px-2.5 h-9 text-xs font-bold inline-flex items-center gap-1.5 transition-transform hover:brightness-110 active:scale-95 whitespace-nowrap ${
+                  confirmTopRestart ? 'ring-2 ring-rose-400 text-rose-100' : ''
+                }`}
+                style={
+                  confirmTopRestart
+                    ? { ...topBarIdle.style, backgroundColor: 'rgba(190, 18, 60, 0.92)' }
+                    : topBarIdle.style
+                }
+                title={
+                  confirmTopRestart
+                    ? 'Click again to restart the entire level from the beginning'
+                    : 'Restart entire level from the beginning (does not undo single build strokes)'
+                }
               >
-                {topBarIdle.burnOverlayStyle && (
+                {topBarIdle.burnOverlayStyle && !confirmTopRestart && (
                   <span
                     className="pointer-events-none absolute inset-0"
                     style={topBarIdle.burnOverlayStyle}
                   />
                 )}
-                <RotateCcw size={15} className="relative z-10" />
+                <RotateCcw size={14} className="relative z-10" />
+                <span className="relative z-10">
+                  {confirmTopRestart ? 'Confirm Restart?' : 'Restart'}
+                </span>
               </button>
               <button
                 type="button"
@@ -21289,6 +21363,8 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
           playerBuildingEnabled={playerBuildingEnabled}
           buildModeActive={builderHud.active}
           onToggleBuildMode={toggleBuildMode}
+          canBuildUndo={builderHud.canUndo}
+          onBuildUndo={() => playerBuilderRef.current?.undo()}
         />
       )}
 

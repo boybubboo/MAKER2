@@ -38,7 +38,10 @@ import {
   type RigTestOverride,
   type SkeletonInspection,
 } from './proceduralRigAnimator';
-import { computeCharacterMakerRigSettings } from './characterMakerBuilder';
+import {
+  buildCharacterRigAndMesh,
+  computeCharacterMakerRigSettings,
+} from './characterMakerBuilder';
 import {
   buildStorybookFullMotionLibrary,
   isStorybookAnimalMeta,
@@ -853,13 +856,118 @@ export async function loadCustomAssetToCache(
 export function instantiateCustomModel(
   assetId: string,
   meta: CustomAssetMeta | undefined,
-  opts?: { scaleAdjust?: number; offsetY?: number; visualStyle?: VisualStyleId }
+  opts?: {
+    scaleAdjust?: number;
+    offsetY?: number;
+    visualStyle?: VisualStyleId;
+    cloneMaterials?: boolean;
+  }
 ): CustomModelInstance | null {
   const cached = parsedCache.get(assetId);
   if (!cached) return null;
+  return instantiateFromCached(cached, meta, opts);
+}
 
+/**
+ * Builds (and caches in parsedCache) an in-memory CharacterMakerDoc skeletal rig
+ * without a GLB export/parse roundtrip, returning a ready-to-animate CustomModelInstance.
+ */
+export function instantiateCharacterDocModel(
+  doc: CharacterMakerDoc,
+  cacheKey: string,
+  opts?: {
+    scaleAdjust?: number;
+    offsetY?: number;
+    visualStyle?: VisualStyleId;
+    resolution?: number;
+    cloneMaterials?: boolean;
+  }
+): CustomModelInstance {
+  let cached = parsedCache.get(cacheKey);
+  if (!cached) {
+    const built = buildCharacterRigAndMesh(doc, opts?.resolution ?? 40, false);
+    const root = built.root;
+    ensureObjectGeometriesHaveUV(root);
+    optimizeObjectBuffers(root, {
+      weldUnindexed: false,
+      interleave: false,
+      computeBounds: true,
+    });
+    buildObjectBVH(root, 180);
+    const { baseScale, baseGroundOffset } = computeNormalizedBounds(root, 'character');
+    const skeletonInfo = inspectModelSkeleton(root);
+    const baseRigSettings = createDefaultRigSettings(skeletonInfo, false);
+    const defaultRigSettings = computeCharacterMakerRigSettings(doc, baseRigSettings);
+    cached = {
+      scene: root,
+      animations: [],
+      clipDiagnostics: [],
+      baseScale,
+      baseGroundOffset,
+      hasSkeleton: skeletonInfo.hasSkeleton,
+      skeletonInfo,
+      defaultRigSettings,
+    };
+    parsedCache.set(cacheKey, cached);
+  }
+  const virtualMeta: CustomAssetMeta = {
+    id: cacheKey,
+    name: cacheKey,
+    category: 'character',
+    fileName: `${cacheKey}.glb`,
+    byteSize: 0,
+    hasSkeleton: cached.hasSkeleton,
+    boneNames: cached.skeletonInfo.boneNames,
+    animationClips: [],
+    clipMap: {},
+    rigSettings: cached.defaultRigSettings,
+    characterRecipe: doc,
+    groundOffset: cached.baseGroundOffset,
+    defaultScale: cached.baseScale,
+    animSpeed: 1,
+    createdAt: '',
+  };
+  return instantiateFromCached(cached, virtualMeta, opts);
+}
+
+function instantiateFromCached(
+  cached: CachedGLTF,
+  meta: CustomAssetMeta | undefined,
+  opts?: {
+    scaleAdjust?: number;
+    offsetY?: number;
+    visualStyle?: VisualStyleId;
+    cloneMaterials?: boolean;
+  }
+): CustomModelInstance {
   const holder = new THREE.Group();
   const clone = SkeletonUtils.clone(cached.scene) as THREE.Group;
+
+  if (opts?.cloneMaterials) {
+    const clonedMats = new Map<THREE.Material, THREE.Material>();
+    clone.traverse((obj) => {
+      const m = obj as THREE.Mesh;
+      if (!m.isMesh || !m.material) return;
+      if (Array.isArray(m.material)) {
+        m.material = m.material.map((mat) => {
+          if (!mat) return mat;
+          let copy = clonedMats.get(mat);
+          if (!copy) {
+            copy = mat.clone();
+            clonedMats.set(mat, copy);
+          }
+          return copy;
+        });
+      } else {
+        let copy = clonedMats.get(m.material);
+        if (!copy) {
+          copy = m.material.clone();
+          clonedMats.set(m.material, copy);
+        }
+        m.material = copy;
+      }
+    });
+  }
 
   // Center horizontally around X/Z origin so rotation pivots cleanly
   clone.updateMatrixWorld(true);

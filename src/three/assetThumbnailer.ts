@@ -8,6 +8,10 @@ import type {
   PlatformPreset,
 } from '../types/maker';
 import { regenerateCustomAssetThumbnail, renderObject3DThumbnail } from './gltfAssetManager';
+import {
+  instantiateSavedStandardHumanoidHero,
+  resolveSavedStandardHumanoidDoc,
+} from './floatingIslandHumanoidCast';
 import { disposeObject3D } from './islandScene';
 import { buildEntityMesh, buildHeroModel } from './proceduralModels';
 
@@ -283,6 +287,10 @@ export function getHeroThumbnailKey(
   heroBody: string,
   colors: { tunic: string; cloak: string; hair: string; skin: string }
 ): string {
+  if (heroBody === 'StandardHumanoid') {
+    const { versionKey } = resolveSavedStandardHumanoidDoc();
+    return `hero:StandardHumanoid:${versionKey}`;
+  }
   return `hero:${heroBody}:${colors.tunic}:${colors.cloak}:${colors.hair}:${colors.skin}`;
 }
 
@@ -297,8 +305,13 @@ export function getOrQueueHeroThumbnail(
   enqueueRender(key, async () => {
     let rigGroup: THREE.Group | null = null;
     try {
-      const rig = buildHeroModel(heroBody, colors);
-      rigGroup = rig.group;
+      if (heroBody === 'StandardHumanoid') {
+        const inst = instantiateSavedStandardHumanoidHero(undefined, { resolution: 30 });
+        rigGroup = inst.group;
+      } else {
+        const rig = buildHeroModel(heroBody, colors);
+        rigGroup = rig.group;
+      }
       return await renderObject3DThumbnail(rigGroup, {
         azimuthRad: 0.42,
         elevationFactor: 0.34,

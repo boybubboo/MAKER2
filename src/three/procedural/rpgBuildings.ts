@@ -19,6 +19,8 @@ import {
   createSoftVolumetricLightPoolMesh,
   createStylizedLanternHaloMesh,
 } from '../stylizedVfxMaterials';
+import { instantiateHumanoidMiniFigure } from '../floatingIslandHumanoidCast';
+import type { CustomModelInstance } from '../gltfAssetManager';
 
 export function buildRpgRewardCardsShrineMesh(entity: LevelEntity): THREE.Group {
   const root = new THREE.Group();
@@ -88,95 +90,41 @@ export function buildMiniVillagerFigure(options: {
   seated?: boolean;
   apronColor?: string;
   hatColor?: string;
+  profileKeyOrSeed?: string;
+  customAssets?: import('../../types/maker').CustomAssetMeta[];
 }): {
   root: THREE.Group;
   head: THREE.Group;
   armL: THREE.Group;
   armR: THREE.Group;
   torso: THREE.Group;
+  rightHandBone?: THREE.Object3D | null;
+  leftHandBone?: THREE.Object3D | null;
+  customInst?: CustomModelInstance;
 } {
-  const root = new THREE.Group();
-  const skinMat = new THREE.MeshStandardMaterial({ color: options.skinColor ?? '#F2C5A0', roughness: 0.72 });
-  const tunicMat = new THREE.MeshStandardMaterial({ color: options.tunicColor, roughness: 0.8 });
-  const hairMat = new THREE.MeshStandardMaterial({ color: options.hairColor, roughness: 0.85 });
-  const trouserMat = new THREE.MeshStandardMaterial({ color: '#3E3227', roughness: 0.88 });
-  const bootMat = new THREE.MeshStandardMaterial({ color: '#271E17', roughness: 0.82 });
-
-  const torso = new THREE.Group();
-  const baseH = options.seated ? 0.56 : 0.72;
-  torso.position.y = baseH;
-  const chest = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.23, 0.54, 10), tunicMat);
-  chest.position.y = 0.27;
-  chest.castShadow = true;
-  torso.add(chest);
-
-  if (options.apronColor) {
-    const apronMat = new THREE.MeshStandardMaterial({ color: options.apronColor, roughness: 0.78 });
-    const apron = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.52, 0.12), apronMat);
-    apron.position.set(0, 0.22, 0.16);
-    torso.add(apron);
-  }
-
-  const head = new THREE.Group();
-  head.position.set(0, 0.66, 0);
-  const skull = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 10), skinMat);
-  skull.castShadow = true;
-  const hairCap = new THREE.Mesh(new THREE.SphereGeometry(0.19, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.58), hairMat);
-  hairCap.position.y = 0.02;
-  const eyeMat = new THREE.MeshBasicMaterial({ color: '#1F2937' });
-  for (const sx of [-0.065, 0.065]) {
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.024, 6, 6), eyeMat);
-    eye.position.set(sx, 0.02, 0.16);
-    head.add(eye);
-  }
-  if (options.hatColor) {
-    const hatMat = new THREE.MeshStandardMaterial({ color: options.hatColor, roughness: 0.85 });
-    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.36, 0.04, 12), hatMat);
-    brim.position.y = 0.13;
-    const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.2, 0.16, 10), hatMat);
-    crown.position.y = 0.21;
-    head.add(brim, crown);
-  }
-  head.add(skull, hairCap);
-  torso.add(head);
-
-  const armL = new THREE.Group();
-  armL.position.set(-0.26, 0.48, 0);
-  const armLMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.055, 0.42, 8), tunicMat);
-  armLMesh.position.y = -0.18;
-  const handL = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 8), skinMat);
-  handL.position.y = -0.4;
-  armL.add(armLMesh, handL);
-
-  const armR = new THREE.Group();
-  armR.position.set(0.26, 0.48, 0);
-  const armRMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.055, 0.42, 8), tunicMat);
-  armRMesh.position.y = -0.18;
-  const handR = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 8), skinMat);
-  handR.position.y = -0.4;
-  armR.add(armRMesh, handR);
-
-  torso.add(armL, armR);
-  root.add(torso);
-
-  for (const sx of [-0.11, 0.11]) {
-    if (options.seated) {
-      const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.07, 0.34, 8), trouserMat);
-      thigh.rotation.x = Math.PI / 2;
-      thigh.position.set(sx, 0.48, 0.16);
-      const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.06, 0.38, 8), bootMat);
-      shin.position.set(sx, 0.24, 0.32);
-      root.add(thigh, shin);
-    } else {
-      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.065, 0.56, 8), trouserMat);
-      leg.position.set(sx, 0.38, 0);
-      const boot = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.14, 0.22), bootMat);
-      boot.position.set(sx, 0.07, 0.03);
-      root.add(leg, boot);
-    }
-  }
-
-  return { root, head, armL, armR, torso };
+  const fig = instantiateHumanoidMiniFigure({
+    profileKeyOrSeed:
+      options.profileKeyOrSeed ??
+      (options.seated ? 'patron_0' : options.apronColor ? 'rpg_bartender' : 'pippin'),
+    customAssets: options.customAssets,
+    tunicColor: options.tunicColor,
+    hairColor: options.hairColor,
+    skinColor: options.skinColor,
+    apronColor: options.apronColor,
+    hatColor: options.hatColor,
+    seated: options.seated,
+    resolution: 26,
+  });
+  return {
+    root: fig.root,
+    head: fig.head,
+    armL: fig.armL,
+    armR: fig.armR,
+    torso: fig.torso,
+    rightHandBone: fig.rightHandBone,
+    leftHandBone: fig.leftHandBone,
+    customInst: fig.customInst,
+  };
 }
 
 export function buildWalkInBuildingMesh(entity: LevelEntity, spec: WalkInBuildingSpec): THREE.Group {
@@ -603,12 +551,12 @@ export function buildWalkInBuildingMesh(entity: LevelEntity, spec: WalkInBuildin
 
     // Bartender NPC standing behind the bar counter
     const bartender = buildMiniVillagerFigure({
+      profileKeyOrSeed: 'rpg_bartender',
       tunicColor: '#7C2D12',
       hairColor: '#451A03',
       apronColor: '#F5F5F4',
     });
     bartender.root.position.set(2.2, floorY, -4.15);
-    bartender.armR.rotation.x = -0.75;
     root.add(bartender.root);
 
     // C. Multiple Dining Tables & Benches with Seated Patrons Chatting & Raising Mugs
@@ -618,26 +566,44 @@ export function buildWalkInBuildingMesh(entity: LevelEntity, spec: WalkInBuildin
       [3.1, 0.2],
       [3.1, 2.9],
     ];
-    const patronColors = ['#1E40AF', '#166534', '#9A3412', '#6B21A8', '#0F766E', '#991B1B'];
-    const tavernPatrons: { head: THREE.Group; armR: THREE.Group; phase: number }[] = [];
+    const patronColors = ['#1E40AF', '#9A3412', '#166534', '#6B21A8', '#0F766E', '#991B1B'];
+    const tavernPatrons: {
+      head: THREE.Group;
+      armR: THREE.Group;
+      phase: number;
+      customInst?: CustomModelInstance;
+    }[] = [];
     tableCoords.forEach(([tx, tz], idx) => {
       addTableWithBenches(tx, tz, 2.2, 1.08, true);
       // 1-2 seated patrons per table
       for (const side of idx % 2 === 0 ? [-1, 1] : [1]) {
         const pIdx = tavernPatrons.length;
+        const patronSeed = `patron_${pIdx % 6}`;
         const patron = buildMiniVillagerFigure({
+          profileKeyOrSeed: patronSeed,
           tunicColor: patronColors[pIdx % patronColors.length],
-          hairColor: pIdx % 2 === 0 ? '#3B2314' : '#D97706',
+          hairColor: pIdx % 2 === 0 ? '#3B2314' : '#B45309',
           seated: true,
         });
         patron.root.position.set(tx + (side > 0 ? -0.35 : 0.35), floorY, tz + side * 0.82);
         patron.root.rotation.y = side > 0 ? Math.PI : 0;
-        patron.armR.rotation.x = -0.85;
-        const mug = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.075, 0.16, 8), goldMat);
-        mug.position.set(0, -0.44, 0.08);
-        patron.armR.add(mug);
+        const mug = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.07, 0.15, 8), goldMat);
+        if (patron.rightHandBone) {
+          mug.position.set(0, -0.02, 0.055);
+          mug.rotation.x = Math.PI * 0.35;
+          patron.rightHandBone.add(mug);
+        } else {
+          patron.armR.rotation.x = -0.85;
+          mug.position.set(0, -0.44, 0.08);
+          patron.armR.add(mug);
+        }
         root.add(patron.root);
-        tavernPatrons.push({ head: patron.head, armR: patron.armR, phase: pIdx * 1.3 });
+        tavernPatrons.push({
+          head: patron.head,
+          armR: patron.armR,
+          phase: pIdx * 1.3,
+          customInst: patron.customInst,
+        });
       }
     });
     root.userData.tavernPatrons = tavernPatrons;
@@ -724,6 +690,7 @@ export function buildWalkInBuildingMesh(entity: LevelEntity, spec: WalkInBuildin
 
     // C. Animated Blacksmith Forging with a Large Hammer & Flying Sparks!
     const smith = buildMiniVillagerFigure({
+      profileKeyOrSeed: 'rpg_blacksmith',
       tunicColor: '#44403C',
       hairColor: '#1C1917',
       skinColor: '#E0AC8B',
@@ -732,23 +699,33 @@ export function buildWalkInBuildingMesh(entity: LevelEntity, spec: WalkInBuildin
     smith.root.position.set(-0.4, floorY, -1.62);
     smith.root.rotation.y = 0; // faces +Z toward the anvil
 
-    // Large Two-Pound Forging Hammer attached to smith's right arm
+    // Large Two-Pound Forging Hammer attached to smith's right hand
     const hammerGroup = new THREE.Group();
-    hammerGroup.position.set(0, -0.4, 0.08);
-    const hShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.036, 0.68, 8), timberMat);
-    hShaft.rotation.x = Math.PI / 2;
-    hShaft.position.z = 0.26;
-    const hHead = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.34, 0.22), ironMat);
-    hHead.position.set(0, 0, 0.56);
+    const hShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.025, 0.56, 8), timberMat);
+    hShaft.rotation.x = Math.PI * 0.45;
+    hShaft.position.set(0, 0.04, 0.20);
+    const hHead = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.24, 0.16), ironMat);
+    hHead.position.set(0, 0.06, 0.46);
     hammerGroup.add(hShaft, hHead);
-    smith.armR.add(hammerGroup);
+    if (smith.rightHandBone) {
+      hammerGroup.position.set(0, -0.02, 0.02);
+      smith.rightHandBone.add(hammerGroup);
+    } else {
+      hammerGroup.position.set(0, -0.4, 0.08);
+      smith.armR.add(hammerGroup);
+    }
 
     // Tongs in smith's left hand gripping the glowing metal
-    const tongs = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.58, 6), ironMat);
-    tongs.rotation.x = Math.PI / 2;
-    tongs.position.set(0, -0.38, 0.28);
-    smith.armL.rotation.x = -0.95;
-    smith.armL.add(tongs);
+    const tongs = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.46, 6), ironMat);
+    tongs.rotation.x = Math.PI * 0.45;
+    if (smith.leftHandBone) {
+      tongs.position.set(0, -0.02, 0.22);
+      smith.leftHandBone.add(tongs);
+    } else {
+      tongs.position.set(0, -0.38, 0.28);
+      smith.armL.rotation.x = -0.95;
+      smith.armL.add(tongs);
+    }
     root.add(smith.root);
 
     // Flying Spark Particles bursting from the anvil impact point
@@ -772,6 +749,7 @@ export function buildWalkInBuildingMesh(entity: LevelEntity, spec: WalkInBuildin
       armR: smith.armR,
       torso: smith.torso,
       head: smith.head,
+      customInst: smith.customInst,
       hotBlade,
       sparksGroup,
       sparkDirections,
@@ -885,6 +863,9 @@ export function buildWalkInBuildingMesh(entity: LevelEntity, spec: WalkInBuildin
 export function updateRpgLivingVillageAnimations(mesh: THREE.Object3D, elapsed: number): void {
   const ud = mesh.userData;
   if (!ud) return;
+  const prevElapsed = typeof ud._prevRpgElapsed === 'number' ? ud._prevRpgElapsed : elapsed - 0.016;
+  const dt = THREE.MathUtils.clamp(elapsed - prevElapsed, 0.001, 0.05);
+  ud._prevRpgElapsed = elapsed;
 
   // 1. Blacksmith hammering red-hot metal over the forge with flying sparks bursting on impact
   if (ud.blacksmithHammerer) {
@@ -892,30 +873,37 @@ export function updateRpgLivingVillageAnimations(mesh: THREE.Object3D, elapsed: 
       armR: THREE.Group;
       torso: THREE.Group;
       head: THREE.Group;
+      customInst?: CustomModelInstance;
       hotBlade: THREE.Mesh;
       sparksGroup: THREE.Group;
       sparkDirections: [number, number, number][];
     };
     const cyclePeriod = 1.15;
     const phase = (elapsed % cyclePeriod) / cyclePeriod; // 0 -> 1
-    // Wind up from 0..0.55, rapid downward hammer strike 0.55..0.72, rebound 0.72..1.0
-    let armAngle = -0.95;
-    let torsoLean = 0;
-    if (phase < 0.55) {
-      const u = phase / 0.55;
-      armAngle = -0.95 - Math.sin(u * Math.PI * 0.5) * 1.15; // raise hammer high
-      torsoLean = -u * 0.14;
-    } else if (phase < 0.72) {
-      const u = (phase - 0.55) / 0.17;
-      armAngle = -2.1 + u * 1.55; // slam down onto anvil
-      torsoLean = -0.14 + u * 0.34;
+    if (bh.customInst) {
+      bh.customInst.setAction(phase < 0.75 ? 'chopWood' : 'tinker', 0.08);
+      bh.customInst.setHeadLookTarget(0, -0.18, 0.7);
+      bh.customInst.update(dt, 1.35);
     } else {
-      const u = (phase - 0.72) / 0.28;
-      armAngle = -0.55 - u * 0.4;
-      torsoLean = 0.2 * (1 - u);
+      // Wind up from 0..0.55, rapid downward hammer strike 0.55..0.72, rebound 0.72..1.0
+      let armAngle = -0.95;
+      let torsoLean = 0;
+      if (phase < 0.55) {
+        const u = phase / 0.55;
+        armAngle = -0.95 - Math.sin(u * Math.PI * 0.5) * 1.15; // raise hammer high
+        torsoLean = -u * 0.14;
+      } else if (phase < 0.72) {
+        const u = (phase - 0.55) / 0.17;
+        armAngle = -2.1 + u * 1.55; // slam down onto anvil
+        torsoLean = -0.14 + u * 0.34;
+      } else {
+        const u = (phase - 0.72) / 0.28;
+        armAngle = -0.55 - u * 0.4;
+        torsoLean = 0.2 * (1 - u);
+      }
+      bh.armR.rotation.x = armAngle;
+      bh.torso.rotation.x = torsoLean;
     }
-    bh.armR.rotation.x = armAngle;
-    bh.torso.rotation.x = torsoLean;
 
     // Spark burst starts at phase = 0.70 when hammer strikes the glowing blade
     const sparksVisible = phase >= 0.68 || phase < 0.18;
@@ -944,20 +932,48 @@ export function updateRpgLivingVillageAnimations(mesh: THREE.Object3D, elapsed: 
 
   // 2. Tavern seated patrons chatting & toasting mugs + Bartender behind the bar
   if (ud.tavernPatrons) {
-    const patrons = ud.tavernPatrons as { head: THREE.Group; armR: THREE.Group; phase: number }[];
+    const patrons = ud.tavernPatrons as {
+      head: THREE.Group;
+      armR: THREE.Group;
+      phase: number;
+      customInst?: CustomModelInstance;
+    }[];
     for (let i = 0; i < patrons.length; i++) {
       const p = patrons[i];
-      p.head.rotation.y = Math.sin(elapsed * 1.7 + p.phase) * 0.28;
-      p.head.rotation.x = Math.cos(elapsed * 2.3 + p.phase) * 0.08;
-      const toastWave = Math.max(0, Math.sin(elapsed * 1.4 + p.phase));
-      p.armR.rotation.x = -0.85 - toastWave * 0.52;
+      if (p.customInst) {
+        p.customInst.setAction('sit', 0.12);
+        p.customInst.setHeadLookTarget(
+          Math.sin(elapsed * 1.4 + p.phase) * 0.32,
+          Math.cos(elapsed * 1.9 + p.phase) * 0.08,
+          0.75
+        );
+        p.customInst.setSeatedWave(Math.sin(elapsed * 1.3 + p.phase) > 0.35);
+        p.customInst.update(dt, 1);
+      } else {
+        p.head.rotation.y = Math.sin(elapsed * 1.7 + p.phase) * 0.28;
+        p.head.rotation.x = Math.cos(elapsed * 2.3 + p.phase) * 0.08;
+        const toastWave = Math.max(0, Math.sin(elapsed * 1.4 + p.phase));
+        p.armR.rotation.x = -0.85 - toastWave * 0.52;
+      }
     }
   }
   if (ud.bartenderNpc) {
-    const bt = ud.bartenderNpc as { root: THREE.Group; head: THREE.Group; armR: THREE.Group };
+    const bt = ud.bartenderNpc as {
+      root: THREE.Group;
+      head: THREE.Group;
+      armR: THREE.Group;
+      customInst?: CustomModelInstance;
+    };
     bt.root.rotation.y = Math.sin(elapsed * 0.9) * 0.35;
-    bt.head.rotation.y = Math.cos(elapsed * 1.5) * 0.25;
-    bt.armR.rotation.z = Math.sin(elapsed * 4.5) * 0.22;
+    if (bt.customInst) {
+      bt.customInst.setAction('idle', 0.12);
+      bt.customInst.setHeadLookTarget(Math.cos(elapsed * 1.5) * 0.28, 0, 0.72);
+      bt.customInst.setWaveOverlay(Math.sin(elapsed * 0.9) > 0.42);
+      bt.customInst.update(dt, 1);
+    } else {
+      bt.head.rotation.y = Math.cos(elapsed * 1.5) * 0.25;
+      bt.armR.rotation.z = Math.sin(elapsed * 4.5) * 0.22;
+    }
   }
 
   // 3. Villager raking their yard
@@ -967,10 +983,17 @@ export function updateRpgLivingVillageAnimations(mesh: THREE.Object3D, elapsed: 
       armL: THREE.Group;
       armR: THREE.Group;
       rakePivot: THREE.Group;
+      customInst?: CustomModelInstance;
     };
     const sweep = Math.sin(elapsed * 2.8);
-    rv.torso.rotation.y = sweep * 0.24;
-    rv.torso.rotation.x = 0.12 + Math.abs(sweep) * 0.08;
+    if (rv.customInst) {
+      rv.customInst.setAction('rake', 0.12);
+      rv.customInst.setHeadLookTarget(sweep * 0.18, -0.18, 0.65);
+      rv.customInst.update(dt, 1);
+    } else {
+      rv.torso.rotation.y = sweep * 0.24;
+      rv.torso.rotation.x = 0.12 + Math.abs(sweep) * 0.08;
+    }
     rv.rakePivot.rotation.x = sweep * 0.28;
     rv.rakePivot.rotation.z = Math.cos(elapsed * 2.8) * 0.16;
   }
@@ -1334,10 +1357,11 @@ export function buildRpgCustomPropOrBuildingMesh(entity: LevelEntity): THREE.Gro
   // 5. Villager Raking Their Yard (with animated wooden rake & leaf pile)
   if (lowerName.includes('raking') || lowerNotes.includes('rakingvillager')) {
     const villager = buildMiniVillagerFigure({
+      profileKeyOrSeed: 'rpg_raker',
       tunicColor: '#3F6212',
       hairColor: '#713F12',
       apronColor: '#D6D3D1',
-      hatColor: '#EAB308',
+      hatColor: '#D97706',
     });
     root.add(villager.root);
 
@@ -1355,8 +1379,10 @@ export function buildRpgCustomPropOrBuildingMesh(entity: LevelEntity): THREE.Gro
       tine.position.set(t * 0.085, -1.02, 0.56);
       rakePivot.add(tine);
     }
-    villager.armL.rotation.x = -0.75;
-    villager.armR.rotation.x = -0.85;
+    if (!villager.customInst) {
+      villager.armL.rotation.x = -0.75;
+      villager.armR.rotation.x = -0.85;
+    }
     root.add(rakePivot);
 
     // Small pile of raked golden-autumn leaves in front of villager
@@ -1376,6 +1402,7 @@ export function buildRpgCustomPropOrBuildingMesh(entity: LevelEntity): THREE.Gro
       armL: villager.armL,
       armR: villager.armR,
       rakePivot,
+      customInst: villager.customInst,
     };
     return root;
   }

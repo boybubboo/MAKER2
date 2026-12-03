@@ -1,4 +1,5 @@
 import {
+  createEntity,
   createStarterOpenWorldPickups,
   makeWidget,
   starterProjects,
@@ -18,6 +19,7 @@ import {
   hydrateWorldMapFromStorage,
 } from '../utils/worldMap';
 import {
+  IslandTerrain,
   applyLushGroundFloraToTerrain,
   applyMountainCaveToTerrain,
   applyRiverhavenVillageToTerrain,
@@ -45,6 +47,7 @@ const INVENTORY_STARTER_MIGRATION_KEY = 'maker.inventoryStarter.v1';
 const LUSH_FLORA_MIGRATION_KEY = 'maker.lushFlora.v1';
 const DUNGEON_BUILDER_FRONT_CAM_MIGRATION_KEY = 'maker.dungeonBuilderFrontCam.v1';
 const RIVERHAVEN_VILLAGE_MIGRATION_KEY = 'maker.riverhavenVillage.v1';
+const FLOATING_ISLAND_HUMANOID_CAST_MIGRATION_KEY = 'maker.floatingIslandHumanoidCast.v1';
 export const DECATEGORIZE_MIXAMO_MIGRATION_KEY = 'maker.decategorizeMixamo.v1';
 
 export function decategorizeMixamoInProject(proj: GameProject): GameProject {
@@ -201,6 +204,8 @@ export function loadInitialProjects(): GameProject[] {
       localStorage.getItem(DECATEGORIZE_MIXAMO_MIGRATION_KEY) !== '1';
     const shouldRiverhavenVillage =
       localStorage.getItem(RIVERHAVEN_VILLAGE_MIGRATION_KEY) !== '1';
+    const shouldFloatingIslandHumanoidCast =
+      localStorage.getItem(FLOATING_ISLAND_HUMANOID_CAST_MIGRATION_KEY) !== '1';
 
     const needsMigration =
       shouldWarmForest ||
@@ -210,7 +215,8 @@ export function loadInitialProjects(): GameProject[] {
       shouldLushFlora ||
       shouldDungeonBuilderFrontCam ||
       shouldDecategorizeMixamo ||
-      shouldRiverhavenVillage;
+      shouldRiverhavenVillage ||
+      shouldFloatingIslandHumanoidCast;
 
     const migrated = parsed.map((p) => {
       let base = migrateProject(p);
@@ -218,6 +224,22 @@ export function loadInitialProjects(): GameProject[] {
         base = decategorizeMixamoInProject(base);
       }
       if (!needsMigration) return base;
+      const isFloatingIslandProject =
+        base.name.toLowerCase().includes('floating island') ||
+        base.levels.some(
+          (lvl) =>
+            lvl.name.toLowerCase().includes('floating island') ||
+            lvl.entities.some((e) => e.name === 'Skipper the Islander')
+        );
+      if (
+        shouldFloatingIslandHumanoidCast &&
+        isFloatingIslandProject &&
+        !base.heroCustomAssetId &&
+        base.heroBody === 'Explorer' &&
+        base.heroName === 'Pip'
+      ) {
+        base = { ...base, heroBody: 'StandardHumanoid' };
+      }
       return {
         ...base,
         levels: base.levels.map((lvl, lvlIdx) => {
@@ -305,6 +327,53 @@ export function loadInitialProjects(): GameProject[] {
                 : [...nextLvl.entities, ...createFloatingIslandVillageEntities()],
             };
           }
+          if (
+            shouldFloatingIslandHumanoidCast &&
+            env === 'openWorld' &&
+            (nextLvl.name.toLowerCase().includes('floating island') ||
+              nextLvl.entities.some((e) => e.name === 'Skipper the Islander'))
+          ) {
+            let nextEntities = nextLvl.entities.map((e) =>
+              e.kind === 'baddie' && e.name === 'Reef Crab'
+                ? { ...e, name: 'Corvus the Shrine Raider', health: Math.max(e.health ?? 3, 4) }
+                : e
+            );
+            const hasByName = (nm: string) =>
+              nextEntities.some((e) => e.kind === 'baddie' && e.name === nm);
+            const extras: typeof nextEntities = [];
+            if (!hasByName('Vesper the Cove Cutthroat')) {
+              const coveGuard = IslandTerrain.worldToBoard(38, 42);
+              extras.push(
+                createEntity('baddie', 'Vesper the Cove Cutthroat', coveGuard.x, coveGuard.y, {
+                  health: 3,
+                  brain: 'Chaser',
+                  speed: 2.8,
+                })
+              );
+            }
+            if (!hasByName('Bram the Ruin Marauder')) {
+              const ruinGuard = IslandTerrain.worldToBoard(-46, 14);
+              extras.push(
+                createEntity('baddie', 'Bram the Ruin Marauder', ruinGuard.x, ruinGuard.y, {
+                  health: 5,
+                  brain: 'Charger',
+                })
+              );
+            }
+            if (!hasByName('Gideon the Sky-Corsair')) {
+              const cliffGuard = IslandTerrain.worldToBoard(72, -36);
+              extras.push(
+                createEntity('baddie', 'Gideon the Sky-Corsair', cliffGuard.x, cliffGuard.y, {
+                  health: 4,
+                  brain: 'Patroller',
+                })
+              );
+            }
+            if (extras.length > 0) {
+              nextEntities = [...nextEntities, ...extras];
+            }
+            nextLvl = { ...nextLvl, entities: nextEntities };
+          }
           return nextLvl;
         }),
       };
@@ -318,6 +387,9 @@ export function loadInitialProjects(): GameProject[] {
     if (shouldDungeonBuilderFrontCam) localStorage.setItem(DUNGEON_BUILDER_FRONT_CAM_MIGRATION_KEY, '1');
     if (shouldDecategorizeMixamo) localStorage.setItem(DECATEGORIZE_MIXAMO_MIGRATION_KEY, '1');
     if (shouldRiverhavenVillage) localStorage.setItem(RIVERHAVEN_VILLAGE_MIGRATION_KEY, '1');
+    if (shouldFloatingIslandHumanoidCast) {
+      localStorage.setItem(FLOATING_ISLAND_HUMANOID_CAST_MIGRATION_KEY, '1');
+    }
     return migrated;
   } catch {
     return starterProjects();

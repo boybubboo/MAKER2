@@ -9,6 +9,7 @@ import {
   subscribeAssetThumbnailKey,
 } from '../../three/assetThumbnailer';
 import type { CustomAssetMeta, EntityKind, LevelEntity } from '../../types/maker';
+import { useDefaultCharacterPresetsVersion } from '../../utils/defaultCharacterPresets';
 import { MakerIcon } from './IconMap';
 
 export interface AssetThumbnailProps {
@@ -44,6 +45,7 @@ export const AssetThumbnail: React.FC<AssetThumbnailProps> = React.memo(({
   alt,
 }) => {
   const [, setTick] = useState(0);
+  useDefaultCharacterPresetsVersion();
 
   const resolvedKind: EntityKind | undefined = entity?.kind ?? kind;
 

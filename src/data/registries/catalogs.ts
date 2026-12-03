@@ -479,6 +479,7 @@ export const PresetLibrary = {
   loot: ['Coins', 'Gems', 'Keys', 'Health', 'Magic', 'Nothing'],
   personalities: ['Friendly', 'Grumpy', 'Sleepy', 'Excited', 'Shy', 'Brave', 'Sneaky'],
   heroBodies: [
+    'StandardHumanoid',
     'Adventurer',
     'Knight',
     'Explorer',

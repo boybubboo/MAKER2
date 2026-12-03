@@ -450,6 +450,8 @@ export const CastStage: React.FC<{ store: MakerStore }> = ({ store }) => {
                 <span className="text-[11px] text-slate-500 dark:text-[#949BB0]">
                   {heroCustomAsset
                     ? `Using rigged GLB: ${heroCustomAsset.name}`
+                    : currentProject.heroBody === 'StandardHumanoid'
+                    ? 'Using saved Standard Humanoid rig'
                     : 'Using native placeholder rig'}
                 </span>
               </div>

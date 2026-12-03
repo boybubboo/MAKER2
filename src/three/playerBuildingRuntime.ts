@@ -8,6 +8,7 @@ import type {
   CottagePieceCategory,
   CottagePieceId,
   CottageResourceCost,
+  CustomAssetMeta,
   PieceSurfaceTreatment,
   PlayerBuildingConfig,
   PlayerBuiltPiece,
@@ -47,6 +48,7 @@ import {
 } from './buildingBlocks';
 import { buildSurfaceDetailStrokeMesh } from './architecturalElements';
 import { buildMiniVillagerFigure } from './procedural/rpgBuildings';
+import type { CustomModelInstance } from './gltfAssetManager';
 import type { WalkInBuildingSpec } from '../utils/terrain';
 import { AudioEngine } from '../utils/audio';
 
@@ -127,6 +129,7 @@ interface VillageResident {
   armL: THREE.Group;
   armR: THREE.Group;
   torso: THREE.Group;
+  customInst?: CustomModelInstance;
   x: number;
   y: number;
   z: number;
@@ -158,7 +161,24 @@ type UndoEntry =
   | { type: 'remove'; piece: PlayerBuiltPiece }
   | { type: 'modify'; piece: PlayerBuiltPiece }
   | { type: 'addStroke'; stroke: SurfaceDetailStroke }
-  | { type: 'removeStrokes'; strokes: SurfaceDetailStroke[] };
+  | { type: 'removeStrokes'; strokes: SurfaceDetailStroke[] }
+  | { type: 'replaceStrokes'; previousStrokes: SurfaceDetailStroke[] }
+  | {
+      type: 'paintPieces';
+      items: Array<{
+        id: string;
+        material: BuildingMaterialId;
+        surfaceTreatment?: PieceSurfaceTreatment;
+      }>;
+    }
+  | {
+      type: 'paintExternals';
+      items: Array<{
+        id: string;
+        material: BuildingMaterialId | null;
+        surfaceTreatment?: PieceSurfaceTreatment;
+      }>;
+    };
 
 interface RoofMetrics {
   kind: 'pitched' | 'conical';
@@ -222,6 +242,7 @@ interface ExternalArchTarget {
   role: 'wall' | 'roof' | 'stone' | 'trim' | 'door' | 'sign' | 'floor';
   isExterior: boolean;
   meshes: THREE.Mesh[];
+  originalMaterials: (THREE.Material | THREE.Material[])[];
   material: BuildingMaterialId | null;
   surfaceTreatment?: PieceSurfaceTreatment;
 }
@@ -424,6 +445,8 @@ export class PlayerBuildingRuntime {
   private surfaceBrushCreviceLock = true;
   private groundPickTargets: THREE.Object3D[] = [];
   private activeBrushStroke: SurfaceDetailStroke | null = null;
+  private eraseDragSnapshot: SurfaceDetailStroke[] | null = null;
+  private eraseDragDidChange = false;
   private brushDragLastPt = new THREE.Vector3();
   private brushDragLastRebuildAt = 0;
   private brushHoverRing: THREE.Mesh;
@@ -532,17 +555,21 @@ export class PlayerBuildingRuntime {
   private hasPointerAim = false;
   private lastCamera: THREE.Camera | null = null;
 
+  private customAssets?: CustomAssetMeta[];
+
   constructor(options: {
     scene: THREE.Scene;
     projectId: string;
     levelId: string;
     config: PlayerBuildingConfig;
     initialPromotedPieces?: PlayerBuiltPiece[];
+    customAssets?: CustomAssetMeta[];
     callbacks: PlayerBuildingCallbacks;
   }) {
     this.scene = options.scene;
     this.projectId = options.projectId;
     this.levelId = options.levelId;
+    this.customAssets = options.customAssets;
     this.storageSubKey = `${options.projectId}::${options.levelId}`;
     this.config = { ...options.config };
     this.stylePackId = options.config.defaultStylePack ?? 'woodlandCottage';
@@ -1680,6 +1707,7 @@ export class PlayerBuildingRuntime {
           role: (mesh.userData.archRole as ExternalArchTarget['role'] | undefined) ?? 'wall',
           isExterior: mesh.userData.archExterior !== false,
           meshes: [],
+          originalMaterials: [],
           material: null,
         };
         grouped.set(partId, rec);
@@ -1688,6 +1716,7 @@ export class PlayerBuildingRuntime {
       mesh.userData.externalBuildingId = entityId;
       mesh.userData.externalArchTargetId = targetId;
       rec.meshes.push(mesh);
+      rec.originalMaterials.push(mesh.material);
       this.externalPickMeshes.push(mesh);
     });
 
@@ -1837,6 +1866,40 @@ export class PlayerBuildingRuntime {
       };
       persistSavedExternalArch(this.storageSubKey, this.externalSavedOverrides);
     }
+  }
+
+  private restoreExternalTargetOriginal(target: ExternalArchTarget): void {
+    target.meshes.forEach((mesh, idx) => {
+      if (mesh.userData.ownsPaintMaterial && mesh.material && !Array.isArray(mesh.material)) {
+        mesh.material.dispose();
+      }
+      const orig = target.originalMaterials[idx];
+      if (orig) {
+        mesh.material = orig;
+      }
+      mesh.userData.ownsPaintMaterial = false;
+    });
+    target.material = null;
+    target.surfaceTreatment = undefined;
+    delete this.externalSavedOverrides[target.id];
+    persistSavedExternalArch(this.storageSubKey, this.externalSavedOverrides);
+  }
+
+  private cloneSurfaceStrokes(strokes: SurfaceDetailStroke[]): SurfaceDetailStroke[] {
+    return strokes.map((s) => ({
+      ...s,
+      points: s.points.map((p) => ({
+        pos: [...p.pos] as [number, number, number],
+        normal: [...p.normal] as [number, number, number],
+        seed: p.seed,
+        size: p.size,
+      })),
+    }));
+  }
+
+  private pushUndo(entry: UndoEntry): void {
+    this.undoStack.push(entry);
+    if (this.undoStack.length > 40) this.undoStack.shift();
   }
 
   public updatePaintOutline(): void {
@@ -2414,6 +2477,16 @@ export class PlayerBuildingRuntime {
   public applyMaterialToSelected(): void {
     if (this.selectedExternalId && this.externalTargets.has(this.selectedExternalId)) {
       const target = this.externalTargets.get(this.selectedExternalId)!;
+      this.pushUndo({
+        type: 'paintExternals',
+        items: [
+          {
+            id: target.id,
+            material: target.material,
+            surfaceTreatment: target.surfaceTreatment ? { ...target.surfaceTreatment } : undefined,
+          },
+        ],
+      });
       this.applyExternalMaterialAndTreatment(
         target,
         this.selectedMaterial,
@@ -2433,6 +2506,18 @@ export class PlayerBuildingRuntime {
       return;
     }
     const entry = this.entries.get(this.selectedPaintId)!;
+    this.pushUndo({
+      type: 'paintPieces',
+      items: [
+        {
+          id: entry.piece.id,
+          material: entry.piece.material,
+          surfaceTreatment: entry.piece.surfaceTreatment
+            ? { ...entry.piece.surfaceTreatment }
+            : undefined,
+        },
+      ],
+    });
     entry.piece.material = this.selectedMaterial;
     entry.piece.surfaceTreatment = { ...this.activeSurfaceTreatment };
     this.rebuildPieceEntry(this.selectedPaintId);
@@ -2658,10 +2743,20 @@ export class PlayerBuildingRuntime {
         : null);
     if (extBuildingId) {
       const rec = this.externalBuildings.get(extBuildingId)!;
+      const undoItems: Array<{
+        id: string;
+        material: BuildingMaterialId | null;
+        surfaceTreatment?: PieceSurfaceTreatment;
+      }> = [];
       let count = 0;
       for (const tid of rec.partIds) {
         const t = this.externalTargets.get(tid);
         if (t && (t.isExterior || t.role === 'wall' || t.role === 'roof' || t.role === 'stone' || t.role === 'trim')) {
+          undoItems.push({
+            id: t.id,
+            material: t.material,
+            surfaceTreatment: t.surfaceTreatment ? { ...t.surfaceTreatment } : undefined,
+          });
           this.applyExternalMaterialAndTreatment(
             t,
             this.selectedMaterial,
@@ -2672,6 +2767,7 @@ export class PlayerBuildingRuntime {
         }
       }
       if (count > 0) {
+        this.pushUndo({ type: 'paintExternals', items: undoItems });
         AudioEngine.playSound('chime');
         this.cb.onToast?.(`Applied ${this.selectedMaterial} & surface finish to ${rec.name}`);
         this.emitHud();
@@ -2694,9 +2790,21 @@ export class PlayerBuildingRuntime {
       this.cb.onToast?.('Select a building or structure first');
       return;
     }
+    const pieceUndoItems: Array<{
+      id: string;
+      material: BuildingMaterialId;
+      surfaceTreatment?: PieceSurfaceTreatment;
+    }> = [];
     for (const pid of cluster.pieceIds) {
       const entry = this.entries.get(pid);
       if (entry) {
+        pieceUndoItems.push({
+          id: entry.piece.id,
+          material: entry.piece.material,
+          surfaceTreatment: entry.piece.surfaceTreatment
+            ? { ...entry.piece.surfaceTreatment }
+            : undefined,
+        });
         const def = COTTAGE_PIECE_BY_ID[entry.piece.pieceId];
         if (def && (def.isPerimeter || def.isRoof || def.category === 'structure' || def.category === 'roofs')) {
           entry.piece.material = this.selectedMaterial;
@@ -2704,6 +2812,9 @@ export class PlayerBuildingRuntime {
         entry.piece.surfaceTreatment = { ...this.activeSurfaceTreatment };
         this.rebuildPieceEntry(pid);
       }
+    }
+    if (pieceUndoItems.length > 0) {
+      this.pushUndo({ type: 'paintPieces', items: pieceUndoItems });
     }
     this.rebuildStaticBatch();
     this.saveAll();
@@ -4342,10 +4453,13 @@ export class PlayerBuildingRuntime {
       const hit = this.pickSurfaceBrushHit(ndcX, ndcY, camera);
       if (!hit) return 'none'; // Clicking empty sky/space still lets user drag to orbit!
       if (this.activeSurfaceBrush === 'erase') {
+        this.eraseDragSnapshot = this.cloneSurfaceStrokes(this.surfaceStrokes);
+        this.eraseDragDidChange = false;
         const erased = this.eraseSurfaceDetailsNear(hit.point, this.surfaceBrushSize * 1.15);
         this.brushDragLastPt.copy(hit.point);
         this.brushDragLastRebuildAt = performance.now();
         if (erased) {
+          this.eraseDragDidChange = true;
           persistSavedSurfaceStrokes(this.storageSubKey, this.surfaceStrokes);
           this.emitHud();
         }
@@ -4531,6 +4645,7 @@ export class PlayerBuildingRuntime {
 
       if (this.activeSurfaceBrush === 'erase') {
         if (this.eraseSurfaceDetailsNear(hit.point, this.surfaceBrushSize * 1.15)) {
+          this.eraseDragDidChange = true;
           const now = performance.now();
           if (now - this.brushDragLastRebuildAt >= 65) {
             this.brushDragLastRebuildAt = now;
@@ -4763,6 +4878,11 @@ export class PlayerBuildingRuntime {
           AudioEngine.playSound('step');
         }
       } else if (this.activeSurfaceBrush === 'erase') {
+        if (this.eraseDragDidChange && this.eraseDragSnapshot) {
+          this.pushUndo({ type: 'replaceStrokes', previousStrokes: this.eraseDragSnapshot });
+        }
+        this.eraseDragSnapshot = null;
+        this.eraseDragDidChange = false;
         persistSavedSurfaceStrokes(this.storageSubKey, this.surfaceStrokes);
       }
       this.emitHud();
@@ -5071,12 +5191,17 @@ export class PlayerBuildingRuntime {
 
   public undo(): void {
     const last = this.undoStack.pop();
-    if (!last) return;
+    if (!last) {
+      this.cb.onToast?.('Nothing to undo');
+      return;
+    }
     if (last.type === 'place') {
       const existing = this.entries.get(last.piece.id);
       if (existing) {
         this.removePieceInternal(last.piece.id, true, false);
         AudioEngine.playSound('step');
+        const label = COTTAGE_PIECE_BY_ID[last.piece.pieceId]?.label ?? 'piece';
+        this.cb.onToast?.(`Undid placing ${label}`);
       }
     } else if (last.type === 'remove') {
       const def = COTTAGE_PIECE_BY_ID[last.piece.pieceId];
@@ -5092,6 +5217,7 @@ export class PlayerBuildingRuntime {
       this.saveAll();
       this.recomputeClusters(false);
       AudioEngine.playSound('chime');
+      this.cb.onToast?.(`Restored ${def?.label ?? 'piece'}`);
     } else if (last.type === 'modify') {
       const existing = this.entries.get(last.piece.id);
       if (existing) {
@@ -5119,6 +5245,7 @@ export class PlayerBuildingRuntime {
         this.saveAll();
         this.recomputeClusters(false);
         AudioEngine.playSound('step');
+        this.cb.onToast?.('Undid piece transform');
       }
     } else if (last.type === 'addStroke') {
       const idx = this.surfaceStrokes.findIndex((s) => s.id === last.stroke.id);
@@ -5133,6 +5260,14 @@ export class PlayerBuildingRuntime {
       }
       persistSavedSurfaceStrokes(this.storageSubKey, this.surfaceStrokes);
       AudioEngine.playSound('step');
+      const kindNames: Record<Exclude<SurfaceBrushKind, 'erase'>, string> = {
+        moss: 'moss',
+        ivy: 'ivy',
+        weeds: 'weeds',
+        crack: 'crack',
+        chip: 'chip',
+      };
+      this.cb.onToast?.(`Undid ${kindNames[last.stroke.kind] ?? 'surface'} stroke`);
     } else if (last.type === 'removeStrokes') {
       for (const s of last.strokes) {
         this.surfaceStrokes.push(s);
@@ -5140,6 +5275,51 @@ export class PlayerBuildingRuntime {
       }
       persistSavedSurfaceStrokes(this.storageSubKey, this.surfaceStrokes);
       AudioEngine.playSound('chime');
+      this.cb.onToast?.('Restored surface details');
+    } else if (last.type === 'replaceStrokes') {
+      this.strokeMeshes.forEach((grp) => {
+        this.surfaceDetailsGroup.remove(grp);
+        disposeObject3D(grp);
+      });
+      this.strokeMeshes.clear();
+      this.surfaceStrokes = this.cloneSurfaceStrokes(last.previousStrokes);
+      for (const s of this.surfaceStrokes) {
+        this.spawnStrokeMesh(s);
+      }
+      persistSavedSurfaceStrokes(this.storageSubKey, this.surfaceStrokes);
+      AudioEngine.playSound('chime');
+      this.cb.onToast?.('Undid detail erase');
+    } else if (last.type === 'paintPieces') {
+      for (const item of last.items) {
+        const entry = this.entries.get(item.id);
+        if (!entry) continue;
+        entry.piece.material = item.material;
+        entry.piece.surfaceTreatment = item.surfaceTreatment
+          ? { ...item.surfaceTreatment }
+          : undefined;
+        this.rebuildPieceEntry(item.id);
+      }
+      this.rebuildStaticBatch();
+      this.saveAll();
+      AudioEngine.playSound('step');
+      this.cb.onToast?.('Undid surface paint');
+    } else if (last.type === 'paintExternals') {
+      for (const item of last.items) {
+        const target = this.externalTargets.get(item.id);
+        if (!target) continue;
+        if (!item.material && !item.surfaceTreatment) {
+          this.restoreExternalTargetOriginal(target);
+        } else {
+          this.applyExternalMaterialAndTreatment(
+            target,
+            item.material,
+            item.surfaceTreatment ?? DEFAULT_SURFACE_TREATMENT,
+            true
+          );
+        }
+      }
+      AudioEngine.playSound('step');
+      this.cb.onToast?.('Undid building paint');
     }
     this.emitHud();
   }
@@ -6729,6 +6909,18 @@ export class PlayerBuildingRuntime {
       if (hit && hit.kind === 'external') {
         const target = this.externalTargets.get(hit.id);
         if (target) {
+          this.pushUndo({
+            type: 'paintExternals',
+            items: [
+              {
+                id: target.id,
+                material: target.material,
+                surfaceTreatment: target.surfaceTreatment
+                  ? { ...target.surfaceTreatment }
+                  : undefined,
+              },
+            ],
+          });
           this.applyExternalMaterialAndTreatment(
             target,
             this.selectedMaterial,
@@ -6748,6 +6940,18 @@ export class PlayerBuildingRuntime {
       if (targetId && this.entries.has(targetId)) {
         // Fluid 1-click painting in Paint Mode: paint the clicked piece immediately and keep it selected for live slider tweaks
         const entry = this.entries.get(targetId)!;
+        this.pushUndo({
+          type: 'paintPieces',
+          items: [
+            {
+              id: entry.piece.id,
+              material: entry.piece.material,
+              surfaceTreatment: entry.piece.surfaceTreatment
+                ? { ...entry.piece.surfaceTreatment }
+                : undefined,
+            },
+          ],
+        });
         entry.piece.material = this.selectedMaterial;
         entry.piece.surfaceTreatment = { ...this.activeSurfaceTreatment };
         this.rebuildPieceEntry(targetId);
@@ -7347,6 +7551,8 @@ export class PlayerBuildingRuntime {
 
       const profile = WOODLAND_VILLAGER_PROFILES[idx % WOODLAND_VILLAGER_PROFILES.length];
       const fig = buildMiniVillagerFigure({
+        profileKeyOrSeed: profile.name,
+        customAssets: this.customAssets,
         tunicColor: profile.tunicColor,
         hairColor: profile.hairColor,
         apronColor: profile.apronColor,
@@ -7377,6 +7583,7 @@ export class PlayerBuildingRuntime {
         armL: fig.armL,
         armR: fig.armR,
         torso: fig.torso,
+        customInst: fig.customInst,
         x: homeX,
         y: homeY,
         z: homeZ,
@@ -8413,17 +8620,28 @@ export class PlayerBuildingRuntime {
 
       // Subtle living idle / stroll / wave animation
       const walking = res.pauseTimer <= 0 && res.waveFactor < 0.25;
-      const swing = walking ? Math.sin(res.walkPhase) * 0.34 : 0;
-      res.armL.rotation.x = swing;
-      if (res.waveFactor > 0.05) {
-        res.armR.rotation.x = THREE.MathUtils.lerp(-swing, -2.55, res.waveFactor);
-        res.armR.rotation.z = Math.sin(elapsed * 8.5) * 0.28 * res.waveFactor;
+      if (res.customInst) {
+        res.customInst.setWaveOverlay(res.waveFactor > 0.2);
+        res.customInst.setHeadLookTarget(
+          Math.sin(elapsed * 1.1 + res.homeX) * 0.14 * (1 - res.waveFactor),
+          0,
+          0.65
+        );
+        res.customInst.setAction(walking ? 'walk' : 'idle', 0.14);
+        res.customInst.update(safeDt, walking ? 0.9 : 1);
       } else {
-        res.armR.rotation.x = -swing;
-        res.armR.rotation.z = 0;
+        const swing = walking ? Math.sin(res.walkPhase) * 0.34 : 0;
+        res.armL.rotation.x = swing;
+        if (res.waveFactor > 0.05) {
+          res.armR.rotation.x = THREE.MathUtils.lerp(-swing, -2.55, res.waveFactor);
+          res.armR.rotation.z = Math.sin(elapsed * 8.5) * 0.28 * res.waveFactor;
+        } else {
+          res.armR.rotation.x = -swing;
+          res.armR.rotation.z = 0;
+        }
+        res.torso.position.y = 0.72 + (walking ? Math.abs(Math.sin(res.walkPhase)) * 0.035 : Math.sin(elapsed * 2.2) * 0.01);
+        res.head.rotation.y = Math.sin(elapsed * 1.1 + res.homeX) * 0.12 * (1 - res.waveFactor);
       }
-      res.torso.position.y = 0.72 + (walking ? Math.abs(Math.sin(res.walkPhase)) * 0.035 : Math.sin(elapsed * 2.2) * 0.01);
-      res.head.rotation.y = Math.sin(elapsed * 1.1 + res.homeX) * 0.12 * (1 - res.waveFactor);
     });
   }
 

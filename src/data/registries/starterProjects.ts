@@ -376,6 +376,9 @@ function buildFloatingIslandProject(name: string): GameProject {
 
   const shrineCenter = IslandTerrain.worldToBoard(0, 0);
   const shrineGuard = IslandTerrain.worldToBoard(12, 10);
+  const coveGuard = IslandTerrain.worldToBoard(38, 42);
+  const ruinGuard = IslandTerrain.worldToBoard(-46, 14);
+  const cliffGuard = IslandTerrain.worldToBoard(72, -36);
   const coveChest = IslandTerrain.worldToBoard(46, 52);
   const liftStart = IslandTerrain.worldToBoard(92, -52);
   const liftEnd = IslandTerrain.worldToBoard(106, -68);
@@ -401,8 +404,24 @@ function buildFloatingIslandProject(name: string): GameProject {
       mechTemplate: 'treasureChest',
       cards: [makeCard('playerTouches', ['giveTreasure', 'playSound', 'destroySelf'], '5 coins')],
     }),
-    createEntity('baddie', 'Reef Crab', shrineGuard.x, shrineGuard.y, {
+    createEntity('baddie', 'Corvus the Shrine Raider', shrineGuard.x, shrineGuard.y, {
+      health: 4,
+      brain: 'Patroller',
+      cards: [makeCard('seesPlayer', ['chase'])],
+    }),
+    createEntity('baddie', 'Vesper the Cove Cutthroat', coveGuard.x, coveGuard.y, {
       health: 3,
+      brain: 'Chaser',
+      speed: 2.8,
+      cards: [makeCard('seesPlayer', ['chase'])],
+    }),
+    createEntity('baddie', 'Bram the Ruin Marauder', ruinGuard.x, ruinGuard.y, {
+      health: 5,
+      brain: 'Charger',
+      cards: [makeCard('seesPlayer', ['chase'])],
+    }),
+    createEntity('baddie', 'Gideon the Sky-Corsair', cliffGuard.x, cliffGuard.y, {
+      health: 4,
       brain: 'Patroller',
       cards: [makeCard('seesPlayer', ['chase'])],
     }),
@@ -430,7 +449,7 @@ function buildFloatingIslandProject(name: string): GameProject {
     updatedAt: new Date().toISOString(),
     levels: [skyIsland],
     heroName: 'Pip',
-    heroBody: 'Explorer',
+    heroBody: 'StandardHumanoid',
     heroColors: { tunic: '#20B46A', cloak: '#F59E0B', hair: '#4A3122', skin: '#F4C7A1' },
     enabledActions: [...StarterActions, 'pickFruit'],
     hud: defaultHUDProfile(),
