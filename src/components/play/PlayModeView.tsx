@@ -29,12 +29,16 @@ import {
 } from '../../three/platformerRuntime';
 import { PlayerBuildingRuntime } from '../../three/playerBuildingRuntime';
 import { PlayerBuilderDock } from './PlayerBuilderDock';
-import { RESOURCE_DISPLAY_NAMES, STARTER_BUILDER_POUCH } from '../../data/cottageBuildingCatalog';
+import {
+  RESOURCE_DISPLAY_NAMES,
+  STARTER_BUILDER_POUCH,
+} from '../../data/cottageBuildingCatalog';
 import {
   defaultPlayerBuildingConfig,
   type BuilderHudSnapshot,
   type PlayerCottageCluster,
   type SeasonId,
+  DEFAULT_SURFACE_TREATMENT,
 } from '../../types/maker';
 import {
   Anvil,
@@ -44,6 +48,7 @@ import {
   ChevronRight,
   Clapperboard,
   Clock,
+  Crosshair,
   Eye,
   Fish,
   Flame,
@@ -675,6 +680,16 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
     navigateMode: false,
     removeMode: false,
     copyMode: false,
+    paintMode: false,
+    selectedPaintId: null,
+    selectedPaintLabel: null,
+    selectedPieceMaterial: null,
+    selectedClusterId: null,
+    selectedClusterName: null,
+    selectedClusterPieceCount: 0,
+    availableClusters: [],
+    activeSurfaceTreatment: DEFAULT_SURFACE_TREATMENT,
+    selectedPieceScale: 1,
     clipboardLabel: null,
     resizeMode: false,
     moveMode: false,
@@ -708,6 +723,19 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
     placementReason: null,
     economyMode: playerBuildingConfig.economyMode,
     insideCottageName: null,
+    activeSurfaceBrush: null,
+    surfaceBrushSize: 0.55,
+    surfaceBrushDensity: 0.85,
+    surfaceBrushCreviceLock: true,
+    surfaceDetailCount: 0,
+    selectedElementId: null,
+    selectedElementLabel: null,
+    selectedElementParams: null,
+    previewElementParams: {
+      flipElement: false,
+      depthOffset: 0,
+      beamThickness: 0.16,
+    },
   }));
   const [builderClusters, setBuilderClusters] = useState<PlayerCottageCluster[]>([]);
   const [villagePrompt, setVillagePrompt] = useState<string | null>(null);
@@ -726,7 +754,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
   const compactSeasonSecRef = useRef<HTMLSpanElement | null>(null);
   const initialClockHour = currentLevel?.timeOfDay ?? 12;
   const initialSeasonId: SeasonId = currentLevel?.season ?? 'winter';
-  const initialSeasonDur = currentLevel?.seasonDurationSec ?? 90;
+  const initialSeasonDur = currentLevel?.seasonDurationSec ?? 1800;
   const liveEnvControlRef = useRef<{
     hour: number;
     setHourRequested: number | null;
@@ -743,7 +771,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
     setHourRequested: null,
     season: initialSeasonId,
     autoCycleTime: currentLevel?.autoCycleTime ?? true,
-    dayCycleSpeed: currentLevel?.dayCycleSpeed ?? 0.14,
+    dayCycleSpeed: currentLevel?.dayCycleSpeed ?? 0.02,
     autoCycleSeasons: currentLevel?.autoCycleSeasons ?? true,
     seasonDurationSec: initialSeasonDur,
     seasonElapsed: 0,
@@ -766,7 +794,7 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
     hour: initialClockHour,
     season: initialSeasonId,
     autoCycleTime: currentLevel?.autoCycleTime ?? true,
-    dayCycleSpeed: currentLevel?.dayCycleSpeed ?? 0.14,
+    dayCycleSpeed: currentLevel?.dayCycleSpeed ?? 0.02,
     autoCycleSeasons: currentLevel?.autoCycleSeasons ?? true,
     seasonDurationSec: initialSeasonDur,
     seasonSecLeft: initialSeasonDur,
@@ -778,9 +806,9 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
     ctrl.setHourRequested = ctrl.hour;
     ctrl.season = currentLevel?.season ?? 'winter';
     ctrl.autoCycleTime = currentLevel?.autoCycleTime ?? true;
-    ctrl.dayCycleSpeed = currentLevel?.dayCycleSpeed ?? 0.14;
+    ctrl.dayCycleSpeed = currentLevel?.dayCycleSpeed ?? 0.02;
     ctrl.autoCycleSeasons = currentLevel?.autoCycleSeasons ?? true;
-    ctrl.seasonDurationSec = currentLevel?.seasonDurationSec ?? 90;
+    ctrl.seasonDurationSec = currentLevel?.seasonDurationSec ?? 1800;
     ctrl.seasonElapsed = 0;
     ctrl.seasonOrder =
       currentLevel?.seasonOrder && currentLevel.seasonOrder.length > 0
@@ -817,12 +845,44 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
     });
   }, [currentLevel?.id, playerBuildingEnabled, playerBuildingConfig.economyMode, playerBuildingConfig.starterPouch, resetTick]);
 
+  const openPaintAtBuildingInFront = useCallback(() => {
+    const rt = playerBuilderRef.current;
+    if (!rt || !playerBuildingEnabledRef.current) return;
+    if (flagsRef.current.paused || flagsRef.current.finished || flagsRef.current.dead) return;
+    const pose = heroPoseForBuilderRef.current;
+    rt.openBuilderAtBuildingInFront(
+      pose.x,
+      pose.y,
+      pose.z,
+      pose.yaw,
+      inputRef.current.cameraYaw
+    );
+    setInventoryOpen(false);
+    setWorldMapOpen(false);
+  }, []);
+
+  const openSelectMode = useCallback(() => {
+    const rt = playerBuilderRef.current;
+    if (!rt || !playerBuildingEnabledRef.current) return;
+    if (flagsRef.current.paused || flagsRef.current.finished || flagsRef.current.dead) return;
+    const pose = heroPoseForBuilderRef.current;
+    rt.openSelectMode(
+      pose.x,
+      pose.y,
+      pose.z,
+      pose.yaw,
+      inputRef.current.cameraYaw
+    );
+    setInventoryOpen(false);
+    setWorldMapOpen(false);
+  }, []);
+
   const toggleBuildMode = useCallback(() => {
     const rt = playerBuilderRef.current;
     if (!rt || !playerBuildingEnabledRef.current) return;
     if (flagsRef.current.paused || flagsRef.current.finished || flagsRef.current.dead) return;
     const pose = heroPoseForBuilderRef.current;
-    const nowActive = rt.toggleActive(pose.x, pose.z, pose.yaw, pose.y);
+    const nowActive = rt.toggleActive(pose.x, pose.z, inputRef.current.cameraYaw, pose.y);
     if (nowActive) {
       setInventoryOpen(false);
       setWorldMapOpen(false);
@@ -2095,11 +2155,17 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       const activeTagKey = (document.activeElement as HTMLElement | null)?.tagName;
       const typingInField = activeTagKey === 'INPUT' || activeTagKey === 'TEXTAREA' || activeTagKey === 'SELECT';
 
-      // KeyB toggles In-Game Cottage & Village Builder when enabled for this level
-      if (e.code === 'KeyB' && !e.repeat && !typingInField && playerBuildingEnabledRef.current) {
+      // KeyB, KeyP, or KeyN in Play Mode opens In-Game Cottage & Village Craft Studio / Select / Paint mode
+      if ((e.code === 'KeyB' || e.code === 'KeyP' || e.code === 'KeyN') && !e.repeat && !typingInField && playerBuildingEnabledRef.current && !playerBuilderRef.current?.isActive()) {
         e.preventDefault();
         if (!showTitleRef.current && !flagsRef.current.paused && !flagsRef.current.finished && !flagsRef.current.dead) {
-          toggleBuildMode();
+          if (e.code === 'KeyP') {
+            openPaintAtBuildingInFront();
+          } else if (e.code === 'KeyN') {
+            openSelectMode();
+          } else {
+            toggleBuildMode();
+          }
         }
         return;
       }
@@ -2157,6 +2223,11 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         if (e.code === 'KeyG' && !e.repeat) {
           e.preventDefault();
           pbRt.toggleMoveMode();
+          return;
+        }
+        if (e.code === 'KeyP' && !e.repeat) {
+          e.preventDefault();
+          pbRt.togglePaintMode();
           return;
         }
         if (e.code === 'KeyN' && !e.repeat) {
@@ -2854,11 +2925,22 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
         return;
       }
       prevPinchDist = 0;
+      const isCancelled = e?.type === 'pointercancel';
       if (draggingRoofHandle) {
         playerBuilder?.endHandleDrag();
         draggingRoofHandle = false;
-      } else if (playerBuilder?.isActive() && buildDownButton === 0 && !buildDragged && !buildPanModifier) {
-        playerBuilder.handlePrimaryClick();
+      } else if (playerBuilder?.isActive()) {
+        if (!isCancelled && buildDownButton === 0 && !buildDragged && !buildPanModifier) {
+          if (e) {
+            const rect = dom.getBoundingClientRect();
+            if (rect.width > 0 && rect.height > 0) {
+              const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+              const ndcY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+              playerBuilder.setPointerNdc(ndcX, ndcY);
+            }
+          }
+          playerBuilder.handlePrimaryClick();
+        }
       }
       draggingCam = false;
       buildDownButton = -1;
@@ -4727,6 +4809,22 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             },
           });
           playerBuilderRef.current = playerBuilder;
+          playerBuilder.registerGroundTargets([islandHandles.group]);
+          for (const rt of runtimeEntities) {
+            if (!rt.alive) continue;
+            if (
+              rt.mesh.userData?.walkInBuilding ||
+              rt.propPreset === 'tavern' ||
+              rt.propPreset === 'cottage'
+            ) {
+              playerBuilder.registerExternalBuilding(
+                rt.id,
+                rt.name,
+                rt.mesh,
+                rt.mesh.userData?.walkInSpec
+              );
+            }
+          }
         }
         for (const pr of worldInteract.rocks) {
           if (pr.scatterId) pickupRockScatterIds.add(pr.scatterId);
@@ -12234,10 +12332,11 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             } else {
               const nearPiece = playerBuilder.findNearestInteractivePiece(heroX, heroY, heroZ);
               const nearVillager = !nearPiece ? playerBuilder.findNearestVillager(heroX, heroZ) : null;
+
               const nextHint = nearPiece
-                ? `Press E · ${nearPiece.promptText}`
+                ? `Press [E] · ${nearPiece.promptText}`
                 : nearVillager
-                ? `Press E · Greet ${nearVillager.name} (${nearVillager.role})`
+                ? `Press [E] · Greet ${nearVillager.name} (${nearVillager.role})`
                 : null;
               setVillagePrompt((cur) => (cur === nextHint ? cur : nextHint));
               if (didInteract && nearPiece) {
@@ -19666,33 +19765,70 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
                 )}
               </button>
               {playerBuildingEnabled && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    toggleBuildMode();
-                  }}
-                  className="relative overflow-hidden px-3 h-9 text-xs font-extrabold inline-flex items-center gap-1.5 transition-transform hover:brightness-110 active:scale-95 whitespace-nowrap"
-                  style={builderHud.active ? topBarMapActive.style : topBarIdle.style}
-                  title="Toggle In-Game Cottage & Village Builder (B)"
-                >
-                  {!builderHud.active && topBarIdle.burnOverlayStyle && (
-                    <span
-                      className="pointer-events-none absolute inset-0"
-                      style={topBarIdle.burnOverlayStyle}
-                    />
-                  )}
-                  <Hammer size={14} className="relative z-10" />
-                  <span className="relative z-10">Build</span>
-                  {resolvedChrome.showKeycapBadges && (
-                    <span
-                      className="relative z-10 px-1.5 py-0.5 rounded text-[10px] font-bold"
-                      style={topBarIdle.keycapStyle}
-                    >
-                      B
-                    </span>
-                  )}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      if (playerBuilderRef.current?.isActive()) {
+                        playerBuilderRef.current.toggleNavigateMode();
+                      } else {
+                        openSelectMode();
+                      }
+                    }}
+                    className="relative overflow-hidden px-3 h-9 text-xs font-extrabold inline-flex items-center gap-1.5 transition-transform hover:brightness-110 active:scale-95 whitespace-nowrap"
+                    style={
+                      builderHud.active && builderHud.navigateMode
+                        ? topBarMapActive.style
+                        : topBarIdle.style
+                    }
+                    title="Select a visible wall, roof, or object by clicking it (N)"
+                  >
+                    {!(builderHud.active && builderHud.navigateMode) && topBarIdle.burnOverlayStyle && (
+                      <span
+                        className="pointer-events-none absolute inset-0"
+                        style={topBarIdle.burnOverlayStyle}
+                      />
+                    )}
+                    <Crosshair size={14} className="relative z-10" />
+                    <span className="relative z-10">Select</span>
+                    {resolvedChrome.showKeycapBadges && (
+                      <span
+                        className="relative z-10 px-1.5 py-0.5 rounded text-[10px] font-bold"
+                        style={topBarIdle.keycapStyle}
+                      >
+                        N
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      toggleBuildMode();
+                    }}
+                    className="relative overflow-hidden px-3 h-9 text-xs font-extrabold inline-flex items-center gap-1.5 transition-transform hover:brightness-110 active:scale-95 whitespace-nowrap"
+                    style={builderHud.active ? topBarMapActive.style : topBarIdle.style}
+                    title="Toggle In-Game Cottage & Village Builder (B)"
+                  >
+                    {!builderHud.active && topBarIdle.burnOverlayStyle && (
+                      <span
+                        className="pointer-events-none absolute inset-0"
+                        style={topBarIdle.burnOverlayStyle}
+                      />
+                    )}
+                    <Hammer size={14} className="relative z-10" />
+                    <span className="relative z-10">Build</span>
+                    {resolvedChrome.showKeycapBadges && (
+                      <span
+                        className="relative z-10 px-1.5 py-0.5 rounded text-[10px] font-bold"
+                        style={topBarIdle.keycapStyle}
+                      >
+                        B
+                      </span>
+                    )}
+                  </button>
+                </>
               )}
               {!isDrivingMode && envType !== 'sideScroller' && (
                 <button
@@ -20711,7 +20847,9 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
       {/* Toast message */}
       {toast && (
         <div
-          className="fixed top-18 left-1/2 -translate-x-1/2 px-4 py-2 text-xs font-bold z-30 overflow-hidden"
+          className={`fixed left-1/2 -translate-x-1/2 px-4 py-2 text-xs font-bold overflow-hidden ${
+            builderHud.active ? 'top-[108px] z-50' : 'top-18 z-30'
+          }`}
           style={promptBuilt.style}
         >
           {promptBuilt.burnOverlayStyle && (
@@ -21260,6 +21398,20 @@ export const PlayModeView: React.FC<{ store: MakerStore }> = ({ store }) => {
             showToastGlobal(`Saved ${pieces.length} cottage pieces permanently into ${currentLevel.name}!`);
           }}
           onResetVillage={() => playerBuilderRef.current?.resetVillage()}
+          onTogglePaintMode={() => playerBuilderRef.current?.togglePaintMode()}
+          onUpdateSurfaceTreatment={(patch) => playerBuilderRef.current?.setSurfaceTreatment(patch)}
+          onApplySurfaceToCluster={() => playerBuilderRef.current?.applySurfaceTreatmentToCluster()}
+          onResetSurfaceTreatment={() => playerBuilderRef.current?.setSurfaceTreatment(DEFAULT_SURFACE_TREATMENT)}
+          onScalePiece={(delta) => playerBuilderRef.current?.stepSelectedPieceScale(delta)}
+          onSelectCluster={(cid) => playerBuilderRef.current?.selectBuildingCluster(cid, true)}
+          onCyclePieceInCluster={(dir) => playerBuilderRef.current?.cyclePieceInCluster(dir)}
+          onPaintSelectedPiece={() => playerBuilderRef.current?.applyMaterialToSelected()}
+          onSetSurfaceBrush={(kind) => playerBuilderRef.current?.setSurfaceBrush(kind)}
+          onSetSurfaceBrushSettings={(patch) => playerBuilderRef.current?.setSurfaceBrushSettings(patch)}
+          onClearSurfaceDetails={() => playerBuilderRef.current?.clearSurfaceDetails()}
+          onUpdateElementParams={(patch) => playerBuilderRef.current?.setElementParams(patch)}
+          onFlipElement={() => playerBuilderRef.current?.toggleFlipElement()}
+          onAutoFitElement={() => playerBuilderRef.current?.autoFitSelectedElement()}
         />
       )}
 

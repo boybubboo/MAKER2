@@ -24,6 +24,7 @@ export function defaultPlayerBuildingConfig(): PlayerBuildingConfig {
 
 export type CottagePieceCategory =
   | 'structure'
+  | 'elements'
   | 'roofs'
   | 'porch'
   | 'yard'
@@ -33,6 +34,7 @@ export type CottagePieceCategory =
 export type CottageSnapKind =
   | 'foundation'
   | 'wall'
+  | 'wallElement'
   | 'roof'
   | 'turret'
   | 'turretRoof'
@@ -74,6 +76,20 @@ export type CottagePieceId =
   | 'climbingIvyDrape'
   | 'cottageLantern'
   | 'streetLampPost'
+  // Architectural Elements (all styles)
+  | 'wallBeamHorizontal'
+  | 'wallBeamVertical'
+  | 'wallBeamDiagonal'
+  | 'wallBeamXBrace'
+  | 'curvedKneeBrace'
+  | 'stoneCornerQuoin'
+  | 'stoneWindowArch'
+  | 'windowLedgeSill'
+  | 'shuttersPairElement'
+  | 'scallopedEaveTrim'
+  | 'ironWallStrap'
+  | 'logEndBracket'
+  | 'roofRidgeFinial'
   // Yard & Fence
   | 'organicPicketFence'
   | 'picketGardenGate'
@@ -186,6 +202,62 @@ export interface BuildingStylePack {
   accentSwatch: string;
 }
 
+export type SurfaceNoiseType =
+  | 'none'
+  | 'fineStucco'
+  | 'coarseDaub'
+  | 'pittedStone'
+  | 'weatheredGrain'
+  | 'crackleCrazing'
+  | 'pebbleAggregate';
+
+export type SurfaceGrungeType =
+  | 'none'
+  | 'rainStreaks'
+  | 'risingDamp'
+  | 'sootScorch'
+  | 'plasterPeel'
+  | 'lichenBlotch';
+
+export interface PieceSurfaceTreatment {
+  /** Procedural noise texture blended into diffuse & normal/bump relief */
+  noiseType: SurfaceNoiseType;
+  /** Strength of procedural noise texture (0..1) */
+  noiseAmount: number;
+  /** Normal & bump relief depth multiplier (0 = smooth, 1 = natural, 2.5 = deep carved relief) */
+  bumpDepth: number;
+  /** Deep mortar/joint crevice embossing & stone/brick bevel relief (0..1) */
+  creviceEmboss: number;
+  /** Material degradation, edge chipping, sun-bleach & surface erosion (0..1) */
+  degradation: number;
+  /** Creeping woodland moss inside mortar crevices & lower stone/shingle edges (0..1) */
+  mossAmount: number;
+  /** Non-repeating large-scale surface grunge/grime distress overlay */
+  grungeType: SurfaceGrungeType;
+  /** Intensity of large-scale grunge/grime distress (0..1) */
+  grungeAmount: number;
+  /** Horizontal offset of grunge patch along surface (-1..1) */
+  grungeOffsetX: number;
+  /** Vertical offset of grunge patch along surface (-1..1) */
+  grungeOffsetY: number;
+  /** Size/spread of non-repeating grunge patch across surface (0.5..2.5) */
+  grungeScale: number;
+}
+
+export const DEFAULT_SURFACE_TREATMENT: PieceSurfaceTreatment = {
+  noiseType: 'none',
+  noiseAmount: 0.35,
+  bumpDepth: 1.15,
+  creviceEmboss: 0.35,
+  degradation: 0.2,
+  mossAmount: 0.0,
+  grungeType: 'none',
+  grungeAmount: 0.45,
+  grungeOffsetX: 0.0,
+  grungeOffsetY: 0.0,
+  grungeScale: 1.2,
+};
+
 export interface PlayerBuiltPiece {
   id: string;
   pieceId: CottagePieceId;
@@ -199,12 +271,18 @@ export interface PlayerBuiltPiece {
   slopeRad?: number;
   /** Whether an optional accent (like window flower box) is toggled on */
   hasFlowerBox?: boolean;
-  /** Custom resized dimensions (meters) for roofs, cross-gables, and turrets */
+  /** Custom resized dimensions (meters) for roofs, cross-gables, turrets, and architectural elements */
   customDimensions?: {
     width: number;
     length: number;
     height: number;
   };
+  /** Push beam/element deeper into wall (< 0) or proud out of wall (> 0) in meters */
+  depthOffset?: number;
+  /** Flip ±45° diagonal beam or left/right bracket mirror orientation */
+  flipElement?: boolean;
+  /** Beam profile cross-section thickness in meters */
+  beamThickness?: number;
   /** Optional roof material ID for cross-gable roof wings connecting to a main roof */
   roofWingMaterial?: BuildingMaterialId;
   /** Optional downward skirt/cylinder extension (meters) so roof-mounted turrets & ornaments meet sloped roofs cleanly */
@@ -225,7 +303,28 @@ export interface PlayerBuiltPiece {
   };
   /** Optional user-assigned interaction action/motion override for this placed object */
   interactAction?: CottageInteractAction;
+  /** Optional micro-controlled surface texture degradation, noise, bump depth, moss & moveable grunge */
+  surfaceTreatment?: PieceSurfaceTreatment;
   placedAt: number;
+}
+
+export type SurfaceBrushKind = 'moss' | 'ivy' | 'weeds' | 'crack' | 'chip' | 'erase';
+
+export interface SurfaceDetailPoint {
+  pos: [number, number, number];
+  normal: [number, number, number];
+  seed: number;
+  size: number;
+}
+
+export interface SurfaceDetailStroke {
+  id: string;
+  kind: Exclude<SurfaceBrushKind, 'erase'>;
+  points: SurfaceDetailPoint[];
+  brushRadius: number;
+  density: number;
+  creviceLock: boolean;
+  createdAt: number;
 }
 
 export interface PlayerCottageCluster {
@@ -258,6 +357,13 @@ export interface PlayerVillageSaveData {
   cottageNames: Record<string, string>;
 }
 
+export interface BuilderHudClusterSummary {
+  id: string;
+  name: string;
+  pieceCount: number;
+  isComplete: boolean;
+}
+
 export interface BuilderHudSnapshot {
   active: boolean;
   birdEye: boolean;
@@ -268,6 +374,25 @@ export interface BuilderHudSnapshot {
   removeMode: boolean;
   /** True when Copy-Pick eyedropper mode is active */
   copyMode: boolean;
+  /** True when Surface Paint & Distress Brush mode is active */
+  paintMode: boolean;
+  /** Currently selected/painted piece ID in Paint Mode */
+  selectedPaintId: string | null;
+  selectedPaintLabel: string | null;
+  /** Material of currently selected/painted piece */
+  selectedPieceMaterial: BuildingMaterialId | null;
+  /** Currently targeted / selected building cluster ID */
+  selectedClusterId: string | null;
+  /** Name of currently targeted building cluster (e.g. Riverhaven Lantern Tavern) */
+  selectedClusterName: string | null;
+  /** Total piece count in the targeted building cluster */
+  selectedClusterPieceCount: number;
+  /** Available building clusters in the village for quick switching */
+  availableClusters: BuilderHudClusterSummary[];
+  /** Current active surface treatment (from selected piece or brush) */
+  activeSurfaceTreatment: PieceSurfaceTreatment;
+  /** Uniform scale of currently selected piece (Move, Resize, or Paint) */
+  selectedPieceScale: number;
   /** Label of piece currently held in copy/paste clipboard */
   clipboardLabel: string | null;
   freePlace: boolean;
@@ -308,4 +433,26 @@ export interface BuilderHudSnapshot {
   selectedRoofRotDeg: number | null;
   /** Human-readable story/level stacking offset label */
   stackLevelLabel: string;
+  /** Active freestyle 3D surface detail brush (moss, ivy, crevice weeds, cracks, chips, eraser) */
+  activeSurfaceBrush: SurfaceBrushKind | null;
+  surfaceBrushSize: number;
+  surfaceBrushDensity: number;
+  surfaceBrushCreviceLock: boolean;
+  surfaceDetailCount: number;
+  /** Selected/active architectural element details & live wall-fit parameters */
+  selectedElementId: string | null;
+  selectedElementLabel: string | null;
+  selectedElementParams: {
+    width: number;
+    height: number;
+    length: number;
+    depthOffset: number;
+    flipElement: boolean;
+    beamThickness: number;
+  } | null;
+  previewElementParams: {
+    flipElement: boolean;
+    depthOffset: number;
+    beamThickness: number;
+  };
 }

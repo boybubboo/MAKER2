@@ -14,7 +14,8 @@ import {
   createStylizedLanternHaloMesh,
 } from './stylizedVfxMaterials';
 import { createSculptedCanopyLobeGeometry } from './treeGeometry';
-import { getProceduralCanopyBaseTextures } from './treeBarkTextures';
+import { getProceduralBarkTextures, getProceduralCanopyBaseTextures } from './treeBarkTextures';
+import { buildTaperedCurveTube } from './treeBaseBuilder';
 import { adaptMaterialForVisualStyle } from './botwStyleUtils';
 
 export interface VillageMeshHelpers {
@@ -686,12 +687,22 @@ export function buildVillagePieceMesh(
         ctx.fillText('MARKET & VILLAGE CROSSING', w / 2, h * 0.75);
       });
       const signFaceMat = new THREE.MeshStandardMaterial({ map: bannerTex, roughness: 0.75, metalness: 0.05 });
+      const signPivot = new THREE.Group();
+      signPivot.position.set(0, 3.68, 0);
+      signPivot.userData = {
+        breezeSway: true,
+        isHangingSign: true,
+        swayAxis: 'x',
+        swayPhase: seed * 0.23,
+      };
+
       const bannerBoard = new THREE.Mesh(new THREE.BoxGeometry(3.55, 0.88, 0.12), signFaceMat);
-      bannerBoard.position.set(0, 3.24, 0);
+      bannerBoard.position.set(0, -0.44, 0);
       bannerBoard.userData.noUvNormalize = true;
       const borderFrame = new THREE.Mesh(new THREE.BoxGeometry(3.68, 0.96, 0.07), ironMat);
-      borderFrame.position.set(0, 3.24, 0);
-      group.add(borderFrame, bannerBoard);
+      borderFrame.position.set(0, -0.44, 0);
+      signPivot.add(borderFrame, bannerBoard);
+      group.add(signPivot);
       addTerrainFoundationSkirt(group, 5.4, 0.7, seed, 0.65);
       return true;
     }
@@ -780,77 +791,303 @@ export function buildVillagePieceMesh(
     }
 
     case 'greatVillageOak': {
-      // Monumental town square centerpiece oak with gnarled buttress roots, wide branches & lush dappled crown
-      const barkMat = createSubtleTintedMaterial('roundLogs', seed, 0.08);
-      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.92, 3.8, 10), barkMat);
-      trunk.position.y = 1.9;
-      group.add(trunk);
+      // Monumental town square centerpiece oak with aged bumpy craggy-furrow bark,
+      // twisted S-curved gnarled trunk, snaking surface roots, and wide crooked boughs
+      const barkTex = getProceduralBarkTextures('craggyRidge', '#5A412E', 0.84, 1.35);
+      const barkMat = adaptMaterialForVisualStyle(
+        new THREE.MeshStandardMaterial({
+          color: '#FFFFFF',
+          map: barkTex.map,
+          normalMap: barkTex.normalMap,
+          normalScale: new THREE.Vector2(1.48, 1.48),
+          bumpMap: barkTex.bumpMap,
+          bumpScale: 0.095,
+          roughness: 0.91,
+          metalness: 0.02,
+        }),
+        'softFantasy',
+        { rimStrengthScale: 0.52, shadowLiftScale: 0.65 }
+      );
 
-      for (let r = 0; r < 5; r++) {
-        const a = (r / 5) * Math.PI * 2 + 0.3;
-        const rootMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.36, 1.45, 7), barkMat);
-        rootMesh.position.set(Math.cos(a) * 0.72, 0.38, Math.sin(a) * 0.72);
-        rootMesh.rotation.z = -Math.cos(a) * 0.85;
-        rootMesh.rotation.x = Math.sin(a) * 0.85;
+      // 1. Tall, crooked, S-curving gnarled trunk with fluted buttress base & helical bark torsion
+      const trunkCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0.0, -0.18, 0.0),
+        new THREE.Vector3(0.18, 1.05, -0.12),
+        new THREE.Vector3(-0.24, 2.25, 0.19),
+        new THREE.Vector3(0.21, 3.45, 0.14),
+        new THREE.Vector3(-0.14, 4.45, -0.18),
+        new THREE.Vector3(0.06, 5.25, 0.05),
+      ]);
+      const trunkGeo = buildTaperedCurveTube({
+        curve: trunkCurve,
+        tubularSegs: 24,
+        radialSegs: 16,
+        rStart: 1.08,
+        rEnd: 0.56,
+        uvScaleU: 3,
+        uvScaleV: 0.52,
+        capEnd: true,
+        radiusMod: (t, angle) => {
+          // Deep 6-flute buttress root flare near ground + helical twist ridges + aged burls
+          const baseButtress = Math.pow(Math.max(0, 1 - t * 1.65), 2.1) * Math.cos(angle * 6 + t * 2.4) * 0.24;
+          const helicalTwist = Math.sin(angle * 3 - t * 7.2 + seed * 0.3) * 0.11;
+          const gnarlBurls =
+            Math.sin(t * 15.0 + angle * 2.0 + seed) * 0.085 +
+            Math.cos(t * 9.5 - angle * 3.0) * 0.065;
+          return 1.0 + baseButtress + helicalTwist + gnarlBurls;
+        },
+      });
+      const trunkMesh = new THREE.Mesh(trunkGeo, barkMat);
+      trunkMesh.userData.noUvNormalize = true;
+      group.add(trunkMesh);
+
+      // Prominent gnarled bark burls / knotty calluses along the ancient trunk
+      const burlSpecs: [number, number, number, number, number][] = [
+        [0.64, 1.75, 0.22, 0.32, 0.24],
+        [-0.68, 2.65, 0.31, 0.29, 0.22],
+        [0.42, 3.55, -0.45, 0.27, 0.21],
+      ];
+      for (let bi = 0; bi < burlSpecs.length; bi++) {
+        const [bx, by, bz, br, bh] = burlSpecs[bi];
+        const burlCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(bx * 0.55, by - bh * 0.4, bz * 0.55),
+          new THREE.Vector3(bx * 1.12, by, bz * 1.12),
+          new THREE.Vector3(bx * 0.65, by + bh * 0.45, bz * 0.65),
+        ]);
+        const burlGeo = buildTaperedCurveTube({
+          curve: burlCurve,
+          tubularSegs: 7,
+          radialSegs: 9,
+          rStart: br * 0.72,
+          rEnd: br * 0.48,
+          uvScaleU: 1,
+          uvScaleV: 0.6,
+          radiusMod: (t, angle) =>
+            (0.65 + Math.sin(t * Math.PI) * 0.65) * (1 + Math.sin(angle * 3 + bi) * 0.14),
+        });
+        const burlMesh = new THREE.Mesh(burlGeo, barkMat);
+        burlMesh.userData.noUvNormalize = true;
+        group.add(burlMesh);
+      }
+
+      // 2. Six snaking, gnarled buttress roots emerging from the trunk and gripping into the ground
+      for (let r = 0; r < 6; r++) {
+        const baseA = (r / 6) * Math.PI * 2 + 0.22 + Math.sin(r * 2.1 + seed) * 0.16;
+        const twistA1 = baseA + (r % 2 === 0 ? 0.22 : -0.2);
+        const twistA2 = baseA + (r % 2 === 0 ? -0.14 : 0.24);
+        const reach = 2.05 + (r % 3) * 0.28;
+
+        const rootCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(Math.cos(baseA) * 0.48, 1.25, Math.sin(baseA) * 0.48),
+          new THREE.Vector3(Math.cos(baseA) * 0.88, 0.62, Math.sin(baseA) * 0.88),
+          new THREE.Vector3(Math.cos(twistA1) * (reach * 0.66), 0.34, Math.sin(twistA1) * (reach * 0.66)),
+          new THREE.Vector3(Math.cos(twistA2) * (reach * 0.92), 0.12, Math.sin(twistA2) * (reach * 0.92)),
+          new THREE.Vector3(Math.cos(twistA2 + 0.12) * (reach * 1.08), -0.16, Math.sin(twistA2 + 0.12) * (reach * 1.08)),
+        ]);
+        const rootGeo = buildTaperedCurveTube({
+          curve: rootCurve,
+          tubularSegs: 14,
+          radialSegs: 9,
+          rStart: 0.38,
+          rEnd: 0.08,
+          uvScaleU: 1,
+          uvScaleV: 0.65,
+          radiusMod: (t, angle) =>
+            1.0 +
+            Math.sin(t * 11.0 + r * 1.7) * 0.16 +
+            Math.cos(angle * 2 + t * 6.0) * 0.14,
+        });
+        const rootMesh = new THREE.Mesh(rootGeo, barkMat);
+        rootMesh.userData.noUvNormalize = true;
         group.add(rootMesh);
       }
 
+      // 3. Seven wide-reaching, twisted primary boughs + crooked secondary fork branches & canopy clusters
       const canopyPalette = ['#3B6E2E', '#4A7F37', '#2E5926', '#5E9141'];
-      const crownSpecs: [number, number, number, number][] = [
-        [0, 5.1, 0, 2.35],
-        [-1.45, 4.5, 0.85, 1.65],
-        [1.5, 4.6, -0.75, 1.72],
-        [0.45, 4.4, 1.45, 1.6],
-        [-0.75, 4.5, -1.4, 1.55],
-        [0, 6.25, 0, 1.55],
-      ];
       const swayGrp = new THREE.Group();
       swayGrp.userData.breezeSway = true;
       swayGrp.userData.swayPhase = seed * 0.1;
       const oakLeafTex = getProceduralCanopyBaseTextures('noise', 0.56, 1.35);
-      for (let c = 0; c < crownSpecs.length; c++) {
-        const [cx, cy, cz, rad] = crownSpecs[c];
-        const bough = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.24, 1.85, 7), barkMat);
-        bough.position.set(cx * 0.45, cy - 1.05, cz * 0.45);
-        bough.rotation.z = -cx * 0.35;
-        bough.rotation.x = cz * 0.35;
-        group.add(bough);
 
+      const makeCanopyLobe = (
+        lx: number,
+        ly: number,
+        lz: number,
+        rad: number,
+        colorIdx: number,
+        lobeSeed: number,
+        flatY = 0.8
+      ) => {
         const clusterMat = adaptMaterialForVisualStyle(
           new THREE.MeshStandardMaterial({
-            color: canopyPalette[c % canopyPalette.length],
+            color: canopyPalette[colorIdx % canopyPalette.length],
             map: oakLeafTex.map,
             normalMap: oakLeafTex.normalMap,
-            normalScale: new THREE.Vector2(0.72, 0.72),
+            normalScale: new THREE.Vector2(0.76, 0.76),
             roughness: 0.88,
           }),
           'softFantasy',
           { isFoliage: true, rimStrengthScale: 0.85, shadowLiftScale: 0.85 }
         );
         const cluster = new THREE.Mesh(
-          createSculptedCanopyLobeGeometry(rad, 1.12, 0.82, 1.08, seed + c * 3.17, 14, 10, 2.2, 1.7, 1.15),
+          createSculptedCanopyLobeGeometry(rad, 1.15, flatY, 1.1, lobeSeed, 14, 10, 2.3, 1.75, 1.18),
           clusterMat
         );
-        cluster.position.set(cx, cy, cz);
+        cluster.position.set(lx, ly, lz);
         cluster.userData.noUvNormalize = true;
         swayGrp.add(cluster);
+      };
+
+      // Primary gnarled limb definitions: [startY, endX, endY, endZ, lobeRadius, hasLantern]
+      const boughSpecs: [number, number, number, number, number, boolean][] = [
+        [4.55, 2.55, 5.75, 1.35, 1.95, true],
+        [4.45, -2.65, 5.65, 1.15, 1.92, true],
+        [4.65, 0.45, 5.85, -2.75, 1.88, true],
+        [4.5, 2.15, 5.95, -1.95, 1.82, false],
+        [4.7, -2.1, 6.05, -1.85, 1.78, false],
+        [4.8, -0.35, 6.1, 2.75, 1.85, false],
+        [5.05, 0.25, 7.15, -0.2, 2.25, false],
+      ];
+
+      const lanternHangPoints: THREE.Vector3[] = [];
+
+      for (let b = 0; b < boughSpecs.length; b++) {
+        const [sy, ex, ey, ez, rad, hangLantern] = boughSpecs[b];
+        const horizLen = Math.hypot(ex, ez) || 0.01;
+        const dirX = ex / horizLen;
+        const dirZ = ez / horizLen;
+        const perpX = -dirZ;
+        const perpZ = dirX;
+        const twistSign = b % 2 === 0 ? 1 : -1;
+
+        // Multi-bend gnarled bough curve with dip, elbow crook, and lateral S-curve
+        const p0 = new THREE.Vector3(dirX * 0.22, sy, dirZ * 0.22);
+        const p1 = new THREE.Vector3(
+          ex * 0.34 + perpX * (0.42 * twistSign),
+          sy + (ey - sy) * 0.28 - 0.18,
+          ez * 0.34 + perpZ * (0.42 * twistSign)
+        );
+        const p2 = new THREE.Vector3(
+          ex * 0.68 - perpX * (0.36 * twistSign),
+          sy + (ey - sy) * 0.58 + 0.22,
+          ez * 0.68 - perpZ * (0.36 * twistSign)
+        );
+        const p3 = new THREE.Vector3(ex, ey, ez);
+
+        const boughCurve = new THREE.CatmullRomCurve3([p0, p1, p2, p3]);
+        const boughGeo = buildTaperedCurveTube({
+          curve: boughCurve,
+          tubularSegs: 16,
+          radialSegs: 10,
+          rStart: b === 6 ? 0.42 : 0.36,
+          rEnd: 0.13,
+          uvScaleU: 2,
+          uvScaleV: 0.62,
+          radiusMod: (t, angle) =>
+            1.0 +
+            Math.sin(t * 12.0 + b * 2.1) * 0.15 +
+            Math.cos(angle * 3 - t * 8.0) * 0.11,
+        });
+        const boughMesh = new THREE.Mesh(boughGeo, barkMat);
+        boughMesh.userData.noUvNormalize = true;
+        group.add(boughMesh);
+
+        if (hangLantern) {
+          // Hang lantern directly from the underside of the gnarled bough around t = 0.66
+          const attachPt = boughCurve.getPointAt(0.66);
+          lanternHangPoints.push(attachPt);
+        }
+
+        // Secondary twisted fork branch splitting off from the bough elbow (t = 0.54)
+        const forkOrigin = boughCurve.getPointAt(0.54);
+        const forkSide = twistSign * 0.95;
+        const fx = ex * 0.92 + perpX * forkSide * 1.15;
+        const fy = ey + 0.52 + (b % 3) * 0.18;
+        const fz = ez * 0.92 + perpZ * forkSide * 1.15;
+        const forkMid = new THREE.Vector3(
+          (forkOrigin.x + fx) * 0.5 + perpX * forkSide * 0.35,
+          forkOrigin.y + 0.18,
+          (forkOrigin.z + fz) * 0.5 + perpZ * forkSide * 0.35
+        );
+        const forkCurve = new THREE.CatmullRomCurve3([
+          forkOrigin,
+          forkMid,
+          new THREE.Vector3(fx, fy, fz),
+        ]);
+        const forkGeo = buildTaperedCurveTube({
+          curve: forkCurve,
+          tubularSegs: 10,
+          radialSegs: 8,
+          rStart: 0.21,
+          rEnd: 0.08,
+          uvScaleU: 1,
+          uvScaleV: 0.68,
+          radiusMod: (t, angle) => 1.0 + Math.sin(t * 9.0 + angle * 2) * 0.14,
+        });
+        const forkMesh = new THREE.Mesh(forkGeo, barkMat);
+        forkMesh.userData.noUvNormalize = true;
+        group.add(forkMesh);
+
+        // Exposed gnarled lower twig / sub-branch below bough for extra old-growth silhouette detail
+        if (b < 5) {
+          const twigStart = boughCurve.getPointAt(0.42);
+          const tx = twigStart.x + dirX * 0.85 - perpX * twistSign * 0.55;
+          const ty = twigStart.y - 0.32;
+          const tz = twigStart.z + dirZ * 0.85 - perpZ * twistSign * 0.55;
+          const twigCurve = new THREE.CatmullRomCurve3([
+            twigStart,
+            new THREE.Vector3(
+              (twigStart.x + tx) * 0.5,
+              twigStart.y - 0.24,
+              (twigStart.z + tz) * 0.5
+            ),
+            new THREE.Vector3(tx, ty, tz),
+          ]);
+          const twigGeo = buildTaperedCurveTube({
+            curve: twigCurve,
+            tubularSegs: 8,
+            radialSegs: 7,
+            rStart: 0.13,
+            rEnd: 0.035,
+            uvScaleU: 1,
+            uvScaleV: 0.7,
+            radiusMod: (t) => 1.0 + Math.sin(t * 8.0 + b) * 0.14,
+          });
+          const twigMesh = new THREE.Mesh(twigGeo, barkMat);
+          twigMesh.userData.noUvNormalize = true;
+          group.add(twigMesh);
+        }
+
+        // Main bough canopy cluster + secondary fork canopy cluster
+        makeCanopyLobe(ex, ey + 0.42, ez, rad, b, seed + b * 3.17, 0.78);
+        makeCanopyLobe(fx, fy + 0.35, fz, rad * 0.78, b + 1, seed + b * 5.41 + 11, 0.8);
       }
+
+      // Upper central dome & crown peak clusters tying the wide spreading boughs together
+      makeCanopyLobe(0.15, 6.65, 0.1, 2.55, 0, seed + 41.3, 0.76);
+      makeCanopyLobe(-0.85, 7.35, 0.65, 1.85, 2, seed + 53.7, 0.82);
+      makeCanopyLobe(0.75, 7.45, -0.6, 1.8, 3, seed + 67.9, 0.82);
+      makeCanopyLobe(0.0, 8.05, 0.05, 1.68, 1, seed + 79.1, 0.84);
+
       group.add(swayGrp);
 
-      // Hanging village oak lanterns welcoming town gatherings
-      for (const ang of [0.6, 2.7, 4.8]) {
-        const lx = Math.cos(ang) * 1.55;
-        const lz = Math.sin(ang) * 1.55;
-        const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.62, 5), ironMat);
-        cord.position.set(lx, 3.65, lz);
+      // 4. Hanging village oak lanterns dangling naturally from the crooked outer boughs
+      for (let li = 0; li < lanternHangPoints.length; li++) {
+        const pt = lanternHangPoints[li];
+        const cordLen = 0.74;
+        const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, cordLen, 5), ironMat);
+        cord.position.set(pt.x, pt.y - cordLen * 0.5, pt.z);
+        const lanY = pt.y - cordLen - 0.11;
+        const lanCap = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.09, 6), ironMat);
+        lanCap.position.set(pt.x, lanY + 0.14, pt.z);
         const lan = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.09, 0.24, 6), glassMat);
-        lan.position.set(lx, 3.24, lz);
+        lan.position.set(pt.x, lanY, pt.z);
         lan.userData.noUvNormalize = true;
         lan.userData.isLanternSource = true;
         registerGlowMesh(lan, 1.9);
         const lanHalo = createStylizedLanternHaloMesh(0.46, true);
-        lanHalo.position.set(lx, 3.24, lz);
-        group.add(cord, lan, lanHalo);
+        lanHalo.position.set(pt.x, lanY, pt.z);
+        group.add(cord, lanCap, lan, lanHalo);
       }
       return true;
     }
@@ -1362,16 +1599,26 @@ export function buildVillagePieceMesh(
         ring.position.set(0, 0.63, cz);
         group.add(ring);
       }
+      const signPivot = new THREE.Group();
+      signPivot.position.set(0, 0.61, signCenterZ);
+      signPivot.userData = {
+        breezeSway: true,
+        isHangingSign: true,
+        swayAxis: 'z',
+        swayPhase: seed * 0.31,
+      };
+
       const board = new THREE.Mesh(
         sculptHandCraftedBox(0.13, 0.84, 1.08, 1, 3, 4, seed, 0.01),
         mat
       );
-      board.position.set(0, 0.16, signCenterZ);
+      board.position.set(0, -0.45, 0);
       const topBar = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.055, 1.14), ironMat);
-      topBar.position.set(0, 0.59, signCenterZ);
+      topBar.position.set(0, -0.02, 0);
       const botBar = topBar.clone();
-      botBar.position.y = -0.27;
-      group.add(board, topBar, botBar);
+      botBar.position.set(0, -0.88, 0);
+      signPivot.add(board, topBar, botBar);
+      group.add(signPivot);
 
       // Painted colorful guild badge background (cached per shop type) + bold 3D embossed relief icon on BOTH faces (±X)
       const bgColors: Record<string, { bg: string; label: string; emblem: string }> = {
@@ -1413,12 +1660,12 @@ export function buildVillagePieceMesh(
 
       for (const sx of [-0.082, 0.082]) {
         const plaque = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.68, 0.94), plaqueMat);
-        plaque.position.set(sx * 0.9, 0.16, signCenterZ);
+        plaque.position.set(sx * 0.9, -0.45, 0);
         plaque.userData.noUvNormalize = true;
-        group.add(plaque);
+        signPivot.add(plaque);
 
         const iconGrp = new THREE.Group();
-        iconGrp.position.set(sx, 0.24, signCenterZ);
+        iconGrp.position.set(sx, -0.37, 0);
         iconGrp.scale.setScalar(1.45);
         if (piece.pieceId === 'signBlacksmith') {
           const anvil = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.11, 0.26), emblemMat);
@@ -1481,7 +1728,7 @@ export function buildVillagePieceMesh(
           }
           iconGrp.add(beam);
         }
-        group.add(iconGrp);
+        signPivot.add(iconGrp);
       }
       return true;
     }

@@ -6,6 +6,7 @@ import type {
   CottagePieceDef,
   CottagePieceId,
   InventoryStack,
+  SurfaceBrushKind,
 } from '../types/maker';
 
 export const BUILDING_STYLE_PACKS: BuildingStylePack[] = [
@@ -55,6 +56,7 @@ export const STYLE_PACK_BY_ID: Record<BuildingStylePackId, BuildingStylePack> = 
 
 export const COTTAGE_CATEGORIES: { id: CottagePieceCategory; label: string }[] = [
   { id: 'structure', label: 'Structure' },
+  { id: 'elements', label: 'Elements' },
   { id: 'roofs', label: 'Roofs' },
   { id: 'porch', label: 'Porch & Trim' },
   { id: 'yard', label: 'Yard & Fence' },
@@ -62,53 +64,116 @@ export const COTTAGE_CATEGORIES: { id: CottagePieceCategory; label: string }[] =
   { id: 'interior', label: 'Interior' },
 ];
 
+export type CottageMaterialFamily = 'plaster' | 'stone' | 'brick' | 'wood' | 'roof' | 'metal';
+
+export const COTTAGE_MATERIAL_FAMILIES: { id: 'all' | CottageMaterialFamily; label: string }[] = [
+  { id: 'all', label: 'All Materials' },
+  { id: 'plaster', label: 'Stucco & Plaster' },
+  { id: 'stone', label: 'Stone & Slate' },
+  { id: 'brick', label: 'Brickwork' },
+  { id: 'wood', label: 'Wood & Timber' },
+  { id: 'roof', label: 'Roofs & Thatch' },
+  { id: 'metal', label: 'Iron & Earth' },
+];
+
 export const COTTAGE_MATERIAL_SWATCHES: {
   id: BuildingMaterialId;
   label: string;
   swatch: string;
+  family: CottageMaterialFamily;
+  blurb: string;
 }[] = [
-  { id: 'wattlePlaster', label: 'Lime Plaster', swatch: '#DFD4BC' },
-  { id: 'mossyFieldstone', label: 'Mossy Stone', swatch: '#7A8374' },
-  { id: 'agedWhitewash', label: 'Whitewash', swatch: '#EAE5D8' },
-  { id: 'hewnStone', label: 'Hewn Stone', swatch: '#7D828F' },
-  { id: 'sandstone', label: 'Sandstone', swatch: '#D6B37C' },
-  { id: 'randomCobble', label: 'Cobblestone', swatch: '#767D73' },
-  { id: 'squareFlagstone', label: 'Flagstone', swatch: '#59606D' },
-  { id: 'crackedSlate', label: 'Cracked Slate', swatch: '#454B59' },
-  { id: 'roundLogs', label: 'Cabin Logs', swatch: '#70482A' },
-  { id: 'timberPlank', label: 'Oak Timber', swatch: '#8B5A34' },
-  { id: 'masonryBrick', label: 'Cottage Brick', swatch: '#9A5140' },
-  { id: 'mossyThatch', label: 'Mossy Thatch', swatch: '#7E8C44' },
-  { id: 'blueScallopSlate', label: 'Blue Slate', swatch: '#527396' },
-  { id: 'cedarShingle', label: 'Cedar Shingle', swatch: '#7D5C40' },
-  { id: 'woodShingle', label: 'Wood Shingle', swatch: '#7A573B' },
-  { id: 'thatchedStraw', label: 'Golden Thatch', swatch: '#BA9648' },
-  { id: 'clayTile', label: 'Clay Tile', swatch: '#B8553B' },
-  { id: 'weatheredSlats', label: 'Weathered Wood', swatch: '#7E7466' },
-  { id: 'rustedIron', label: 'Forged Iron', swatch: '#464C54' },
-  { id: 'packedDirt', label: 'Packed Earth', swatch: '#7D6147' },
+  // Stucco & Plaster
+  { id: 'wattlePlaster', label: 'Lime Stucco Plaster', swatch: '#DFD4BC', family: 'plaster', blurb: 'Hand-troweled lime stucco with sandy mineral grit & fine crazing' },
+  { id: 'roughTrowelStucco', label: 'Rough Trowel Stucco', swatch: '#D5C5A8', family: 'plaster', blurb: 'Heavy swirling plasterer trowel ridges & tactile daub relief' },
+  { id: 'weatheredDaubPlaster', label: 'Aged Daub & Plaster', swatch: '#C7B493', family: 'plaster', blurb: 'Distressed wattle-and-daub plaster with chipped coats & under-lime' },
+  { id: 'agedWhitewash', label: 'Brushed Whitewash', swatch: '#EAE5D8', family: 'plaster', blurb: 'Hand-brushed limewash over rough timber with peeking wood grain' },
+  // Stone & Slate
+  { id: 'mossyFieldstone', label: 'Mossy Fieldstone', swatch: '#7A8374', family: 'stone', blurb: 'Interlocking rounded fieldstones with deep crevices & velvety moss' },
+  { id: 'hewnStone', label: 'Hand-Hewn Ashlar', swatch: '#7D828F', family: 'stone', blurb: 'Chiseled coursed stone blocks with tool marks & beveled joints' },
+  { id: 'dryStackStone', label: 'Dry-Stack Ledger', swatch: '#6D716B', family: 'stone', blurb: 'Tight-laid irregular quarry ledger stones with deep shadow crevices' },
+  { id: 'randomCobble', label: 'River Cobblestone', swatch: '#767D73', family: 'stone', blurb: 'Rounded river cobbles of granite & slate in deep sandy mortar' },
+  { id: 'sandstone', label: 'Carved Sandstone', swatch: '#D6B37C', family: 'stone', blurb: 'Warm sedimentary sandstone masonry with wind-eroded pitting' },
+  { id: 'goldenSandstone', label: 'Weathered Dune Block', swatch: '#C99B5B', family: 'stone', blurb: 'Ochre-amber coursed sandstone blocks with mineral veins & chipped edges' },
+  { id: 'squareFlagstone', label: 'Irregular Flagstone', swatch: '#59606D', family: 'stone', blurb: 'Hand-split interlocking patio flagstones with cleft rock strata' },
+  { id: 'crackedSlate', label: 'Fractured Quarry Slate', swatch: '#454B59', family: 'stone', blurb: 'Layered dark blue-charcoal slate blocks with diagonal cleavage steps' },
+  // Brickwork
+  { id: 'masonryBrick', label: 'Even Kiln Brick', swatch: '#9A5140', family: 'brick', blurb: 'Handmade kiln-fired running-bond cottage bricks in lime mortar' },
+  { id: 'unevenTudorBrick', label: 'Uneven Tudor Brick', swatch: '#864232', family: 'brick', blurb: 'Irregular antique bricks with varied lengths, sag & dark clinker headers' },
+  // Wood & Timber
+  { id: 'timberPlank', label: 'Hand-Hewn Oak Plank', swatch: '#8B5A34', family: 'wood', blurb: 'Carved oak boards with wavy seams, ribbon grain & teardrop knots' },
+  { id: 'roundLogs', label: 'Peeled Cabin Logs', swatch: '#70482A', family: 'wood', blurb: 'Rounded hand-peeled logs with chinked moss joints & knot eyes' },
+  { id: 'weatheredSlats', label: 'Driftwood Slats', swatch: '#7E7466', family: 'wood', blurb: 'Sun-bleached silver-brown boards with curly heartwood figure' },
+  // Roofs & Thatch
+  { id: 'mossyThatch', label: 'Mossy Reed Thatch', swatch: '#7E8C44', family: 'roof', blurb: 'Layered bundled water-reed thatch crowned with plush forest moss' },
+  { id: 'thatchedStraw', label: 'Golden Rye Thatch', swatch: '#BA9648', family: 'roof', blurb: 'Thick combed golden straw bundles with scalloped eave courses' },
+  { id: 'heatherThatch', label: 'Highland Heather Thatch', swatch: '#6D543D', family: 'roof', blurb: 'Rugged dark moorland peat-and-heather thatch with wild lichen' },
+  { id: 'woodShingle', label: 'Staggered Oak Shingle', swatch: '#7A573B', family: 'roof', blurb: 'Hand-hewn staggered roof planks with rounded corners & swirl knots' },
+  { id: 'cedarShingle', label: 'Split Cedar Shake', swatch: '#7D5C40', family: 'roof', blurb: 'Tapered hand-split cedar shakes with natural V-split checks' },
+  { id: 'blueScallopSlate', label: 'Blue Scallop Slate', swatch: '#527396', family: 'roof', blurb: 'Hand-trimmed fish-scale slate shingles with chipped scallop rims' },
+  { id: 'clayTile', label: 'Hand-Molded Clay Tile', swatch: '#B8553B', family: 'roof', blurb: 'Arched terracotta barrel tiles with kiln blush & deep lip shadows' },
+  { id: 'weatheredClayTile', label: 'Lichen Terracotta Tile', swatch: '#9E4B33', family: 'roof', blurb: 'Aged mission barrel tiles with sun-bleached ochre & crustose lichen' },
+  // Iron & Earth
+  { id: 'rustedIron', label: 'Forged Iron', swatch: '#464C54', family: 'metal', blurb: 'Hammered blacksmith iron plate with riveted seams & warm rust patina' },
+  { id: 'packedDirt', label: 'Packed Earth & Loam', swatch: '#7D6147', family: 'metal', blurb: 'Compacted woodland earth with embedded pebbles & organic grit' },
+];
+
+export const SURFACE_NOISE_OPTIONS: {
+  id: 'none' | 'fineStucco' | 'coarseDaub' | 'pittedStone' | 'weatheredGrain' | 'crackleCrazing' | 'pebbleAggregate';
+  label: string;
+  blurb: string;
+}[] = [
+  { id: 'none', label: 'Base Pattern Only', blurb: 'Pure hand-crafted base material texture without extra noise overlay' },
+  { id: 'fineStucco', label: 'Fine Trowel Stucco', blurb: 'Swirling plasterer trowel arcs & fine sandy lime micro-grain' },
+  { id: 'coarseDaub', label: 'Coarse Wattle Daub', blurb: 'Bumpy hand-plastered stucco lumps, pits & straw-flecked mortar relief' },
+  { id: 'pittedStone', label: 'Chiseled Pitted Stone', blurb: 'Porous travertine/limestone pits & chiseled rock mineral grain' },
+  { id: 'weatheredGrain', label: 'Aged Wood & Fiber', blurb: 'Directional fibrous wood & slate weathering striations' },
+  { id: 'crackleCrazing', label: 'Antiqued Crackle', blurb: 'Fine aged plaster & lime craze crackle network' },
+  { id: 'pebbleAggregate', label: 'Rough Pebble Dash', blurb: 'Coarse embedded river-grit aggregate & sandy mortar bumps' },
+];
+
+export const SURFACE_GRUNGE_OPTIONS: {
+  id: 'none' | 'rainStreaks' | 'risingDamp' | 'sootScorch' | 'plasterPeel' | 'lichenBlotch';
+  label: string;
+  blurb: string;
+}[] = [
+  { id: 'none', label: 'No Large Grunge', blurb: 'Clean surface without macro dirt or distress patches' },
+  { id: 'plasterPeel', label: 'Distressed Plaster & Patina', blurb: 'Large non-repeating mottled plaster wear & warm under-daub patches' },
+  { id: 'risingDamp', label: 'Earth & Rising Splash Dirt', blurb: 'Muddy lower-wall earth splash & weathered foundation grime' },
+  { id: 'rainStreaks', label: 'Weathered Rain Streaks', blurb: 'Broad vertical rainwater runoff stains & eave drip streaks' },
+  { id: 'sootScorch', label: 'Tavern Hearth Soot & Smoke', blurb: 'Warm charcoal chimney smoke & aged tavern grime patches' },
+  { id: 'lichenBlotch', label: 'Ancient Lichen & Algae', blurb: 'Broad organic golden-olive & dark damp woodland blotches' },
 ];
 
 const WALL_MATERIALS: BuildingMaterialId[] = [
   'wattlePlaster',
-  'mossyFieldstone',
+  'roughTrowelStucco',
+  'weatheredDaubPlaster',
   'agedWhitewash',
+  'mossyFieldstone',
   'hewnStone',
+  'dryStackStone',
   'sandstone',
+  'goldenSandstone',
+  'masonryBrick',
+  'unevenTudorBrick',
   'roundLogs',
   'timberPlank',
-  'masonryBrick',
+  'weatheredSlats',
   'randomCobble',
+  'squareFlagstone',
   'crackedSlate',
 ];
 
 const ROOF_MATERIALS: BuildingMaterialId[] = [
   'mossyThatch',
-  'blueScallopSlate',
-  'cedarShingle',
-  'woodShingle',
   'thatchedStraw',
+  'heatherThatch',
+  'woodShingle',
+  'cedarShingle',
+  'blueScallopSlate',
   'clayTile',
+  'weatheredClayTile',
   'weatheredSlats',
   'crackedSlate',
 ];
@@ -123,13 +188,39 @@ const FENCE_MATERIALS: BuildingMaterialId[] = [
 
 const STONE_MATERIALS: BuildingMaterialId[] = [
   'mossyFieldstone',
+  'hewnStone',
+  'dryStackStone',
   'randomCobble',
   'squareFlagstone',
-  'hewnStone',
   'sandstone',
+  'goldenSandstone',
   'crackedSlate',
   'masonryBrick',
+  'unevenTudorBrick',
   'timberPlank',
+];
+
+const ELEMENT_MATERIALS: BuildingMaterialId[] = [
+  'timberPlank',
+  'roundLogs',
+  'weatheredSlats',
+  'agedWhitewash',
+  'mossyFieldstone',
+  'hewnStone',
+  'dryStackStone',
+  'randomCobble',
+  'sandstone',
+  'goldenSandstone',
+  'crackedSlate',
+  'masonryBrick',
+  'unevenTudorBrick',
+  'wattlePlaster',
+  'roughTrowelStucco',
+  'weatheredDaubPlaster',
+  'woodShingle',
+  'cedarShingle',
+  'blueScallopSlate',
+  'rustedIron',
 ];
 
 export const COTTAGE_PIECES: CottagePieceDef[] = [
@@ -806,7 +897,7 @@ export const COTTAGE_PIECES: CottagePieceDef[] = [
     snapKind: 'groundDecor',
     defaultMaterial: 'roundLogs',
     allowedMaterials: ['roundLogs', 'timberPlank'],
-    footprint: [4.2, 7.2, 4.2],
+    footprint: [5.8, 9.2, 5.8],
     costs: [{ itemId: 'wood_log', qty: 4 }],
     isSolid: true,
     preferFreePlace: true,
@@ -1209,6 +1300,176 @@ export const COTTAGE_PIECES: CottagePieceDef[] = [
     isSolid: true,
     preferFreePlace: true,
   },
+  // ===================== ARCHITECTURAL ELEMENTS (ALL STYLES) =====================
+  {
+    id: 'wallBeamHorizontal',
+    label: 'Horizontal Wall Beam',
+    shortLabel: 'Beam (Horiz)',
+    category: 'elements',
+    blurb: 'Resizable oak or log horizontal wall beam—shrink to fit beneath windows or span wall bays.',
+    snapKind: 'wallElement',
+    defaultMaterial: 'timberPlank',
+    allowedMaterials: ELEMENT_MATERIALS,
+    footprint: [2.0, 0.2, 0.18],
+    costs: [{ itemId: 'wood_log', qty: 1 }],
+    preferFreePlace: true,
+  },
+  {
+    id: 'wallBeamVertical',
+    label: 'Vertical Timber Post',
+    shortLabel: 'Beam (Vert)',
+    category: 'elements',
+    blurb: 'Vertical half-timber framing post that snaps onto any wall face with adjustable wall depth.',
+    snapKind: 'wallElement',
+    defaultMaterial: 'timberPlank',
+    allowedMaterials: ELEMENT_MATERIALS,
+    footprint: [0.2, 2.2, 0.18],
+    costs: [{ itemId: 'wood_log', qty: 1 }],
+    preferFreePlace: true,
+  },
+  {
+    id: 'wallBeamDiagonal',
+    label: '45° Mitered Corner Beam',
+    shortLabel: '45° Miter Beam',
+    category: 'elements',
+    blurb: 'Diagonal brace with flush 90°-corner mitered ends; flip +45° / -45° to meet seamlessly into an X.',
+    snapKind: 'wallElement',
+    defaultMaterial: 'timberPlank',
+    allowedMaterials: ELEMENT_MATERIALS,
+    footprint: [1.8, 1.8, 0.18],
+    costs: [{ itemId: 'wood_log', qty: 1 }],
+    preferFreePlace: true,
+  },
+  {
+    id: 'wallBeamXBrace',
+    label: 'Tudor X-Crossbeam Brace',
+    shortLabel: 'X-Brace Beam',
+    category: 'elements',
+    blurb: 'Full corner-mitered X-brace framing unit with forged iron center boss that auto-fits wall bays.',
+    snapKind: 'wallElement',
+    defaultMaterial: 'timberPlank',
+    allowedMaterials: ELEMENT_MATERIALS,
+    footprint: [1.95, 1.95, 0.18],
+    costs: [{ itemId: 'wood_log', qty: 2 }],
+    preferFreePlace: true,
+  },
+  {
+    id: 'curvedKneeBrace',
+    label: 'Curved Timber Knee Brace',
+    shortLabel: 'Knee Brace',
+    category: 'elements',
+    blurb: 'Carved curved oak corner corbel brace for eaves, beams & porch posts; flip left/right to pair.',
+    snapKind: 'wallElement',
+    defaultMaterial: 'timberPlank',
+    allowedMaterials: ELEMENT_MATERIALS,
+    footprint: [0.85, 0.95, 0.18],
+    costs: [{ itemId: 'wood_log', qty: 1 }],
+    preferFreePlace: true,
+  },
+  {
+    id: 'stoneCornerQuoin',
+    label: 'Stone Corner Quoins',
+    shortLabel: 'Corner Quoins',
+    category: 'elements',
+    blurb: 'Alternating long-and-short dressed stone blocks framing storybook & stone building corners.',
+    snapKind: 'wallElement',
+    defaultMaterial: 'mossyFieldstone',
+    allowedMaterials: ELEMENT_MATERIALS,
+    footprint: [0.48, 2.2, 0.44],
+    costs: [{ itemId: 'river_stone', qty: 1 }],
+    preferFreePlace: true,
+  },
+  {
+    id: 'stoneWindowArch',
+    label: 'Voussoir Stone Arch',
+    shortLabel: 'Window Arch',
+    category: 'elements',
+    blurb: '7-stone tapered voussoir arch with proud keystone to crown windows and doorways.',
+    snapKind: 'wallElement',
+    defaultMaterial: 'hewnStone',
+    allowedMaterials: ELEMENT_MATERIALS,
+    footprint: [1.35, 0.65, 0.22],
+    costs: [{ itemId: 'river_stone', qty: 1 }],
+    preferFreePlace: true,
+  },
+  {
+    id: 'windowLedgeSill',
+    label: 'Corbelled Window Sill',
+    shortLabel: 'Window Sill',
+    category: 'elements',
+    blurb: 'Molded stone or timber window ledge sill supported by twin carved wall corbels.',
+    snapKind: 'wallElement',
+    defaultMaterial: 'hewnStone',
+    allowedMaterials: ELEMENT_MATERIALS,
+    footprint: [1.35, 0.24, 0.28],
+    costs: [{ itemId: 'river_stone', qty: 1 }],
+    preferFreePlace: true,
+  },
+  {
+    id: 'shuttersPairElement',
+    label: 'Paired Timber Shutters',
+    shortLabel: 'Shutters Pair',
+    category: 'elements',
+    blurb: 'Planked & Z-braced exterior cottage shutters with forged strap hinges; flip to angle leaves.',
+    snapKind: 'wallElement',
+    defaultMaterial: 'timberPlank',
+    allowedMaterials: ELEMENT_MATERIALS,
+    footprint: [1.65, 1.05, 0.14],
+    costs: [{ itemId: 'wood_log', qty: 1 }],
+    preferFreePlace: true,
+  },
+  {
+    id: 'scallopedEaveTrim',
+    label: 'Scalloped Bargeboard Trim',
+    shortLabel: 'Eave Trim',
+    category: 'elements',
+    blurb: 'Hand-carved scalloped woodland fascia board for roof eaves, gables & tavern storefronts.',
+    snapKind: 'wallElement',
+    defaultMaterial: 'timberPlank',
+    allowedMaterials: ELEMENT_MATERIALS,
+    footprint: [2.1, 0.34, 0.16],
+    costs: [{ itemId: 'wood_log', qty: 1 }],
+    preferFreePlace: true,
+  },
+  {
+    id: 'ironWallStrap',
+    label: 'Forged Iron Wall Strap',
+    shortLabel: 'Iron Strap',
+    category: 'elements',
+    blurb: 'Blacksmith hammered tie-plate anchor & S-scroll wall brace with raised bolt heads.',
+    snapKind: 'wallElement',
+    defaultMaterial: 'rustedIron',
+    allowedMaterials: ELEMENT_MATERIALS,
+    footprint: [0.95, 0.22, 0.1],
+    costs: [{ itemId: 'river_stone', qty: 1 }],
+    preferFreePlace: true,
+  },
+  {
+    id: 'logEndBracket',
+    label: 'Peeled Log Corbel Bracket',
+    shortLabel: 'Log Bracket',
+    category: 'elements',
+    blurb: 'Forest Timber projecting log-end beam bracket bound with an iron collar strap.',
+    snapKind: 'wallElement',
+    defaultMaterial: 'roundLogs',
+    allowedMaterials: ELEMENT_MATERIALS,
+    footprint: [0.34, 0.48, 0.56],
+    costs: [{ itemId: 'wood_log', qty: 1 }],
+    preferFreePlace: true,
+  },
+  {
+    id: 'roofRidgeFinial',
+    label: 'Carved Roof Ridge Finial',
+    shortLabel: 'Ridge Finial',
+    category: 'elements',
+    blurb: 'Turned oak and forged iron gable spire finial that crowns peaks, eaves, or wall pillars.',
+    snapKind: 'wallElement',
+    defaultMaterial: 'timberPlank',
+    allowedMaterials: ELEMENT_MATERIALS,
+    footprint: [0.42, 0.85, 0.42],
+    costs: [{ itemId: 'wood_log', qty: 1 }],
+    preferFreePlace: true,
+  },
 ];
 
 export const COTTAGE_PIECE_BY_ID: Record<CottagePieceId, CottagePieceDef> = COTTAGE_PIECES.reduce(
@@ -1263,8 +1524,63 @@ export function getDefaultMaterialForPieceInPack(
   if (piece.id === 'archedDoorway' || piece.id === 'hobbitDoor') {
     return pack.wallSecondary;
   }
+  if (piece.id === 'stoneCornerQuoin' || piece.id === 'stoneWindowArch' || piece.id === 'windowLedgeSill') {
+    return pack.foundationMaterial;
+  }
+  if (piece.id === 'ironWallStrap') {
+    return 'rustedIron';
+  }
+  if (piece.category === 'elements') {
+    if (packId === 'timberLodge') return 'roundLogs';
+    if (packId === 'storybookStone') return piece.id === 'logEndBracket' ? 'roundLogs' : 'weatheredSlats';
+    return piece.defaultMaterial;
+  }
   return piece.defaultMaterial;
 }
+
+export const SURFACE_DETAIL_BRUSHES: {
+  id: SurfaceBrushKind;
+  label: string;
+  blurb: string;
+  accent: string;
+}[] = [
+  {
+    id: 'moss',
+    label: 'Moss Clumps',
+    blurb: 'Paint 3D bumpy moss cushions across wall bases & stonework',
+    accent: '#6E9B3E',
+  },
+  {
+    id: 'ivy',
+    label: 'Climbing Ivy',
+    blurb: 'Drag 3D woody vines & lobed leaves anywhere on walls',
+    accent: '#3F7A38',
+  },
+  {
+    id: 'weeds',
+    label: 'Crevice Weeds',
+    blurb: 'Paint 3D weeds & clovers tucked into cobblestone cracks',
+    accent: '#82A844',
+  },
+  {
+    id: 'crack',
+    label: '3D Cracks',
+    blurb: 'Drag recessed fracture cracks with lit 3D beveled edges',
+    accent: '#9C8D78',
+  },
+  {
+    id: 'chip',
+    label: 'Chipped Gouges',
+    blurb: 'Dab 3D chipped stone & plaster cavities showing broken depth',
+    accent: '#C4B6A1',
+  },
+  {
+    id: 'erase',
+    label: 'Erase Detail',
+    blurb: 'Brush away nearby moss, ivy, weeds, cracks, or chips',
+    accent: '#E06B58',
+  },
+];
 
 export const STARTER_BUILDER_POUCH: InventoryStack[] = [
   { itemId: 'wood_log', qty: 18 },

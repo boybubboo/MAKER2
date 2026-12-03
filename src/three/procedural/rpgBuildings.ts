@@ -260,21 +260,38 @@ export function buildWalkInBuildingMesh(entity: LevelEntity, spec: WalkInBuildin
     roughness: 0.18,
   });
 
+  // Helper to tag paintable architectural sub-meshes consistently
+  const tagArchPart = (
+    m: THREE.Object3D,
+    archPartId: string,
+    archPartLabel: string,
+    archRole: 'wall' | 'roof' | 'stone' | 'trim' | 'door' | 'sign' | 'floor',
+    archExterior: boolean
+  ) => {
+    m.userData.archPartId = archPartId;
+    m.userData.archPartLabel = archPartLabel;
+    m.userData.archRole = archRole;
+    m.userData.archExterior = archExterior;
+  };
+
   // 1. Stone Foundation Plinth & Detailed Wooden Plank Floor
   const plinth = new THREE.Mesh(
-    new THREE.BoxGeometry(halfW * 2 + 0.6, floorY, halfD * 2 + 0.6),
+    new THREE.BoxGeometry(halfW * 2 + 0.6, floorY, halfD * 2 + 0.6, 8, 2, 8),
     stoneMat
   );
-  plinth.position.y = floorY * 0.5;
+  plinth.geometry.translate(0, floorY * 0.5, 0);
+  plinth.position.y = 0;
   plinth.receiveShadow = true;
+  tagArchPart(plinth, 'foundation', 'Stone Foundation', 'stone', true);
   root.add(plinth);
 
   const floorDeck = new THREE.Mesh(
-    new THREE.BoxGeometry(halfW * 2 - 0.1, 0.08, halfD * 2 - 0.1),
+    new THREE.BoxGeometry(halfW * 2 - 0.1, 0.08, halfD * 2 - 0.1, 8, 1, 8),
     woodFloorMat
   );
   floorDeck.position.y = floorY + 0.02;
   floorDeck.receiveShadow = true;
+  tagArchPart(floorDeck, 'woodFloor', 'Wood Plank Floor', 'floor', false);
   root.add(floorDeck);
 
   // Visible wooden plank floor boards & entrance stone threshold
@@ -283,68 +300,88 @@ export function buildWalkInBuildingMesh(entity: LevelEntity, spec: WalkInBuildin
     const px = -halfW + 0.4 + i * 0.85;
     const seam = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.02, halfD * 2 - 0.3), plankSeamMat);
     seam.position.set(px, floorY + 0.055, 0);
+    seam.userData.skipArchPick = true;
     root.add(seam);
   }
-  const threshold = new THREE.Mesh(new THREE.BoxGeometry(doorHalfW * 2.4, 0.1, 1.35), darkStoneMat);
+  const threshold = new THREE.Mesh(new THREE.BoxGeometry(doorHalfW * 2.4, 0.1, 1.35, 4, 1, 2), darkStoneMat);
   threshold.position.set(0, floorY * 0.65, halfD + 0.32);
   threshold.receiveShadow = true;
+  tagArchPart(threshold, 'foundation', 'Stone Foundation', 'stone', true);
   root.add(threshold);
 
-  // 2. Perimeter Walls with Front Doorway Gap & Framed Windows
-  const backWall = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2, wallH, wallT), wallMat);
-  backWall.position.set(0, floorY + wallH * 0.5, -halfD);
+  // 2. Perimeter Walls with Front Doorway Gap & Framed Windows (subdivided + base-aligned at Y=0 for organic weathering)
+  const backWallGeo = new THREE.BoxGeometry(halfW * 2, wallH, wallT, 10, 6, 1);
+  backWallGeo.translate(0, wallH * 0.5, 0);
+  const backWall = new THREE.Mesh(backWallGeo, wallMat);
+  backWall.position.set(0, floorY, -halfD);
   backWall.castShadow = true;
   backWall.receiveShadow = true;
+  tagArchPart(backWall, 'backWall', 'Back Wall', 'wall', true);
 
-  const leftWall = new THREE.Mesh(new THREE.BoxGeometry(wallT, wallH, halfD * 2), wallMat);
-  leftWall.position.set(-halfW, floorY + wallH * 0.5, 0);
+  const leftWallGeo = new THREE.BoxGeometry(wallT, wallH, halfD * 2, 1, 6, 10);
+  leftWallGeo.translate(0, wallH * 0.5, 0);
+  const leftWall = new THREE.Mesh(leftWallGeo, wallMat);
+  leftWall.position.set(-halfW, floorY, 0);
   leftWall.castShadow = true;
   leftWall.receiveShadow = true;
+  tagArchPart(leftWall, 'leftWall', 'Left Wall', 'wall', true);
 
-  const rightWall = new THREE.Mesh(new THREE.BoxGeometry(wallT, wallH, halfD * 2), wallMat);
-  rightWall.position.set(halfW, floorY + wallH * 0.5, 0);
+  const rightWallGeo = new THREE.BoxGeometry(wallT, wallH, halfD * 2, 1, 6, 10);
+  rightWallGeo.translate(0, wallH * 0.5, 0);
+  const rightWall = new THREE.Mesh(rightWallGeo, wallMat);
+  rightWall.position.set(halfW, floorY, 0);
   rightWall.castShadow = true;
   rightWall.receiveShadow = true;
+  tagArchPart(rightWall, 'rightWall', 'Right Wall', 'wall', true);
 
   const frontSegW = Math.max(0.6, halfW - doorHalfW);
   const frontSegCenter = doorHalfW + frontSegW * 0.5;
-  const frontLeftWall = new THREE.Mesh(new THREE.BoxGeometry(frontSegW, wallH, wallT), wallMat);
-  frontLeftWall.position.set(-frontSegCenter, floorY + wallH * 0.5, halfD);
+  const frontLeftWallGeo = new THREE.BoxGeometry(frontSegW, wallH, wallT, 5, 6, 1);
+  frontLeftWallGeo.translate(0, wallH * 0.5, 0);
+  const frontLeftWall = new THREE.Mesh(frontLeftWallGeo, wallMat);
+  frontLeftWall.position.set(-frontSegCenter, floorY, halfD);
   frontLeftWall.castShadow = true;
   frontLeftWall.receiveShadow = true;
+  tagArchPart(frontLeftWall, 'frontLeftWall', 'Front Left Wall', 'wall', true);
 
-  const frontRightWall = new THREE.Mesh(new THREE.BoxGeometry(frontSegW, wallH, wallT), wallMat);
-  frontRightWall.position.set(frontSegCenter, floorY + wallH * 0.5, halfD);
+  const frontRightWallGeo = new THREE.BoxGeometry(frontSegW, wallH, wallT, 5, 6, 1);
+  frontRightWallGeo.translate(0, wallH * 0.5, 0);
+  const frontRightWall = new THREE.Mesh(frontRightWallGeo, wallMat);
+  frontRightWall.position.set(frontSegCenter, floorY, halfD);
   frontRightWall.castShadow = true;
   frontRightWall.receiveShadow = true;
+  tagArchPart(frontRightWall, 'frontRightWall', 'Front Right Wall', 'wall', true);
 
   // Doorway header beam above front entrance
   const doorH = Math.min(wallH - 0.55, 2.55);
   const doorHeaderH = Math.max(0.35, wallH - doorH);
   const doorHeader = new THREE.Mesh(
-    new THREE.BoxGeometry(doorHalfW * 2 + 0.2, doorHeaderH, wallT + 0.06),
+    new THREE.BoxGeometry(doorHalfW * 2 + 0.2, doorHeaderH, wallT + 0.06, 4, 2, 1),
     timberMat
   );
   doorHeader.position.set(0, floorY + doorH + doorHeaderH * 0.5, halfD);
+  tagArchPart(doorHeader, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
   root.add(backWall, leftWall, rightWall, frontLeftWall, frontRightWall, doorHeader);
 
   // Corner & intermediate timber framing posts + stone corner quoins + half-timber X-bracing
   for (const px of [-halfW, -doorHalfW, doorHalfW, halfW]) {
     for (const pz of [-halfD, halfD]) {
       if (Math.abs(px) === doorHalfW && pz < 0) continue;
-      const post = new THREE.Mesh(new THREE.BoxGeometry(wallT + 0.14, wallH + 0.12, wallT + 0.14), timberMat);
+      const post = new THREE.Mesh(new THREE.BoxGeometry(wallT + 0.14, wallH + 0.12, wallT + 0.14, 1, 5, 1), timberMat);
       post.position.set(px, floorY + wallH * 0.5, pz);
       post.castShadow = true;
+      tagArchPart(post, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
       root.add(post);
       if (!isScifi && !isModern && Math.abs(px) === halfW) {
         // Chamfered corner stone quoins anchoring timber corners into plinth
         for (let q = 0; q < 3; q++) {
           const quoin = new THREE.Mesh(
-            new THREE.BoxGeometry(wallT + 0.24, 0.36, wallT + 0.24),
+            new THREE.BoxGeometry(wallT + 0.24, 0.36, wallT + 0.24, 2, 2, 2),
             q % 2 === 0 ? stoneMat : darkStoneMat
           );
           quoin.position.set(px, floorY + 0.24 + q * 0.44, pz);
           quoin.castShadow = true;
+          tagArchPart(quoin, 'stoneTrim', 'Corner Stonework & Sills', 'stone', true);
           root.add(quoin);
         }
       }
@@ -354,23 +391,27 @@ export function buildWalkInBuildingMesh(entity: LevelEntity, spec: WalkInBuildin
   if (!isScifi && !isModern && !isTemple) {
     // Upper half-timber horizontal wall plate & refined X-bracing on front & side walls
     for (const zWall of [-halfD, halfD]) {
-      const topPlate = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2 + 0.14, 0.14, wallT + 0.12), timberMat);
+      const topPlate = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2 + 0.14, 0.14, wallT + 0.12, 6, 1, 1), timberMat);
       topPlate.position.set(0, floorY + wallH - 0.12, zWall);
-      const midRail = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2 + 0.08, 0.1, wallT + 0.1), timberMat);
+      const midRail = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2 + 0.08, 0.1, wallT + 0.1, 6, 1, 1), timberMat);
       midRail.position.set(0, floorY + wallH * 0.44, zWall);
+      tagArchPart(topPlate, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
+      tagArchPart(midRail, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
       root.add(topPlate, midRail);
     }
     const braceLen = Math.hypot(frontSegW * 0.86, wallH * 0.44);
     const braceAng = Math.atan2(wallH * 0.44, frontSegW * 0.86);
     for (const side of [-1, 1]) {
       for (const diag of [-1, 1]) {
-        const brace = new THREE.Mesh(new THREE.BoxGeometry(braceLen, 0.09, wallT + 0.1), timberMat);
+        const brace = new THREE.Mesh(new THREE.BoxGeometry(braceLen, 0.09, wallT + 0.1, 4, 1, 1), timberMat);
         brace.position.set(side * frontSegCenter, floorY + wallH * 0.72, halfD);
         brace.rotation.z = diag * braceAng;
+        tagArchPart(brace, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
         root.add(brace);
       }
-      const sidePlate = new THREE.Mesh(new THREE.BoxGeometry(wallT + 0.12, 0.14, halfD * 2 + 0.14), timberMat);
+      const sidePlate = new THREE.Mesh(new THREE.BoxGeometry(wallT + 0.12, 0.14, halfD * 2 + 0.14, 1, 1, 6), timberMat);
       sidePlate.position.set(side * halfW, floorY + wallH - 0.12, 0);
+      tagArchPart(sidePlate, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
       root.add(sidePlate);
     }
   }
@@ -386,6 +427,12 @@ export function buildWalkInBuildingMesh(entity: LevelEntity, spec: WalkInBuildin
     const mullionH = new THREE.Mesh(new THREE.BoxGeometry(winW, 0.07, wallT + 0.18), timberMat);
     const sill = new THREE.Mesh(new THREE.BoxGeometry(winW + 0.34, 0.1, wallT + 0.32), stoneMat);
     sill.position.y = -winH * 0.5 - 0.06;
+    tagArchPart(frame, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
+    tagArchPart(mullionV, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
+    tagArchPart(mullionH, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
+    tagArchPart(sill, 'stoneTrim', 'Corner Stonework & Sills', 'stone', true);
+    pane.userData.skipArchPick = true;
+    pane.userData.noVertexWeathering = true;
     winGroup.add(frame, pane, mullionV, mullionH, sill);
     root.add(winGroup);
   };
@@ -401,7 +448,7 @@ export function buildWalkInBuildingMesh(entity: LevelEntity, spec: WalkInBuildin
   frontDoorPivot.position.set(-doorHalfW, floorY, halfD);
   const doorW = doorHalfW * 2;
   const doorLeaf = new THREE.Mesh(
-    new THREE.BoxGeometry(doorW, doorH, 0.16),
+    new THREE.BoxGeometry(doorW, doorH, 0.16, 4, 5, 1),
     new THREE.MeshStandardMaterial({
       color: isScifi ? '#0284C7' : '#5C371C',
       roughness: 0.75,
@@ -410,18 +457,22 @@ export function buildWalkInBuildingMesh(entity: LevelEntity, spec: WalkInBuildin
   );
   doorLeaf.position.set(doorW * 0.5, doorH * 0.5, 0);
   doorLeaf.castShadow = true;
+  tagArchPart(doorLeaf, 'frontDoor', 'Front Door', 'door', true);
   frontDoorPivot.add(doorLeaf);
 
   // Iron hinge straps & brass door ring handle on both faces of door
   for (const hy of [0.55, doorH - 0.55]) {
     const strap = new THREE.Mesh(new THREE.BoxGeometry(doorW * 0.72, 0.1, 0.2), ironMat);
     strap.position.set(doorW * 0.38, hy, 0);
+    strap.userData.skipArchPick = true;
     frontDoorPivot.add(strap);
   }
   const doorHandle = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.025, 8, 14), goldMat);
   doorHandle.position.set(doorW - 0.32, doorH * 0.48, 0.12);
+  doorHandle.userData.skipArchPick = true;
   const doorHandleBack = doorHandle.clone();
   doorHandleBack.position.z = -0.12;
+  doorHandleBack.userData.skipArchPick = true;
   frontDoorPivot.add(doorHandle, doorHandleBack);
   root.add(frontDoorPivot);
 
@@ -437,6 +488,13 @@ export function buildWalkInBuildingMesh(entity: LevelEntity, spec: WalkInBuildin
     halo.position.set(lx, ly, lz);
     const lightPool = createSoftVolumetricLightPoolMesh(0.18, 1.38, 2.15, false);
     lightPool.position.set(lx, ly - 1.05, lz);
+    bracket.userData.skipArchPick = true;
+    lantern.userData.skipArchPick = true;
+    cap.userData.skipArchPick = true;
+    halo.userData.skipArchPick = true;
+    halo.userData.noVertexWeathering = true;
+    lightPool.userData.skipArchPick = true;
+    lightPool.userData.noVertexWeathering = true;
     root.add(bracket, lantern, cap, halo, lightPool);
   };
   addWallLantern(-halfW + 0.32, floorY + wallH * 0.68, -halfD * 0.45);
@@ -772,41 +830,49 @@ export function buildWalkInBuildingMesh(entity: LevelEntity, spec: WalkInBuildin
   const cutawayRoofGroup = new THREE.Group();
   const roofPeakH = spec.buildingType === 'tavern' ? 3.2 : 2.6;
   const roofCone = new THREE.Mesh(
-    new THREE.ConeGeometry(Math.max(halfW, halfD) * 1.46, roofPeakH, 4),
+    new THREE.ConeGeometry(Math.max(halfW, halfD) * 1.46, roofPeakH, 4, 4),
     roofMat
   );
   roofCone.position.y = floorY + wallH + roofPeakH * 0.48;
   roofCone.rotation.y = Math.PI / 4;
   roofCone.scale.set((halfW + 0.55) / Math.max(halfW, halfD), 1, (halfD + 0.55) / Math.max(halfW, halfD));
   roofCone.castShadow = true;
+  tagArchPart(roofCone, 'roofMain', 'Pitched Roof', 'roof', true);
   cutawayRoofGroup.add(roofCone);
 
   // Pitched Dormer Windows along front roof slope for classic fantasy village silhouette
   if (!isScifi && !isModern && !isTemple) {
     const dormerOffsets = spec.buildingType === 'tavern' ? [-2.2, 2.2] : [0];
     for (const dx of dormerOffsets) {
-      const dBox = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.95, 1.3), wallMat);
+      const dBox = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.95, 1.3, 3, 3, 3), wallMat);
       dBox.position.set(dx, floorY + wallH + 0.68, halfD * 0.62);
       dBox.castShadow = true;
-      const dRoof = new THREE.Mesh(new THREE.ConeGeometry(0.95, 0.68, 4), roofMat);
+      tagArchPart(dBox, 'dormerWalls', 'Dormer Walls', 'wall', true);
+      const dRoof = new THREE.Mesh(new THREE.ConeGeometry(0.95, 0.68, 4, 2), roofMat);
       dRoof.rotation.y = Math.PI / 4;
       dRoof.position.set(dx, floorY + wallH + 1.44, halfD * 0.62);
+      tagArchPart(dRoof, 'dormerRoofs', 'Dormer Roofs', 'roof', true);
       const dPane = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.55, 0.1), windowGlassMat);
       dPane.position.set(dx, floorY + wallH + 0.72, halfD * 0.62 + 0.64);
+      dPane.userData.skipArchPick = true;
+      dPane.userData.noVertexWeathering = true;
       cutawayRoofGroup.add(dBox, dRoof, dPane);
     }
   }
 
-  const chimney = new THREE.Mesh(new THREE.BoxGeometry(1.05, 2.5, 1.05), stoneMat);
+  const chimney = new THREE.Mesh(new THREE.BoxGeometry(1.05, 2.5, 1.05, 3, 5, 3), stoneMat);
   chimney.position.set(-halfW * 0.52, floorY + wallH + 1.5, -halfD * 0.52);
   chimney.castShadow = true;
-  const chimneyCap = new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.16, 1.25), darkStoneMat);
+  tagArchPart(chimney, 'chimney', 'Stone Chimney', 'stone', true);
+  const chimneyCap = new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.16, 1.25, 2, 1, 2), darkStoneMat);
   chimneyCap.position.set(-halfW * 0.52, floorY + wallH + 2.78, -halfD * 0.52);
+  tagArchPart(chimneyCap, 'chimney', 'Stone Chimney', 'stone', true);
   cutawayRoofGroup.add(chimney, chimneyCap);
 
   // Hanging Building Signboard above Front Entrance
-  const signBoard = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.58, 0.14), goldMat);
+  const signBoard = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.58, 0.14, 4, 2, 1), goldMat);
   signBoard.position.set(0, floorY + wallH - 0.15, halfD + 0.32);
+  tagArchPart(signBoard, 'signBoard', 'Hanging Signboard', 'sign', true);
   root.add(signBoard, cutawayRoofGroup);
 
   root.userData.walkInBuilding = true;

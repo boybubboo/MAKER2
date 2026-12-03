@@ -8,12 +8,17 @@ import type {
   CottagePieceCategory,
   CottagePieceId,
   CottageResourceCost,
+  PieceSurfaceTreatment,
   PlayerBuildingConfig,
   PlayerBuiltPiece,
   PlayerCottageCluster,
   PlayerVillageSaveData,
   SeasonId,
+  SurfaceBrushKind,
+  SurfaceDetailPoint,
+  SurfaceDetailStroke,
 } from '../types/maker';
+import { DEFAULT_SURFACE_TREATMENT } from '../types/maker';
 import {
   COTTAGE_PIECES,
   COTTAGE_PIECE_BY_ID,
@@ -31,11 +36,23 @@ import {
   samplePlayerPieceSurfaceY,
   updatePooledCottageGlowMaterials,
 } from './cottageBuilderMeshes';
-import { applyDoorOpenAnimation, type DoorAnimationControl } from './buildingBlocks';
+import {
+  applyDoorOpenAnimation,
+  applyMeshSurfaceGrungeAndWeathering,
+  createCustomBuildingSurfaceMaterial,
+  sampleCobbleRoadCreviceFactor,
+  sampleMaterialBumpLuminance,
+  WORLD_TEX_TILE_METERS,
+  type DoorAnimationControl,
+} from './buildingBlocks';
+import { buildSurfaceDetailStrokeMesh } from './architecturalElements';
 import { buildMiniVillagerFigure } from './procedural/rpgBuildings';
+import type { WalkInBuildingSpec } from '../utils/terrain';
 import { AudioEngine } from '../utils/audio';
 
 const STORAGE_KEY = 'maker.playerBuilds.v1';
+const EXT_ARCH_STORAGE_KEY = 'maker.playerExtArch.v1';
+const SURFACE_DETAILS_STORAGE_KEY = 'maker.playerSurfaceDetails.v1';
 
 // Module-scoped zero-GC scratch objects
 const _raycaster = new THREE.Raycaster();
@@ -46,6 +63,7 @@ const _rayDir = new THREE.Vector3();
 const _rayOrigin = new THREE.Vector3();
 const _tmpVec = new THREE.Vector3();
 const _tmpBox = new THREE.Box3();
+const _tmpPartBox = new THREE.Box3();
 
 export interface InteractivePieceTarget {
   id: string;
@@ -138,7 +156,9 @@ type MoveHandleKind = 'moveX' | 'moveY' | 'moveZ' | 'moveXZ' | 'rotateY';
 type UndoEntry =
   | { type: 'place'; piece: PlayerBuiltPiece }
   | { type: 'remove'; piece: PlayerBuiltPiece }
-  | { type: 'modify'; piece: PlayerBuiltPiece };
+  | { type: 'modify'; piece: PlayerBuiltPiece }
+  | { type: 'addStroke'; stroke: SurfaceDetailStroke }
+  | { type: 'removeStrokes'; strokes: SurfaceDetailStroke[] };
 
 interface RoofMetrics {
   kind: 'pitched' | 'conical';
@@ -170,6 +190,9 @@ interface GhostTransform {
   roofWingMaterial?: BuildingMaterialId;
   roofDropDepth?: number;
   hasFlowerBox?: boolean;
+  depthOffset?: number;
+  flipElement?: boolean;
+  beamThickness?: number;
 }
 
 interface CopiedPieceTemplate {
@@ -183,7 +206,89 @@ interface CopiedPieceTemplate {
   customDimensions?: { width: number; length: number; height: number };
   roofWingMaterial?: BuildingMaterialId;
   roofDropDepth?: number;
+  depthOffset?: number;
+  flipElement?: boolean;
+  beamThickness?: number;
+  surfaceTreatment?: PieceSurfaceTreatment;
   label: string;
+}
+
+interface ExternalArchTarget {
+  id: string;
+  buildingId: string;
+  buildingName: string;
+  partId: string;
+  partLabel: string;
+  role: 'wall' | 'roof' | 'stone' | 'trim' | 'door' | 'sign' | 'floor';
+  isExterior: boolean;
+  meshes: THREE.Mesh[];
+  material: BuildingMaterialId | null;
+  surfaceTreatment?: PieceSurfaceTreatment;
+}
+
+interface ExternalBuildingRecord {
+  id: string;
+  name: string;
+  rootObject: THREE.Object3D;
+  walkInSpec?: WalkInBuildingSpec;
+  partIds: string[];
+  centerX: number;
+  centerY: number;
+  centerZ: number;
+  spanRadius: number;
+}
+
+interface ExternalArchSavedPart {
+  material: BuildingMaterialId | null;
+  surfaceTreatment?: PieceSurfaceTreatment;
+}
+
+function loadSavedExternalArch(storageSubKey: string): Record<string, ExternalArchSavedPart> {
+  try {
+    const raw = window.localStorage.getItem(EXT_ARCH_STORAGE_KEY);
+    if (!raw) return {};
+    const map = JSON.parse(raw) as Record<string, Record<string, ExternalArchSavedPart>>;
+    return map[storageSubKey] ?? {};
+  } catch {
+    return {};
+  }
+}
+
+function persistSavedExternalArch(
+  storageSubKey: string,
+  parts: Record<string, ExternalArchSavedPart>
+): void {
+  try {
+    const raw = window.localStorage.getItem(EXT_ARCH_STORAGE_KEY);
+    const map = raw ? (JSON.parse(raw) as Record<string, Record<string, ExternalArchSavedPart>>) : {};
+    map[storageSubKey] = parts;
+    window.localStorage.setItem(EXT_ARCH_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors gracefully
+  }
+}
+
+function loadSavedSurfaceStrokes(storageSubKey: string): SurfaceDetailStroke[] {
+  try {
+    const raw = window.localStorage.getItem(SURFACE_DETAILS_STORAGE_KEY);
+    if (!raw) return [];
+    const map = JSON.parse(raw) as Record<string, SurfaceDetailStroke[]>;
+    const list = map[storageSubKey];
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+function persistSavedSurfaceStrokes(storageSubKey: string, strokes: SurfaceDetailStroke[]): void {
+  try {
+    const raw = window.localStorage.getItem(SURFACE_DETAILS_STORAGE_KEY);
+    const map = raw ? (JSON.parse(raw) as Record<string, SurfaceDetailStroke[]>) : {};
+    map[storageSubKey] = strokes;
+    window.localStorage.setItem(SURFACE_DETAILS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors gracefully
+  }
 }
 
 function disposeObject3D(obj: THREE.Object3D): void {
@@ -234,6 +339,7 @@ export class PlayerBuildingRuntime {
   private scene: THREE.Scene;
   private rootGroup: THREE.Group;
   private piecesGroup: THREE.Group;
+  private surfaceDetailsGroup: THREE.Group;
   private staticBatchGroup: THREE.Group;
   private proxyGroup: THREE.Group;
   private residentsGroup: THREE.Group;
@@ -247,6 +353,10 @@ export class PlayerBuildingRuntime {
 
   private entries = new Map<string, PlacedEntry>();
   private proxyMeshes: THREE.Mesh[] = [];
+  private externalBuildings = new Map<string, ExternalBuildingRecord>();
+  private externalTargets = new Map<string, ExternalArchTarget>();
+  private externalPickMeshes: THREE.Mesh[] = [];
+  private externalSavedOverrides: Record<string, ExternalArchSavedPart> = {};
   private openedDoors = new Set<string>();
   private clusters: PlayerCottageCluster[] = [];
   private cottageNames: Record<string, string> = {};
@@ -279,6 +389,12 @@ export class PlayerBuildingRuntime {
   private copyMode = false;
   private resizeMode = false;
   private moveMode = false;
+  private paintMode = false;
+  private selectedPaintId: string | null = null;
+  private selectedExternalId: string | null = null;
+  private selectedClusterId: string | null = null;
+  private paintOutline: THREE.LineSegments;
+  private activeSurfaceTreatment: PieceSurfaceTreatment = { ...DEFAULT_SURFACE_TREATMENT };
   private freePlace = false;
   private selectedCategory: CottagePieceCategory = 'structure';
   private selectedPieceId: CottagePieceId = 'cottageFoundation';
@@ -289,12 +405,28 @@ export class PlayerBuildingRuntime {
   private variantSeed = 1;
   private undoStack: UndoEntry[] = [];
 
-  // Copy & Paste clipboard + pasted brush overrides
+  // Copy & Paste clipboard + pasted brush overrides + architectural element defaults
   private clipboard: CopiedPieceTemplate | null = null;
   private hoveredCopyId: string | null = null;
   private activeCustomDimensions?: { width: number; length: number; height: number };
   private activeRoofWingMaterial?: BuildingMaterialId;
   private activeHasFlowerBox?: boolean;
+  private previewFlipElement = false;
+  private previewDepthOffset = 0;
+  private previewBeamThickness = 0.16;
+
+  // Freestyle 3D Surface Detail Brushes (clumped moss, ivy vines, crevice weeds, 3D cracks & chips)
+  private surfaceStrokes: SurfaceDetailStroke[] = [];
+  private strokeMeshes = new Map<string, THREE.Group>();
+  private activeSurfaceBrush: SurfaceBrushKind | null = null;
+  private surfaceBrushSize = 0.55;
+  private surfaceBrushDensity = 0.85;
+  private surfaceBrushCreviceLock = true;
+  private groundPickTargets: THREE.Object3D[] = [];
+  private activeBrushStroke: SurfaceDetailStroke | null = null;
+  private brushDragLastPt = new THREE.Vector3();
+  private brushDragLastRebuildAt = 0;
+  private brushHoverRing: THREE.Mesh;
 
   // Roof interactive 3D resize handles & drag state
   private selectedRoofId: string | null = null;
@@ -421,6 +553,8 @@ export class PlayerBuildingRuntime {
     this.rootGroup.name = 'PlayerVillageRoot';
     this.piecesGroup = new THREE.Group();
     this.piecesGroup.name = 'PlayerVillageDynamicPieces';
+    this.surfaceDetailsGroup = new THREE.Group();
+    this.surfaceDetailsGroup.name = 'PlayerVillageSurfaceDetails';
     this.staticBatchGroup = new THREE.Group();
     this.staticBatchGroup.name = 'PlayerVillageStaticBatch';
     this.proxyGroup = new THREE.Group();
@@ -432,12 +566,29 @@ export class PlayerBuildingRuntime {
     this.fxGroup.name = 'PlayerVillageFX';
     this.rootGroup.add(
       this.piecesGroup,
+      this.surfaceDetailsGroup,
       this.staticBatchGroup,
       this.proxyGroup,
       this.residentsGroup,
       this.fxGroup
     );
     this.scene.add(this.rootGroup);
+
+    const brushRingGeo = new THREE.RingGeometry(0.84, 1.0, 28);
+    this.brushHoverRing = new THREE.Mesh(
+      brushRingGeo,
+      new THREE.MeshBasicMaterial({
+        color: '#74B44B',
+        transparent: true,
+        opacity: 0.78,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        depthTest: false,
+      })
+    );
+    this.brushHoverRing.renderOrder = 1001;
+    this.brushHoverRing.visible = false;
+    this.rootGroup.add(this.brushHoverRing);
 
     this.ghostMatValid = new THREE.MeshStandardMaterial({
       color: '#E8A849',
@@ -489,6 +640,14 @@ export class PlayerBuildingRuntime {
     );
     this.copyOutline.visible = false;
     this.rootGroup.add(this.copyOutline);
+
+    this.paintOutline = new THREE.LineSegments(
+      new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1)),
+      new THREE.LineBasicMaterial({ color: '#F6C166', transparent: true, opacity: 0.95, depthTest: false })
+    );
+    this.paintOutline.renderOrder = 999;
+    this.paintOutline.visible = false;
+    this.rootGroup.add(this.paintOutline);
 
     // 3D Roof Drag-to-Resize Gizmos (5 glowing golden handles + roof wireframe outline, X-ray visible through objects)
     this.resizeHandlesGroup = new THREE.Group();
@@ -677,7 +836,11 @@ export class PlayerBuildingRuntime {
       }
     }
 
-    this.sharedProxyMat = new THREE.MeshBasicMaterial({ visible: false });
+    this.sharedProxyMat = new THREE.MeshBasicMaterial({
+      transparent: true,
+      opacity: 0.0,
+      depthWrite: false,
+    });
     this.sharedDustGeo = new THREE.DodecahedronGeometry(0.14, 0);
     this.sharedSmokeGeo = new THREE.DodecahedronGeometry(0.22, 1);
 
@@ -735,7 +898,8 @@ export class PlayerBuildingRuntime {
       this._hearthCandidates.push({ x: 0, y: 0, z: 0, distSq: Infinity });
     }
 
-    // Load saved village (or promoted level village if fresh)
+    // Load saved village & external architectural surface customizations
+    this.externalSavedOverrides = loadSavedExternalArch(this.storageSubKey);
     const saved = loadSavedVillage(this.storageSubKey);
     if (saved && Array.isArray(saved.pieces)) {
       this.cottageNames = { ...(saved.cottageNames ?? {}) };
@@ -785,6 +949,13 @@ export class PlayerBuildingRuntime {
       }
     }
 
+    // Load saved 3D freestyle surface detail strokes (moss, ivy, crevice weeds, cracks, chips)
+    const savedStrokes = loadSavedSurfaceStrokes(this.storageSubKey);
+    for (const stroke of savedStrokes) {
+      this.surfaceStrokes.push(stroke);
+      this.spawnStrokeMesh(stroke);
+    }
+
     this.recomputeClusters(false);
     this.rebuildIndexCaches();
     this.rebuildStaticBatch();
@@ -830,12 +1001,19 @@ export class PlayerBuildingRuntime {
     if (!nextActive) {
       this.birdEye = false;
       this.navigateMode = false;
+      this.paintMode = false;
       this.removeMode = false;
       this.copyMode = false;
       this.resizeMode = false;
       this.moveMode = false;
+      this.activeSurfaceBrush = null;
+      this.activeBrushStroke = null;
+      this.brushHoverRing.visible = false;
       this.selectedRoofId = null;
       this.selectedMoveId = null;
+      this.selectedPaintId = null;
+      this.selectedExternalId = null;
+      this.selectedClusterId = null;
       this.hoveredHandleKind = null;
       this.activeDragHandle = null;
       this.hoveredMoveHandle = null;
@@ -847,10 +1025,11 @@ export class PlayerBuildingRuntime {
       this.alignRing.visible = false;
       this.removeOutline.visible = false;
       this.copyOutline.visible = false;
+      this.paintOutline.visible = false;
       this.resizeHandlesGroup.visible = false;
       this.moveGizmoGroup.visible = false;
     } else {
-      // Auto-detach camera around the main structure when Build Mode engages!
+      // Auto-detach camera around the current structure or hero view when Build Mode engages
       this.detachedCam = true;
       this.navigateMode = false;
       this.copyMode = false;
@@ -875,21 +1054,65 @@ export class PlayerBuildingRuntime {
     let targetY = heroY ?? this.cb.sampleGroundY(targetX, targetZ);
     let targetDist = 11.5;
 
-    // Prioritize nearest or largest cottage cluster if structures exist
-    if (this.clusters.length > 0) {
-      let bestCluster = this.clusters[0];
-      let bestScore = Infinity;
-      for (const c of this.clusters) {
-        const dHero =
-          heroX !== undefined && heroZ !== undefined
-            ? Math.hypot(c.centerX - heroX, c.centerZ - heroZ)
-            : 0;
-        const score = dHero - (c.isComplete ? 6 : 0) - c.pieceIds.length * 0.15;
-        if (score < bestScore) {
-          bestScore = score;
-          bestCluster = c;
-        }
+    // When a hero position is supplied, look at whichever village structure (built cluster or walk-in building)
+    // is closest to the hero — or keep focus right where the hero is standing if none is immediate.
+    let bestExt: ExternalBuildingRecord | null = null;
+    let bestExtDist = Infinity;
+    this.externalBuildings.forEach((rec) => {
+      const d =
+        heroX !== undefined && heroZ !== undefined
+          ? Math.hypot(rec.centerX - heroX, rec.centerZ - heroZ)
+          : 0;
+      if (d < bestExtDist) {
+        bestExtDist = d;
+        bestExt = rec;
       }
+    });
+
+    let bestCluster: PlayerCottageCluster | null = null;
+    let bestClusterDist = Infinity;
+    for (const c of this.clusters) {
+      const d =
+        heroX !== undefined && heroZ !== undefined
+          ? Math.hypot(c.centerX - heroX, c.centerZ - heroZ)
+          : (c.isComplete ? 0 : 4) - c.pieceIds.length * 0.1;
+      if (d < bestClusterDist) {
+        bestClusterDist = d;
+        bestCluster = c;
+      }
+    }
+
+    const useExternal =
+      bestExt !== null &&
+      (bestCluster === null || bestExtDist < bestClusterDist);
+
+    if (heroX !== undefined && heroZ !== undefined) {
+      // Only frame the nearby building if the player is reasonably near it; otherwise keep current hero position
+      const nearestDist = useExternal ? bestExtDist : bestClusterDist;
+      if (useExternal && bestExt && nearestDist < 18) {
+        const ext = bestExt as ExternalBuildingRecord;
+        targetX = ext.centerX;
+        targetZ = ext.centerZ;
+        targetY = ext.centerY;
+        targetDist = THREE.MathUtils.clamp(ext.spanRadius * 2.0 + 5.5, 9.5, 24.0);
+      } else if (!useExternal && bestCluster && nearestDist < 18) {
+        targetX = bestCluster.centerX;
+        targetZ = bestCluster.centerZ;
+        const spanX = Math.max(2.5, bestCluster.maxX - bestCluster.minX);
+        const spanZ = Math.max(2.5, bestCluster.maxZ - bestCluster.minZ);
+        const rad = Math.hypot(spanX, spanZ) * 0.5;
+        targetY = bestCluster.floorY + 1.25;
+        targetDist = THREE.MathUtils.clamp(rad * 2.0 + 5.8, 9.5, 24.0);
+      } else {
+        targetY += 1.4;
+      }
+    } else if (useExternal && bestExt) {
+      const ext = bestExt as ExternalBuildingRecord;
+      targetX = ext.centerX;
+      targetZ = ext.centerZ;
+      targetY = ext.centerY;
+      targetDist = THREE.MathUtils.clamp(ext.spanRadius * 2.0 + 5.5, 9.5, 24.0);
+    } else if (bestCluster) {
       targetX = bestCluster.centerX;
       targetZ = bestCluster.centerZ;
       const spanX = Math.max(2.5, bestCluster.maxX - bestCluster.minX);
@@ -999,6 +1222,9 @@ export class PlayerBuildingRuntime {
     this.navigateMode = next;
     if (next) {
       this.detachedCam = true;
+      this.activeSurfaceBrush = null;
+      this.brushHoverRing.visible = false;
+      this.paintMode = false;
       this.removeMode = false;
       this.copyMode = false;
       this.resizeMode = false;
@@ -1018,7 +1244,8 @@ export class PlayerBuildingRuntime {
       this.copyOutline.visible = false;
       this.resizeHandlesGroup.visible = false;
       this.moveGizmoGroup.visible = false;
-    } else if (this.active && !this.removeMode && !this.copyMode && !this.resizeMode && !this.moveMode) {
+      this.updatePaintOutline();
+    } else if (this.active && !this.removeMode && !this.copyMode && !this.resizeMode && !this.moveMode && !this.paintMode && !this.activeSurfaceBrush) {
       this.ensureGhostMesh();
     }
     this.emitHud();
@@ -1033,6 +1260,9 @@ export class PlayerBuildingRuntime {
     this.hoveredRemoveId = null;
     this.manualNudgeActive = false;
     if (next) {
+      this.activeSurfaceBrush = null;
+      this.brushHoverRing.visible = false;
+      this.paintMode = false;
       this.navigateMode = false;
       this.resizeMode = false;
       this.moveMode = false;
@@ -1047,7 +1277,7 @@ export class PlayerBuildingRuntime {
       this.alignRing.visible = false;
     } else {
       this.removeOutline.visible = false;
-      if (this.active && !this.navigateMode && !this.moveMode && !this.resizeMode) this.ensureGhostMesh();
+      if (this.active && !this.navigateMode && !this.moveMode && !this.resizeMode && !this.paintMode && !this.activeSurfaceBrush) this.ensureGhostMesh();
     }
     this.emitHud();
   }
@@ -1061,6 +1291,9 @@ export class PlayerBuildingRuntime {
     this.hoveredCopyId = null;
     this.manualNudgeActive = false;
     if (next) {
+      this.activeSurfaceBrush = null;
+      this.brushHoverRing.visible = false;
+      this.paintMode = false;
       this.navigateMode = false;
       this.removeMode = false;
       this.resizeMode = false;
@@ -1072,7 +1305,7 @@ export class PlayerBuildingRuntime {
       this.alignRing.visible = false;
     } else {
       this.copyOutline.visible = false;
-      if (this.active && !this.navigateMode && !this.removeMode && !this.resizeMode && !this.moveMode) {
+      if (this.active && !this.navigateMode && !this.removeMode && !this.resizeMode && !this.moveMode && !this.activeSurfaceBrush) {
         this.ensureGhostMesh();
       }
     }
@@ -1109,6 +1342,10 @@ export class PlayerBuildingRuntime {
       customDimensions: dims ? { ...dims } : undefined,
       roofWingMaterial: entry.piece.roofWingMaterial,
       roofDropDepth: entry.piece.roofDropDepth,
+      depthOffset: entry.piece.depthOffset,
+      flipElement: entry.piece.flipElement,
+      beamThickness: entry.piece.beamThickness,
+      surfaceTreatment: entry.piece.surfaceTreatment ? { ...entry.piece.surfaceTreatment } : undefined,
       label: `${def.shortLabel}${dimTag}`,
     };
     AudioEngine.playSound('chime');
@@ -1185,8 +1422,17 @@ export class PlayerBuildingRuntime {
     this.activeCustomDimensions = clip.customDimensions ? { ...clip.customDimensions } : undefined;
     this.activeRoofWingMaterial = clip.roofWingMaterial;
     this.activeHasFlowerBox = clip.hasFlowerBox;
+    if (clip.depthOffset !== undefined) this.previewDepthOffset = clip.depthOffset;
+    if (clip.flipElement !== undefined) this.previewFlipElement = clip.flipElement;
+    if (clip.beamThickness !== undefined) this.previewBeamThickness = clip.beamThickness;
+    if (clip.surfaceTreatment) {
+      this.activeSurfaceTreatment = { ...clip.surfaceTreatment };
+    }
 
+    this.activeSurfaceBrush = null;
+    this.brushHoverRing.visible = false;
     this.navigateMode = false;
+    this.paintMode = false;
     this.copyMode = false;
     this.removeMode = false;
     this.resizeMode = false;
@@ -1214,6 +1460,9 @@ export class PlayerBuildingRuntime {
     this.activeDragHandle = null;
     this.manualNudgeActive = false;
     if (next) {
+      this.activeSurfaceBrush = null;
+      this.brushHoverRing.visible = false;
+      this.paintMode = false;
       this.navigateMode = false;
       this.removeMode = false;
       this.copyMode = false;
@@ -1234,7 +1483,6 @@ export class PlayerBuildingRuntime {
         }
       }
       if (!this.selectedRoofId || !this.entries.has(this.selectedRoofId)) {
-        // Auto-select the most recently placed resizable architectural piece so handles appear right away
         let latest: PlacedEntry | null = null;
         this.entries.forEach((e) => {
           if (this.isResizableRoof(e.piece.pieceId)) {
@@ -1247,7 +1495,7 @@ export class PlayerBuildingRuntime {
     } else {
       this.selectedRoofId = null;
       this.resizeHandlesGroup.visible = false;
-      if (this.active && !this.navigateMode && !this.removeMode && !this.copyMode && !this.moveMode) {
+      if (this.active && !this.navigateMode && !this.removeMode && !this.copyMode && !this.moveMode && !this.paintMode && !this.activeSurfaceBrush) {
         this.ensureGhostMesh();
       }
     }
@@ -1264,7 +1512,7 @@ export class PlayerBuildingRuntime {
     this.hoveredHandleKind = null;
     this.activeDragHandle = null;
     this.resizeHandlesGroup.visible = false;
-    if (this.active && !this.navigateMode && !this.removeMode && !this.copyMode && !this.moveMode) {
+    if (this.active && !this.navigateMode && !this.removeMode && !this.copyMode && !this.moveMode && !this.paintMode && !this.activeSurfaceBrush) {
       this.ensureGhostMesh();
     }
     this.emitHud();
@@ -1277,6 +1525,9 @@ export class PlayerBuildingRuntime {
     this.activeMoveHandle = null;
     this.manualNudgeActive = false;
     if (next) {
+      this.activeSurfaceBrush = null;
+      this.brushHoverRing.visible = false;
+      this.paintMode = false;
       this.navigateMode = false;
       this.removeMode = false;
       this.copyMode = false;
@@ -1304,7 +1555,7 @@ export class PlayerBuildingRuntime {
     } else {
       this.selectedMoveId = null;
       this.moveGizmoGroup.visible = false;
-      if (this.active && !this.navigateMode && !this.removeMode && !this.copyMode && !this.resizeMode) {
+      if (this.active && !this.navigateMode && !this.removeMode && !this.copyMode && !this.resizeMode && !this.paintMode && !this.activeSurfaceBrush) {
         this.ensureGhostMesh();
       }
     }
@@ -1321,9 +1572,1160 @@ export class PlayerBuildingRuntime {
     this.hoveredMoveHandle = null;
     this.activeMoveHandle = null;
     this.moveGizmoGroup.visible = false;
-    if (this.active && !this.navigateMode && !this.removeMode && !this.copyMode && !this.resizeMode) {
+    if (this.active && !this.navigateMode && !this.removeMode && !this.copyMode && !this.resizeMode && !this.paintMode && !this.activeSurfaceBrush) {
       this.ensureGhostMesh();
     }
+    this.emitHud();
+  }
+
+  public setPaintMode(next: boolean): void {
+    const wasPainting = this.paintMode;
+    this.paintMode = next;
+    this.manualNudgeActive = false;
+    if (next) {
+      this.activeSurfaceBrush = null;
+      this.brushHoverRing.visible = false;
+      this.navigateMode = false;
+      this.removeMode = false;
+      this.copyMode = false;
+      this.resizeMode = false;
+      this.moveMode = false;
+      this.selectedRoofId = null;
+      this.selectedMoveId = null;
+      this.resizeHandlesGroup.visible = false;
+      this.moveGizmoGroup.visible = false;
+      this.removeOutline.visible = false;
+      this.copyOutline.visible = false;
+      if (this.ghostGroup) this.ghostGroup.visible = false;
+      this.alignRing.visible = false;
+      this.updatePaintOutline();
+    } else {
+      if (wasPainting) {
+        this.selectedPaintId = null;
+        this.selectedExternalId = null;
+        this.paintOutline.visible = false;
+        if (this.active && !this.removeMode && !this.copyMode && !this.resizeMode && !this.moveMode && !this.activeSurfaceBrush) {
+          this.navigateMode = true;
+          if (this.ghostGroup) this.ghostGroup.visible = false;
+          this.alignRing.visible = false;
+        }
+      } else if (!this.navigateMode) {
+        this.paintOutline.visible = false;
+      }
+      if (this.active && !this.navigateMode && !this.removeMode && !this.copyMode && !this.resizeMode && !this.moveMode && !this.activeSurfaceBrush) {
+        this.ensureGhostMesh();
+      }
+    }
+    this.emitHud();
+  }
+
+  public togglePaintMode(): void {
+    const next = !this.paintMode;
+    this.setPaintMode(next);
+    if (next) {
+      if (this.selectedExternalId && this.externalTargets.has(this.selectedExternalId)) {
+        const ext = this.externalTargets.get(this.selectedExternalId)!;
+        this.cb.onToast?.(`Paint ON · ${ext.buildingName} · ${ext.partLabel}`);
+      } else if (this.selectedPaintId && this.entries.has(this.selectedPaintId)) {
+        const entry = this.entries.get(this.selectedPaintId)!;
+        const label = COTTAGE_PIECE_BY_ID[entry.piece.pieceId]?.label ?? 'Piece';
+        const cluster = this.clusters.find((c) => c.pieceIds.includes(this.selectedPaintId!));
+        this.cb.onToast?.(`Paint ON · ${cluster?.name ? `${cluster.name} · ` : ''}${label}`);
+      } else {
+        this.cb.onToast?.('Paint Mode ON');
+      }
+    } else {
+      this.cb.onToast?.('Paint OFF — deselected');
+    }
+  }
+
+  public registerExternalBuilding(
+    entityId: string,
+    name: string,
+    rootObject: THREE.Object3D,
+    walkInSpec?: WalkInBuildingSpec
+  ): void {
+    // Clean any previously registered parts for this entity ID first
+    const existing = this.externalBuildings.get(entityId);
+    if (existing) {
+      for (const tid of existing.partIds) {
+        this.externalTargets.delete(tid);
+      }
+      this.externalPickMeshes = this.externalPickMeshes.filter(
+        (m) => m.userData.externalBuildingId !== entityId
+      );
+      this.externalBuildings.delete(entityId);
+    }
+
+    rootObject.updateMatrixWorld(true);
+    const grouped = new Map<string, ExternalArchTarget>();
+    const partIds: string[] = [];
+
+    rootObject.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      if (mesh.userData?.skipArchPick) return;
+      const partId = mesh.userData?.archPartId as string | undefined;
+      if (!partId) return;
+
+      const targetId = `${entityId}::${partId}`;
+      let rec = grouped.get(partId);
+      if (!rec) {
+        rec = {
+          id: targetId,
+          buildingId: entityId,
+          buildingName: name,
+          partId,
+          partLabel: (mesh.userData.archPartLabel as string | undefined) ?? partId,
+          role: (mesh.userData.archRole as ExternalArchTarget['role'] | undefined) ?? 'wall',
+          isExterior: mesh.userData.archExterior !== false,
+          meshes: [],
+          material: null,
+        };
+        grouped.set(partId, rec);
+        partIds.push(targetId);
+      }
+      mesh.userData.externalBuildingId = entityId;
+      mesh.userData.externalArchTargetId = targetId;
+      rec.meshes.push(mesh);
+      this.externalPickMeshes.push(mesh);
+    });
+
+    if (partIds.length === 0) return;
+
+    _tmpBox.setFromObject(rootObject);
+    const center = _tmpBox.getCenter(_tmpVec);
+    const size = _tmpBox.getSize(_hitPoint);
+    const spanRadius = Math.max(3.5, Math.hypot(size.x, size.z) * 0.5);
+
+    const record: ExternalBuildingRecord = {
+      id: entityId,
+      name,
+      rootObject,
+      walkInSpec,
+      partIds,
+      centerX: center.x,
+      centerY: center.y,
+      centerZ: center.z,
+      spanRadius,
+    };
+    this.externalBuildings.set(entityId, record);
+
+    grouped.forEach((target) => {
+      this.externalTargets.set(target.id, target);
+      const saved = this.externalSavedOverrides[target.id];
+      if (saved && (saved.material || saved.surfaceTreatment)) {
+        this.applyExternalMaterialAndTreatment(
+          target,
+          saved.material,
+          saved.surfaceTreatment ?? DEFAULT_SURFACE_TREATMENT,
+          false
+        );
+      }
+    });
+
+    this.emitHud();
+  }
+
+  private isObjectChainVisible(obj: THREE.Object3D): boolean {
+    let cur: THREE.Object3D | null = obj;
+    while (cur) {
+      if (!cur.visible) return false;
+      cur = cur.parent;
+    }
+    return true;
+  }
+
+  private normalizeExternalMeshWorldUVs(mesh: THREE.Mesh): void {
+    if (mesh.userData.worldUvNormalized || !mesh.geometry) return;
+    const geo = mesh.geometry;
+    const pos = geo.getAttribute('position');
+    const norm = geo.getAttribute('normal');
+    if (!pos || pos.count === 0) return;
+
+    mesh.updateWorldMatrix(true, false);
+    const worldScale = _tmpVec;
+    mesh.getWorldScale(worldScale);
+    const sx = Math.abs(worldScale.x) || 1;
+    const sy = Math.abs(worldScale.y) || 1;
+    const sz = Math.abs(worldScale.z) || 1;
+
+    let uvAttr = geo.getAttribute('uv') as THREE.BufferAttribute | undefined;
+    if (!uvAttr || uvAttr.count !== pos.count) {
+      uvAttr = new THREE.BufferAttribute(new Float32Array(pos.count * 2), 2);
+      geo.setAttribute('uv', uvAttr);
+    }
+
+    for (let i = 0; i < pos.count; i++) {
+      const px = pos.getX(i) * sx;
+      const py = pos.getY(i) * sy;
+      const pz = pos.getZ(i) * sz;
+      const ax = norm ? Math.abs(norm.getX(i)) : 0;
+      const ay = norm ? Math.abs(norm.getY(i)) : 1;
+      const az = norm ? Math.abs(norm.getZ(i)) : 0;
+
+      if (ax >= ay && ax >= az) {
+        uvAttr.setXY(i, pz / WORLD_TEX_TILE_METERS + 0.5, py / WORLD_TEX_TILE_METERS + 0.5);
+      } else if (az >= ay && az >= ax) {
+        uvAttr.setXY(i, px / WORLD_TEX_TILE_METERS + 0.5, py / WORLD_TEX_TILE_METERS + 0.5);
+      } else {
+        uvAttr.setXY(i, px / WORLD_TEX_TILE_METERS + 0.5, pz / WORLD_TEX_TILE_METERS + 0.5);
+      }
+    }
+    uvAttr.needsUpdate = true;
+    mesh.userData.worldUvNormalized = true;
+  }
+
+  private getDefaultMaterialForExtRole(role: ExternalArchTarget['role']): BuildingMaterialId {
+    switch (role) {
+      case 'roof':
+        return 'clayTile';
+      case 'stone':
+        return 'mossyFieldstone';
+      case 'trim':
+      case 'door':
+      case 'floor':
+        return 'timberPlank';
+      case 'sign':
+        return 'goldenSandstone';
+      default:
+        return 'wattlePlaster';
+    }
+  }
+
+  private applyExternalMaterialAndTreatment(
+    target: ExternalArchTarget,
+    materialId: BuildingMaterialId | null,
+    treatment: PieceSurfaceTreatment,
+    save = true
+  ): void {
+    const matId = materialId ?? target.material ?? this.getDefaultMaterialForExtRole(target.role);
+    const cleanTreatment: PieceSurfaceTreatment = { ...treatment };
+
+    target.meshes.forEach((mesh, idx) => {
+      this.normalizeExternalMeshWorldUVs(mesh);
+      // Reset geometry vertex color attribute to neutral white before computing weathering so edits don't compound
+      const geo = mesh.geometry;
+      const pos = geo?.getAttribute('position');
+      if (pos && pos.count > 0) {
+        let colAttr = geo.getAttribute('color') as THREE.BufferAttribute | undefined;
+        if (!colAttr || colAttr.count !== pos.count) {
+          colAttr = new THREE.BufferAttribute(new Float32Array(pos.count * 3), 3);
+          geo.setAttribute('color', colAttr);
+        }
+        for (let vi = 0; vi < pos.count; vi++) {
+          colAttr.setXYZ(vi, 1.0, 1.0, 1.0);
+        }
+        applyMeshSurfaceGrungeAndWeathering(mesh, cleanTreatment);
+      }
+
+      const nextMat = createCustomBuildingSurfaceMaterial(matId, idx + 1, cleanTreatment, 0.04);
+      if (mesh.userData.ownsPaintMaterial && mesh.material && !Array.isArray(mesh.material)) {
+        mesh.material.dispose();
+      }
+      mesh.material = nextMat;
+      mesh.userData.ownsPaintMaterial = true;
+    });
+
+    target.material = matId;
+    target.surfaceTreatment = cleanTreatment;
+
+    if (save) {
+      this.externalSavedOverrides[target.id] = {
+        material: matId,
+        surfaceTreatment: cleanTreatment,
+      };
+      persistSavedExternalArch(this.storageSubKey, this.externalSavedOverrides);
+    }
+  }
+
+  public updatePaintOutline(): void {
+    if (this.selectedExternalId && this.externalTargets.has(this.selectedExternalId)) {
+      const target = this.externalTargets.get(this.selectedExternalId)!;
+      _tmpBox.makeEmpty();
+      let hasAny = false;
+      for (const m of target.meshes) {
+        if (!this.isObjectChainVisible(m)) continue;
+        m.updateWorldMatrix(true, false);
+        _tmpPartBox.setFromObject(m);
+        _tmpBox.union(_tmpPartBox);
+        hasAny = true;
+      }
+      if (!hasAny) {
+        this.paintOutline.visible = false;
+        return;
+      }
+      const size = _tmpBox.getSize(_tmpVec);
+      const center = _tmpBox.getCenter(_hitPoint);
+      this.paintOutline.position.copy(center);
+      this.paintOutline.rotation.set(0, 0, 0);
+      this.paintOutline.scale.set(
+        Math.max(0.45, size.x + 0.14),
+        Math.max(0.45, size.y + 0.14),
+        Math.max(0.45, size.z + 0.14)
+      );
+      this.paintOutline.visible = true;
+      return;
+    }
+
+    if (!this.selectedPaintId || !this.entries.has(this.selectedPaintId)) {
+      this.paintOutline.visible = false;
+      return;
+    }
+    const entry = this.entries.get(this.selectedPaintId)!;
+    const def = COTTAGE_PIECE_BY_ID[entry.piece.pieceId];
+    if (!def) {
+      this.paintOutline.visible = false;
+      return;
+    }
+    const dims = entry.piece.customDimensions;
+    const scl = entry.piece.scale ?? 1.0;
+    const boxW = Math.max(0.65, (dims ? dims.width : def.footprint[0]) * scl);
+    const boxH = Math.max(0.65, (dims ? dims.height : def.footprint[1]) * scl);
+    const boxL = Math.max(0.65, (dims ? dims.length : def.footprint[2]) * scl);
+
+    this.paintOutline.position.set(
+      entry.piece.worldPos[0],
+      entry.piece.worldPos[1] + boxH * 0.5,
+      entry.piece.worldPos[2]
+    );
+    this.paintOutline.rotation.set(0, (entry.piece.rotationDeg * Math.PI) / 180, 0);
+    this.paintOutline.scale.set(boxW + 0.12, boxH + 0.12, boxL + 0.12);
+    this.paintOutline.visible = true;
+  }
+
+  public selectExternalArchTarget(
+    targetId: string,
+    focusCam = false,
+    syncBrushFromTarget = false
+  ): boolean {
+    const target = this.externalTargets.get(targetId);
+    if (!target) return false;
+
+    this.selectedPaintId = null;
+    this.selectedExternalId = targetId;
+    this.selectedClusterId = target.buildingId;
+
+    if (syncBrushFromTarget) {
+      if (target.material) {
+        this.selectedMaterial = target.material;
+      }
+      if (target.surfaceTreatment) {
+        this.activeSurfaceTreatment = { ...target.surfaceTreatment };
+      }
+    }
+
+    this.updatePaintOutline();
+
+    if (focusCam && this.detachedCam) {
+      const rec = this.externalBuildings.get(target.buildingId);
+      if (rec) {
+        const targetDist = THREE.MathUtils.clamp(rec.spanRadius * 2.0 + 5.0, 9.0, 24.0);
+        this.focusOnPoint(rec.centerX, rec.centerY + 0.4, rec.centerZ, targetDist);
+      }
+    }
+
+    this.emitHud();
+    return true;
+  }
+
+  public selectPieceForPainting(pieceId: string, focusCam = false, syncBrushFromPiece = false): boolean {
+    const entry = this.entries.get(pieceId);
+    if (!entry) return false;
+
+    this.selectedExternalId = null;
+    this.selectedPaintId = pieceId;
+    if (syncBrushFromPiece) {
+      this.selectedMaterial = entry.piece.material;
+      if (entry.piece.surfaceTreatment) {
+        this.activeSurfaceTreatment = { ...entry.piece.surfaceTreatment };
+      }
+    }
+
+    // Find parent building cluster
+    const cluster = this.clusters.find((c) => c.pieceIds.includes(pieceId));
+    if (cluster) {
+      this.selectedClusterId = cluster.id;
+    }
+
+    this.updatePaintOutline();
+
+    if (focusCam && this.detachedCam) {
+      this.focusOnPiece(entry);
+    }
+
+    this.emitHud();
+    return true;
+  }
+
+  public selectBuildingCluster(clusterId: string, focusCam = true): boolean {
+    const extBuilding = this.externalBuildings.get(clusterId);
+    if (extBuilding) {
+      this.selectedClusterId = extBuilding.id;
+      const pickId =
+        extBuilding.partIds.find((pid) => {
+          const t = this.externalTargets.get(pid);
+          return t && t.isExterior && (t.role === 'wall' || t.role === 'roof');
+        }) ?? extBuilding.partIds[0];
+      if (pickId) {
+        this.selectExternalArchTarget(pickId, false);
+      }
+      if (focusCam && this.detachedCam) {
+        const targetDist = THREE.MathUtils.clamp(extBuilding.spanRadius * 2.0 + 5.5, 9.0, 24.0);
+        this.focusOnPoint(extBuilding.centerX, extBuilding.centerY + 0.5, extBuilding.centerZ, targetDist);
+      }
+      AudioEngine.playSound('sparkle');
+      this.cb.onToast?.(`${extBuilding.name} selected`);
+      this.emitHud();
+      return true;
+    }
+
+    const cluster = this.clusters.find((c) => c.id === clusterId);
+    if (!cluster) return false;
+
+    this.selectedClusterId = cluster.id;
+
+    // Pick first exterior wall or roof piece in cluster (never interior props when picking a building)
+    let pickId = cluster.pieceIds.find((pid) => {
+      const ent = this.entries.get(pid);
+      const def = ent ? COTTAGE_PIECE_BY_ID[ent.piece.pieceId] : null;
+      return ent && def && this.isExteriorShellPiece(ent.piece) && (def.isPerimeter || def.isRoof);
+    });
+    if (!pickId) {
+      pickId = cluster.pieceIds.find((pid) => {
+        const ent = this.entries.get(pid);
+        return ent && this.isExteriorShellPiece(ent.piece);
+      });
+    }
+    if (!pickId && cluster.pieceIds.length > 0) {
+      pickId = cluster.pieceIds[0];
+    }
+    if (pickId) {
+      this.selectPieceForPainting(pickId, false);
+    }
+
+    if (focusCam && this.detachedCam) {
+      const spanX = Math.max(2.5, cluster.maxX - cluster.minX);
+      const spanZ = Math.max(2.5, cluster.maxZ - cluster.minZ);
+      const rad = Math.hypot(spanX, spanZ) * 0.5;
+      const targetDist = THREE.MathUtils.clamp(rad * 2.0 + 5.5, 9.0, 24.0);
+      this.focusOnPoint(cluster.centerX, cluster.floorY + 1.8, cluster.centerZ, targetDist);
+    }
+
+    AudioEngine.playSound('sparkle');
+    this.cb.onToast?.(`${cluster.name} selected (${cluster.pieceIds.length} pieces)`);
+    this.emitHud();
+    return true;
+  }
+
+  private isPointInsideCluster(
+    x: number,
+    y: number,
+    z: number,
+    cluster: PlayerCottageCluster,
+    pad = -0.1
+  ): boolean {
+    if (cluster.roofPieceIds.length === 0) return false;
+    const ceilY = cluster.ceilingY ?? cluster.floorY + 2.2;
+    return (
+      x >= cluster.minX - pad &&
+      x <= cluster.maxX + pad &&
+      z >= cluster.minZ - pad &&
+      z <= cluster.maxZ + pad &&
+      y >= cluster.floorY - 1.1 &&
+      y <= ceilY + 0.35
+    );
+  }
+
+  private isPointInsideWalkInBuilding(
+    x: number,
+    y: number,
+    z: number,
+    rec: ExternalBuildingRecord,
+    pad = 0.15
+  ): boolean {
+    const spec = rec.walkInSpec;
+    if (!spec) return false;
+    const dx = x - rec.rootObject.position.x;
+    const dz = z - rec.rootObject.position.z;
+    const yaw = -rec.rootObject.rotation.y;
+    const cos = Math.cos(yaw);
+    const sin = Math.sin(yaw);
+    const lx = dx * cos - dz * sin;
+    const lz = dx * sin + dz * cos;
+    const baseY = rec.rootObject.position.y + spec.floorOffset;
+    return (
+      Math.abs(lx) <= spec.halfW + pad &&
+      Math.abs(lz) <= spec.halfD + pad &&
+      y >= baseY - 0.8 &&
+      y <= baseY + spec.wallHeight + 0.4
+    );
+  }
+
+  private isExteriorShellPiece(piece: PlayerBuiltPiece): boolean {
+    const def = COTTAGE_PIECE_BY_ID[piece.pieceId];
+    if (!def) return true;
+    if (def.category === 'interior' || def.isFloor) return false;
+    const pid = piece.pieceId;
+    if (
+      pid.includes('Counter') ||
+      pid.includes('Bench') ||
+      pid.includes('Table') ||
+      pid.includes('Chair') ||
+      pid.includes('Bed') ||
+      pid.includes('Hearth') ||
+      pid.includes('Oven') ||
+      pid.includes('Forge') ||
+      pid.includes('Rack') ||
+      pid.includes('Stall') ||
+      pid.includes('Shelf')
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  private pickTargetAtRay(
+    ndcX: number,
+    ndcY: number,
+    camera: THREE.Camera
+  ): { kind: 'piece' | 'external'; id: string; distance: number } | null {
+    const targets: THREE.Object3D[] = [];
+    if (this.proxyMeshes.length > 0) {
+      for (let i = 0; i < this.proxyMeshes.length; i++) targets.push(this.proxyMeshes[i]);
+    }
+    if (this.externalPickMeshes.length > 0) {
+      for (let i = 0; i < this.externalPickMeshes.length; i++) targets.push(this.externalPickMeshes[i]);
+    }
+    if (targets.length === 0) return null;
+
+    _ndcVec.set(ndcX, ndcY);
+    _raycaster.setFromCamera(_ndcVec, camera);
+    const rawHits = _raycaster.intersectObjects(targets, false);
+    if (rawHits.length === 0) return null;
+
+    type ResolvedHit = {
+      kind: 'piece' | 'external';
+      id: string;
+      distance: number;
+      isExterior: boolean;
+    };
+
+    const validHits: ResolvedHit[] = [];
+    for (let i = 0; i < rawHits.length; i++) {
+      const h = rawHits[i];
+      if (h.distance >= 78) break;
+      const extId = h.object.userData.externalArchTargetId as string | undefined;
+      if (extId) {
+        const ext = this.externalTargets.get(extId);
+        if (!ext || !this.isObjectChainVisible(h.object)) continue;
+        validHits.push({
+          kind: 'external',
+          id: extId,
+          distance: h.distance,
+          isExterior: ext.isExterior,
+        });
+        continue;
+      }
+      const pid = h.object.userData.playerBuiltPieceId as string | undefined;
+      if (pid) {
+        const entry = this.entries.get(pid);
+        if (!entry || entry.roofFade >= 0.7) continue;
+        validHits.push({
+          kind: 'piece',
+          id: pid,
+          distance: h.distance,
+          isExterior: this.isExteriorShellPiece(entry.piece),
+        });
+      }
+    }
+
+    if (validHits.length === 0) return null;
+
+    const first = validHits[0];
+    if (first.isExterior) {
+      return { kind: first.kind, id: first.id, distance: first.distance };
+    }
+
+    const camPos = camera.position;
+    let camInsideFirst = false;
+    if (first.kind === 'external') {
+      const extTarget = this.externalTargets.get(first.id);
+      const extRec = extTarget ? this.externalBuildings.get(extTarget.buildingId) : undefined;
+      camInsideFirst = extRec
+        ? this.isPointInsideWalkInBuilding(camPos.x, camPos.y, camPos.z, extRec, 0.25)
+        : false;
+    } else {
+      const firstCluster = this.clusters.find((c) => c.pieceIds.includes(first.id));
+      camInsideFirst = firstCluster
+        ? this.isPointInsideCluster(camPos.x, camPos.y, camPos.z, firstCluster, 0.25)
+        : false;
+    }
+
+    if (camInsideFirst) {
+      return { kind: first.kind, id: first.id, distance: first.distance };
+    }
+
+    // Camera is outside: if an exterior wall/roof/door is hit close behind an interior edge, prefer the exterior shell
+    for (let i = 1; i < validHits.length && i < 6; i++) {
+      if (validHits[i].distance - first.distance > 2.4) break;
+      if (validHits[i].isExterior) {
+        return { kind: validHits[i].kind, id: validHits[i].id, distance: validHits[i].distance };
+      }
+    }
+
+    return { kind: first.kind, id: first.id, distance: first.distance };
+  }
+
+  /**
+   * Raycasts placed proxies under cursor/tap while respecting inside vs. outside visibility:
+   * when camera is outside a building, exterior walls/roofs are preferred over interior floors/furniture.
+   */
+  private pickPieceAtRay(ndcX: number, ndcY: number, camera: THREE.Camera): string | null {
+    const hit = this.pickTargetAtRay(ndcX, ndcY, camera);
+    return hit && hit.kind === 'piece' ? hit.id : null;
+  }
+
+  public findClusterInFrontOfHero(
+    heroX: number,
+    heroY: number,
+    heroZ: number,
+    heroYaw: number,
+    maxDist = 16
+  ): PlayerCottageCluster | null {
+    if (this.clusters.length === 0) return null;
+
+    // 0. If the hero is clearly standing inside a roofed building, return that building right away
+    if (this.insideClusterId) {
+      const insideCluster = this.clusters.find((c) => c.id === this.insideClusterId);
+      if (insideCluster && this.isPointInsideCluster(heroX, heroY, heroZ, insideCluster, 0.05)) {
+        return insideCluster;
+      }
+    }
+
+    // Hero forward unit vector matches PlayModeView (+sin(yaw), +cos(yaw))
+    const fwdX = Math.sin(heroYaw);
+    const fwdZ = Math.cos(heroYaw);
+
+    // 1. Cast short-step forward probe rays and STOP on the first building encountered (never leak behind buildings)
+    const probeDists = [0.5, 1.2, 2.0, 3.0, 4.2, 5.5, 7.0, 8.8, 10.8, 13.0];
+    const firstHitDistByCluster = new Map<string, number>();
+    let earliestHitD: number | null = null;
+    for (const d of probeDists) {
+      if (d > maxDist) break;
+      if (earliestHitD !== null && d > earliestHitD + 1.1) break;
+      const px = heroX + fwdX * d;
+      const pz = heroZ + fwdZ * d;
+      for (const cluster of this.clusters) {
+        if (firstHitDistByCluster.has(cluster.id)) continue;
+        if (Math.abs(cluster.floorY - heroY) > 6.5) continue;
+        if (
+          px >= cluster.minX - 1.15 &&
+          px <= cluster.maxX + 1.15 &&
+          pz >= cluster.minZ - 1.15 &&
+          pz <= cluster.maxZ + 1.15
+        ) {
+          firstHitDistByCluster.set(cluster.id, d);
+          if (earliestHitD === null) {
+            earliestHitD = d;
+          }
+        }
+      }
+    }
+
+    if (firstHitDistByCluster.size > 0) {
+      let bestHitCluster: PlayerCottageCluster | null = null;
+      let bestHitScore = -Infinity;
+      for (const cluster of this.clusters) {
+        const hitDist = firstHitDistByCluster.get(cluster.id);
+        if (hitDist === undefined) continue;
+        const multiPieceBonus = cluster.pieceIds.length >= 4 ? 10 : 0;
+        const sizeBonus = Math.min(4, cluster.pieceIds.length * 0.25);
+        const score = 40 - hitDist * 3.0 + multiPieceBonus + sizeBonus;
+        if (score > bestHitScore) {
+          bestHitScore = score;
+          bestHitCluster = cluster;
+        }
+      }
+      if (bestHitCluster) return bestHitCluster;
+    }
+
+    // 2. Cone fallback using closest point on each cluster's bounding box
+    let bestCluster: PlayerCottageCluster | null = null;
+    let bestScore = -Infinity;
+
+    for (const cluster of this.clusters) {
+      if (Math.abs(cluster.floorY - heroY) > 6.5) continue;
+      const clampedX = THREE.MathUtils.clamp(heroX, cluster.minX, cluster.maxX);
+      const clampedZ = THREE.MathUtils.clamp(heroZ, cluster.minZ, cluster.maxZ);
+      const dx = clampedX - heroX;
+      const dz = clampedZ - heroZ;
+      const edgeDist = Math.hypot(dx, dz);
+      if (edgeDist > maxDist) continue;
+
+      const cx = cluster.centerX - heroX;
+      const cz = cluster.centerZ - heroZ;
+      const centerDist = Math.hypot(cx, cz) || 1;
+      const aimDx = edgeDist > 0.25 ? dx / edgeDist : cx / centerDist;
+      const aimDz = edgeDist > 0.25 ? dz / edgeDist : cz / centerDist;
+      const dot = aimDx * fwdX + aimDz * fwdZ;
+
+      if (dot > 0.25 || (edgeDist < 2.2 && dot > -0.05)) {
+        const multiPieceBonus = cluster.pieceIds.length >= 4 ? 4 : 0;
+        const score = dot * 14 - edgeDist * 1.4 + multiPieceBonus;
+        if (score > bestScore) {
+          bestScore = score;
+          bestCluster = cluster;
+        }
+      }
+    }
+
+    return bestCluster;
+  }
+
+  public findPieceInFrontOfHero(
+    heroX: number,
+    heroY: number,
+    heroZ: number,
+    heroYaw: number,
+    maxDist = 12,
+    preferredCluster?: PlayerCottageCluster | null
+  ): PlacedEntry | null {
+    if (this.entries.size === 0) return null;
+
+    // Hero forward unit vector matches PlayModeView (+sin(yaw), +cos(yaw))
+    const fwdX = Math.sin(heroYaw);
+    const fwdZ = Math.cos(heroYaw);
+
+    const heroIsInside = preferredCluster
+      ? this.isPointInsideCluster(heroX, heroY, heroZ, preferredCluster, -0.05)
+      : Boolean(this.insideClusterId);
+
+    const searchEntries = (allowedIds: Set<string> | null, exteriorOnly: boolean): PlacedEntry | null => {
+      let bestEntry: PlacedEntry | null = null;
+      let bestScore = -Infinity;
+
+      for (const entry of this.entries.values()) {
+        if (allowedIds && !allowedIds.has(entry.piece.id)) continue;
+        if (exteriorOnly && !this.isExteriorShellPiece(entry.piece)) continue;
+        const [px, py, pz] = entry.piece.worldPos;
+        const dx = px - heroX;
+        const dy = py - heroY;
+        const dz = pz - heroZ;
+        const dist = Math.hypot(dx, dz);
+        if (dist > maxDist || Math.abs(dy) > 5.5) continue;
+
+        const dirX = dx / (dist || 1);
+        const dirZ = dz / (dist || 1);
+        const dot = dirX * fwdX + dirZ * fwdZ;
+
+        if (dot > 0.14 || (dist < 2.2 && dot > -0.1)) {
+          const def = COTTAGE_PIECE_BY_ID[entry.piece.pieceId];
+          const shellBonus = def && (def.isPerimeter || def.isRoof) ? 3.0 : 0;
+          // Strongly favor frontmost visible surface closest to hero over back/interior walls
+          const score = dot * 10 - dist * 1.7 + shellBonus;
+          if (score > bestScore) {
+            bestScore = score;
+            bestEntry = entry;
+          }
+        }
+      }
+      return bestEntry;
+    };
+
+    if (preferredCluster && preferredCluster.pieceIds.length > 0) {
+      const idSet = new Set(preferredCluster.pieceIds);
+      // When outside, strictly ignore interior props/floors first so outside walls/roofs/doors always win
+      if (!heroIsInside) {
+        const exteriorHit = searchEntries(idSet, true);
+        if (exteriorHit) return exteriorHit;
+      }
+      const anyClusterHit = searchEntries(idSet, false);
+      if (anyClusterHit) return anyClusterHit;
+    }
+
+    if (!heroIsInside) {
+      const exteriorGlobal = searchEntries(null, true);
+      if (exteriorGlobal) return exteriorGlobal;
+    }
+
+    return searchEntries(null, false);
+  }
+
+  public targetBuildingInFront(heroX: number, heroY: number, heroZ: number, heroYaw: number): boolean {
+    const cluster = this.findClusterInFrontOfHero(heroX, heroY, heroZ, heroYaw);
+    if (cluster) {
+      return this.selectBuildingCluster(cluster.id, true);
+    }
+    const facingPiece = this.findPieceInFrontOfHero(heroX, heroY, heroZ, heroYaw);
+    if (facingPiece) {
+      return this.selectPieceForPainting(facingPiece.piece.id, true);
+    }
+    this.cb.onToast?.('Walk closer or face toward a village building');
+    return false;
+  }
+
+  public cyclePieceInCluster(dir: 1 | -1): void {
+    const extId =
+      (this.selectedClusterId && this.externalBuildings.has(this.selectedClusterId)
+        ? this.selectedClusterId
+        : null) ??
+      (this.selectedExternalId
+        ? this.externalTargets.get(this.selectedExternalId)?.buildingId ?? null
+        : null);
+    if (extId) {
+      const rec = this.externalBuildings.get(extId)!;
+      if (rec.partIds.length === 0) return;
+      const curIdx = this.selectedExternalId ? rec.partIds.indexOf(this.selectedExternalId) : -1;
+      let nextIdx = curIdx + dir;
+      if (nextIdx < 0) nextIdx = rec.partIds.length - 1;
+      if (nextIdx >= rec.partIds.length) nextIdx = 0;
+      const nextPartId = rec.partIds[nextIdx];
+      this.selectExternalArchTarget(nextPartId, false);
+      const target = this.externalTargets.get(nextPartId);
+      this.cb.onToast?.(`${target?.partLabel ?? 'Part'} (${nextIdx + 1}/${rec.partIds.length})`);
+      return;
+    }
+
+    let cluster: PlayerCottageCluster | undefined;
+    if (this.selectedClusterId) {
+      cluster = this.clusters.find((c) => c.id === this.selectedClusterId);
+    }
+    if (!cluster && this.selectedPaintId) {
+      cluster = this.clusters.find((c) => c.pieceIds.includes(this.selectedPaintId!));
+    }
+    if (!cluster && this.clusters.length > 0) {
+      cluster = this.clusters[0];
+    }
+    if (!cluster || cluster.pieceIds.length === 0) return;
+
+    let curIdx = this.selectedPaintId ? cluster.pieceIds.indexOf(this.selectedPaintId) : -1;
+    let nextIdx = curIdx + dir;
+    if (nextIdx < 0) nextIdx = cluster.pieceIds.length - 1;
+    if (nextIdx >= cluster.pieceIds.length) nextIdx = 0;
+
+    const nextId = cluster.pieceIds[nextIdx];
+    this.selectPieceForPainting(nextId, false);
+    const entry = this.entries.get(nextId);
+    const label = entry ? (COTTAGE_PIECE_BY_ID[entry.piece.pieceId]?.label ?? 'Piece') : 'Piece';
+    this.cb.onToast?.(`${label} (${nextIdx + 1}/${cluster.pieceIds.length})`);
+  }
+
+  public applyMaterialToSelected(): void {
+    if (this.selectedExternalId && this.externalTargets.has(this.selectedExternalId)) {
+      const target = this.externalTargets.get(this.selectedExternalId)!;
+      this.applyExternalMaterialAndTreatment(
+        target,
+        this.selectedMaterial,
+        this.activeSurfaceTreatment,
+        true
+      );
+      AudioEngine.playSound('chime');
+      this.cb.onToast?.(
+        `Painted ${target.buildingName} · ${target.partLabel} with ${this.selectedMaterial}`
+      );
+      this.emitHud();
+      return;
+    }
+
+    if (!this.selectedPaintId || !this.entries.has(this.selectedPaintId)) {
+      this.cb.onToast?.('Select a wall, roof, or piece first');
+      return;
+    }
+    const entry = this.entries.get(this.selectedPaintId)!;
+    entry.piece.material = this.selectedMaterial;
+    entry.piece.surfaceTreatment = { ...this.activeSurfaceTreatment };
+    this.rebuildPieceEntry(this.selectedPaintId);
+    this.rebuildStaticBatch();
+    this.saveAll();
+    AudioEngine.playSound('chime');
+    const label = COTTAGE_PIECE_BY_ID[entry.piece.pieceId]?.label ?? 'Piece';
+    this.cb.onToast?.(`Painted ${label} with ${this.selectedMaterial}`);
+    this.emitHud();
+  }
+
+  public openBuilderAtBuildingInFront(
+    heroX: number,
+    heroY: number,
+    heroZ: number,
+    heroYaw: number,
+    camYaw?: number
+  ): boolean {
+    const resolvedCamYaw = camYaw ?? Math.atan2(-Math.sin(heroYaw), -Math.cos(heroYaw));
+
+    const wasActive = this.active;
+    this.setActive(true, heroX, heroZ, resolvedCamYaw, heroY);
+    if (wasActive) {
+      this.buildCamYaw = resolvedCamYaw;
+      this.birdEyeYaw = resolvedCamYaw;
+    }
+    // Never auto-detect or pre-select any building on entry; user clicks/taps their chosen target directly
+    this.selectedClusterId = null;
+    this.selectedPaintId = null;
+    this.selectedExternalId = null;
+    this.setPaintMode(true);
+    this.focusOnPoint(
+      heroX + Math.sin(heroYaw) * 2.5,
+      heroY + 1.5,
+      heroZ + Math.cos(heroYaw) * 2.5,
+      10.5
+    );
+
+    this.cb.onToast?.('Paint Mode ON');
+    this.emitHud();
+    return true;
+  }
+
+  public openSelectMode(
+    heroX: number,
+    heroY: number,
+    heroZ: number,
+    heroYaw: number,
+    camYaw?: number
+  ): boolean {
+    const resolvedCamYaw = camYaw ?? Math.atan2(-Math.sin(heroYaw), -Math.cos(heroYaw));
+
+    const wasActive = this.active;
+    this.setActive(true, heroX, heroZ, resolvedCamYaw, heroY);
+    if (wasActive) {
+      this.buildCamYaw = resolvedCamYaw;
+      this.birdEyeYaw = resolvedCamYaw;
+    }
+    // Never auto-detect or pre-select any building on entry; player sees selection only after clicking a target
+    this.selectedClusterId = null;
+    this.selectedPaintId = null;
+    this.selectedExternalId = null;
+    this.setNavigateMode(true);
+    this.focusOnPoint(
+      heroX + Math.sin(heroYaw) * 2.5,
+      heroY + 1.5,
+      heroZ + Math.cos(heroYaw) * 2.5,
+      10.5
+    );
+
+    this.cb.onToast?.('Select Mode ON');
+    this.emitHud();
+    return true;
+  }
+
+  public trySelectBuildingAtNdc(
+    ndcX: number,
+    ndcY: number,
+    camera: THREE.Camera,
+    camYaw?: number
+  ): boolean {
+    if (this.proxyMeshes.length === 0 && this.externalPickMeshes.length === 0) return false;
+    const prevProxyVisible = this.proxyGroup.visible;
+    this.proxyGroup.visible = true;
+    this.rootGroup.updateMatrixWorld(true);
+
+    const hit = this.pickTargetAtRay(ndcX, ndcY, camera);
+    if (!hit) {
+      this.proxyGroup.visible = prevProxyVisible;
+      return false;
+    }
+
+    if (hit.kind === 'external') {
+      const target = this.externalTargets.get(hit.id);
+      if (!target) {
+        this.proxyGroup.visible = prevProxyVisible;
+        return false;
+      }
+      if (!this.active) {
+        this.active = true;
+        this.proxyGroup.visible = true;
+        this.detachedCam = true;
+        this.copyMode = false;
+        this.removeMode = false;
+        this.resizeMode = false;
+        this.moveMode = false;
+        this.paintMode = false;
+        this.hoveredCopyId = null;
+        this.copyOutline.visible = false;
+        if (camYaw !== undefined) {
+          this.buildCamYaw = camYaw;
+          this.birdEyeYaw = camYaw;
+        }
+      }
+      this.setNavigateMode(true);
+      this.selectExternalArchTarget(hit.id, true);
+      AudioEngine.playSound('sparkle');
+      this.cb.onToast?.(`${target.buildingName} · ${target.partLabel} selected — press Paint [P]`);
+      this.emitHud();
+      return true;
+    }
+
+    const hitId = hit.id;
+    if (!this.entries.has(hitId)) {
+      this.proxyGroup.visible = prevProxyVisible;
+      return false;
+    }
+
+    const entry = this.entries.get(hitId)!;
+    const cluster = this.clusters.find((c) => c.pieceIds.includes(hitId)) ?? null;
+
+    if (!this.active) {
+      this.active = true;
+      this.proxyGroup.visible = true;
+      this.detachedCam = true;
+      this.copyMode = false;
+      this.removeMode = false;
+      this.resizeMode = false;
+      this.moveMode = false;
+      this.paintMode = false;
+      this.hoveredCopyId = null;
+      this.copyOutline.visible = false;
+      if (camYaw !== undefined) {
+        this.buildCamYaw = camYaw;
+        this.birdEyeYaw = camYaw;
+      }
+    }
+
+    this.setNavigateMode(true);
+    if (cluster) {
+      this.selectedClusterId = cluster.id;
+      const spanX = Math.max(2.5, cluster.maxX - cluster.minX);
+      const spanZ = Math.max(2.5, cluster.maxZ - cluster.minZ);
+      const rad = Math.hypot(spanX, spanZ) * 0.5;
+      const targetDist = THREE.MathUtils.clamp(rad * 2.0 + 5.0, 8.5, 22.0);
+      this.focusOnPoint(cluster.centerX, cluster.floorY + 1.8, cluster.centerZ, targetDist);
+    } else {
+      this.focusOnPiece(entry);
+    }
+    this.selectPieceForPainting(hitId, false);
+
+    AudioEngine.playSound('sparkle');
+    const pieceLabel = COTTAGE_PIECE_BY_ID[entry.piece.pieceId]?.label ?? 'Piece';
+    const title = cluster ? cluster.name : pieceLabel;
+    this.cb.onToast?.(`${title} · ${pieceLabel} selected — press Brush [P] to paint`);
+    this.emitHud();
+    return true;
+  }
+
+  public focusOnPiece(entry: PlacedEntry): void {
+    const [wx, wy, wz] = entry.piece.worldPos;
+    const def = COTTAGE_PIECE_BY_ID[entry.piece.pieceId];
+    const h = def ? def.footprint[1] * 0.5 : 1.2;
+    this.focusOnPoint(wx, wy + h, wz, 10.5);
+  }
+
+  public focusOnPoint(targetX: number, targetY: number, targetZ: number, targetDist = 12.0): void {
+    const gy = this.cb.sampleGroundY(targetX, targetZ);
+    this.buildCamHeightOffset = THREE.MathUtils.clamp(targetY - gy, 0.5, 6.5);
+    this.buildCamTarget.set(targetX, gy + this.buildCamHeightOffset, targetZ);
+    this.birdEyeTargetX = targetX;
+    this.birdEyeTargetZ = targetZ;
+    this.buildCamDistance = targetDist;
+    this.buildCamPitch = 0.52;
+    this.detachedCam = true;
+  }
+
+  public setSurfaceTreatment(patch: Partial<PieceSurfaceTreatment>, applyToSelected = true): void {
+    this.activeSurfaceTreatment = {
+      ...this.activeSurfaceTreatment,
+      ...patch,
+    };
+    if (applyToSelected) {
+      if (this.selectedExternalId && this.externalTargets.has(this.selectedExternalId)) {
+        const target = this.externalTargets.get(this.selectedExternalId)!;
+        this.applyExternalMaterialAndTreatment(
+          target,
+          target.material,
+          this.activeSurfaceTreatment,
+          true
+        );
+      } else {
+        const targetId = this.selectedPaintId ?? this.selectedMoveId ?? this.selectedRoofId;
+        if (targetId && this.entries.has(targetId)) {
+          const entry = this.entries.get(targetId)!;
+          entry.piece.surfaceTreatment = { ...this.activeSurfaceTreatment };
+          this.rebuildPieceEntry(targetId);
+          this.rebuildStaticBatch();
+          this.saveAll();
+        }
+      }
+    }
+    this.emitHud();
+  }
+
+  public applySurfaceTreatmentToCluster(): void {
+    const extBuildingId =
+      (this.selectedClusterId && this.externalBuildings.has(this.selectedClusterId)
+        ? this.selectedClusterId
+        : null) ??
+      (this.selectedExternalId
+        ? this.externalTargets.get(this.selectedExternalId)?.buildingId ?? null
+        : null);
+    if (extBuildingId) {
+      const rec = this.externalBuildings.get(extBuildingId)!;
+      let count = 0;
+      for (const tid of rec.partIds) {
+        const t = this.externalTargets.get(tid);
+        if (t && (t.isExterior || t.role === 'wall' || t.role === 'roof' || t.role === 'stone' || t.role === 'trim')) {
+          this.applyExternalMaterialAndTreatment(
+            t,
+            this.selectedMaterial,
+            this.activeSurfaceTreatment,
+            true
+          );
+          count++;
+        }
+      }
+      if (count > 0) {
+        AudioEngine.playSound('chime');
+        this.cb.onToast?.(`Applied ${this.selectedMaterial} & surface finish to ${rec.name}`);
+        this.emitHud();
+        return;
+      }
+    }
+
+    const targetId = this.selectedPaintId ?? this.selectedMoveId ?? this.selectedRoofId;
+    let cluster: PlayerCottageCluster | undefined;
+    if (targetId) {
+      cluster = this.clusters.find((c) => c.pieceIds.includes(targetId));
+    }
+    if (!cluster && this.selectedClusterId) {
+      cluster = this.clusters.find((c) => c.id === this.selectedClusterId);
+    }
+    if (!cluster && this.clusters.length > 0) {
+      cluster = this.clusters[0];
+    }
+    if (!cluster) {
+      this.cb.onToast?.('Select a building or structure first');
+      return;
+    }
+    for (const pid of cluster.pieceIds) {
+      const entry = this.entries.get(pid);
+      if (entry) {
+        const def = COTTAGE_PIECE_BY_ID[entry.piece.pieceId];
+        if (def && (def.isPerimeter || def.isRoof || def.category === 'structure' || def.category === 'roofs')) {
+          entry.piece.material = this.selectedMaterial;
+        }
+        entry.piece.surfaceTreatment = { ...this.activeSurfaceTreatment };
+        this.rebuildPieceEntry(pid);
+      }
+    }
+    this.rebuildStaticBatch();
+    this.saveAll();
+    AudioEngine.playSound('chime');
+    this.cb.onToast?.(`Applied ${this.selectedMaterial} & surface finish to ${cluster.name}`);
+    this.emitHud();
+  }
+
+  public stepSelectedPieceScale(delta: number): void {
+    const targetId = this.selectedMoveId ?? this.selectedRoofId ?? this.selectedPaintId;
+    if (!targetId || !this.entries.has(targetId)) {
+      this.cb.onToast?.('Select a piece (Move, Roof, or Paint) to scale');
+      return;
+    }
+    const entry = this.entries.get(targetId)!;
+    const curScale = entry.piece.scale || 1;
+    const nextScale = Math.min(2.5, Math.max(0.5, Math.round((curScale + delta) * 10) / 10));
+    entry.piece.scale = nextScale;
+    this.rebuildPieceEntry(targetId);
+    this.rebuildStaticBatch();
+    this.saveAll();
+    AudioEngine.playSound('step');
     this.emitHud();
   }
 
@@ -1392,7 +2794,13 @@ export class PlayerBuildingRuntime {
 
   public selectCategory(cat: CottagePieceCategory): void {
     this.selectedCategory = cat;
+    this.activeSurfaceBrush = null;
+    this.brushHoverRing.visible = false;
     this.navigateMode = false;
+    this.paintMode = false;
+    this.selectedPaintId = null;
+    this.selectedExternalId = null;
+    this.paintOutline.visible = false;
     this.moveMode = false;
     this.selectedMoveId = null;
     this.moveGizmoGroup.visible = false;
@@ -1412,7 +2820,12 @@ export class PlayerBuildingRuntime {
     if (!def) return;
     this.selectedPieceId = pieceId;
     this.selectedCategory = def.category;
+    this.activeSurfaceBrush = null;
+    this.brushHoverRing.visible = false;
     this.navigateMode = false;
+    this.paintMode = false;
+    this.selectedPaintId = null;
+    this.selectedExternalId = null;
     this.removeMode = false;
     this.copyMode = false;
     this.resizeMode = false;
@@ -1426,8 +2839,8 @@ export class PlayerBuildingRuntime {
     this.hoveredCopyId = null;
     this.removeOutline.visible = false;
     this.copyOutline.visible = false;
-    // Clear active roof resize handles when switching to walls, yard pieces, or dormers so roof-slope placement is unobstructed
-    if (!this.isResizableRoof(pieceId) || this.isRoofAttachmentPiece(pieceId)) {
+    this.paintOutline.visible = false;
+    if (!this.isResizableRoof(pieceId) || this.isRoofAttachmentPiece(pieceId) || def.category === 'elements') {
       this.selectedRoofId = null;
       this.resizeHandlesGroup.visible = false;
     }
@@ -1445,11 +2858,15 @@ export class PlayerBuildingRuntime {
   }
 
   public selectMaterial(mat: BuildingMaterialId): void {
+    const isInspectingOrPainting =
+      this.paintMode || this.navigateMode || this.selectedPaintId !== null || this.selectedExternalId !== null;
     const def = COTTAGE_PIECE_BY_ID[this.selectedPieceId];
-    if (!def) return;
-    if (!def.allowedMaterials.includes(mat)) return;
+    if (!isInspectingOrPainting) {
+      if (!def) return;
+      if (!def.allowedMaterials.includes(mat)) return;
+    }
     this.selectedMaterial = mat;
-    if (this.active) {
+    if (this.active && !this.paintMode && !this.navigateMode && !this.removeMode && !this.copyMode && !this.resizeMode && !this.moveMode) {
       this.ensureGhostMesh(true);
     }
     this.emitHud();
@@ -1543,6 +2960,7 @@ export class PlayerBuildingRuntime {
   }
 
   private isResizableRoof(pieceId: CottagePieceId): boolean {
+    if (COTTAGE_PIECE_BY_ID[pieceId]?.category === 'elements') return true;
     return (
       pieceId === 'mossyThatchRoof' ||
       pieceId === 'scallopedSlateRoof' ||
@@ -1567,6 +2985,9 @@ export class PlayerBuildingRuntime {
     isSquare: boolean;
     isCentered: boolean;
   } {
+    if (COTTAGE_PIECE_BY_ID[pieceId]?.category === 'elements') {
+      return { minW: 0.25, maxW: 9.0, minL: 0.06, maxL: 1.2, minH: 0.12, maxH: 5.5, isRadial: false, isSquare: false, isCentered: true };
+    }
     switch (pieceId) {
       case 'eyebrowDormer':
         return { minW: 0.75, maxW: 4.2, minL: 0.9, maxL: 5.0, minH: 0.75, maxH: 3.6, isRadial: false, isSquare: false, isCentered: true };
@@ -1619,6 +3040,10 @@ export class PlayerBuildingRuntime {
         height: piece.customDimensions.height,
       };
     }
+    const def = COTTAGE_PIECE_BY_ID[piece.pieceId];
+    if (def && def.category === 'elements') {
+      return { width: def.footprint[0], length: def.footprint[2], height: def.footprint[1] };
+    }
     if (piece.pieceId === 'cottageTurret') {
       const h = piece.attachedToRoofId || (piece.roofDropDepth ?? 0) > 0.05 ? 1.95 : 3.05;
       return { width: 2.3, length: 2.3, height: h };
@@ -1645,6 +3070,562 @@ export class PlayerBuildingRuntime {
       return { width: 2.35, length: 2.24, height: 1.52 };
     }
     return { width: 2.35, length: 2.24, height: 1.48 };
+  }
+
+  private getActiveElementEntry(): PlacedEntry | null {
+    const candidateIds = [this.selectedMoveId, this.selectedRoofId, this.selectedPaintId];
+    for (const id of candidateIds) {
+      if (!id) continue;
+      const e = this.entries.get(id);
+      if (e && COTTAGE_PIECE_BY_ID[e.piece.pieceId]?.category === 'elements') {
+        return e;
+      }
+    }
+    return null;
+  }
+
+  public setElementParams(
+    patch: Partial<{
+      width: number;
+      height: number;
+      length: number;
+      depthOffset: number;
+      flipElement: boolean;
+      beamThickness: number;
+    }>
+  ): void {
+    const entry = this.getActiveElementEntry();
+    if (entry) {
+      const snapBefore: PlayerBuiltPiece = {
+        ...entry.piece,
+        worldPos: [...entry.piece.worldPos],
+        customDimensions: entry.piece.customDimensions ? { ...entry.piece.customDimensions } : undefined,
+      };
+      const cur = this.getRoofDims(entry.piece);
+      const nextW = THREE.MathUtils.clamp(Number((patch.width ?? cur.width).toFixed(2)), 0.25, 9.0);
+      const nextH = THREE.MathUtils.clamp(Number((patch.height ?? cur.height).toFixed(2)), 0.12, 5.5);
+      const nextL = THREE.MathUtils.clamp(Number((patch.length ?? cur.length).toFixed(2)), 0.06, 1.2);
+      entry.piece.customDimensions = { width: nextW, length: nextL, height: nextH };
+      if (patch.depthOffset !== undefined) {
+        entry.piece.depthOffset = THREE.MathUtils.clamp(Number(patch.depthOffset.toFixed(3)), -0.22, 0.28);
+      }
+      if (patch.flipElement !== undefined) {
+        entry.piece.flipElement = patch.flipElement;
+      }
+      if (patch.beamThickness !== undefined) {
+        entry.piece.beamThickness = THREE.MathUtils.clamp(Number(patch.beamThickness.toFixed(3)), 0.08, 0.42);
+      }
+      this.undoStack.push({ type: 'modify', piece: snapBefore });
+      if (this.undoStack.length > 40) this.undoStack.shift();
+      this.rebuildPieceEntry(entry.piece.id);
+      this.rebuildStaticBatch();
+      this.updateResizeHandles();
+      this.updateMoveGizmo();
+      this.saveAll();
+      this.emitHud();
+      return;
+    }
+
+    const def = COTTAGE_PIECE_BY_ID[this.selectedPieceId];
+    if (patch.width !== undefined || patch.height !== undefined || patch.length !== undefined) {
+      const base = this.activeCustomDimensions ?? {
+        width: def?.footprint[0] ?? 2.0,
+        height: def?.footprint[1] ?? 1.8,
+        length: def?.footprint[2] ?? 0.16,
+      };
+      this.activeCustomDimensions = {
+        width: THREE.MathUtils.clamp(Number((patch.width ?? base.width).toFixed(2)), 0.25, 9.0),
+        height: THREE.MathUtils.clamp(Number((patch.height ?? base.height).toFixed(2)), 0.12, 5.5),
+        length: THREE.MathUtils.clamp(Number((patch.length ?? base.length).toFixed(2)), 0.06, 1.2),
+      };
+    }
+    if (patch.depthOffset !== undefined) {
+      this.previewDepthOffset = THREE.MathUtils.clamp(Number(patch.depthOffset.toFixed(3)), -0.22, 0.28);
+    }
+    if (patch.flipElement !== undefined) {
+      this.previewFlipElement = patch.flipElement;
+    }
+    if (patch.beamThickness !== undefined) {
+      this.previewBeamThickness = THREE.MathUtils.clamp(Number(patch.beamThickness.toFixed(3)), 0.08, 0.42);
+    }
+    if (this.active && !this.activeSurfaceBrush) {
+      this.ensureGhostMesh(true);
+    }
+    this.emitHud();
+  }
+
+  public toggleFlipElement(): void {
+    const entry = this.getActiveElementEntry();
+    const curFlip = entry ? Boolean(entry.piece.flipElement) : this.previewFlipElement;
+    this.setElementParams({ flipElement: !curFlip });
+    AudioEngine.playSound('step');
+  }
+
+  public autoFitSelectedElement(): void {
+    const entry = this.getActiveElementEntry();
+    if (!entry) {
+      this.cb.onToast?.('Place or select a beam, brace, or trim element first.');
+      return;
+    }
+    const dims = this.getRoofDims(entry.piece);
+    const rotRad = (entry.piece.rotationDeg * Math.PI) / 180;
+    const outX = Math.sin(rotRad);
+    const outZ = Math.cos(rotRad);
+    const center = new THREE.Vector3(
+      entry.piece.worldPos[0] + outX * 0.65,
+      entry.piece.worldPos[1] + dims.height * 0.5,
+      entry.piece.worldPos[2] + outZ * 0.65
+    );
+    const dir = new THREE.Vector3(-outX, 0, -outZ).normalize();
+    _raycaster.set(center, dir);
+    const targets: THREE.Object3D[] = [
+      ...this.proxyMeshes.filter((p) => p.userData.playerBuiltPieceId !== entry.piece.id),
+      ...this.externalPickMeshes.filter((m) => this.isObjectChainVisible(m)),
+    ];
+    const hits = _raycaster.intersectObjects(targets, false);
+    if (hits.length === 0 || hits[0].distance > 3.2) {
+      this.cb.onToast?.('Move element near a wall to auto-fit it to that bay.');
+      return;
+    }
+
+    const hit = hits[0];
+    const snapBefore: PlayerBuiltPiece = {
+      ...entry.piece,
+      worldPos: [...entry.piece.worldPos],
+      customDimensions: entry.piece.customDimensions ? { ...entry.piece.customDimensions } : undefined,
+    };
+
+    const pid = hit.object.userData.playerBuiltPieceId as string | undefined;
+    const extId = hit.object.userData.externalArchTargetId as string | undefined;
+
+    let wallW = dims.width;
+    let wallH = dims.height;
+    let targetCenterY = entry.piece.worldPos[1] + dims.height * 0.5;
+    let wallName = 'wall bay';
+
+    if (pid && this.entries.has(pid)) {
+      const host = this.entries.get(pid)!;
+      const hDef = COTTAGE_PIECE_BY_ID[host.piece.pieceId];
+      const hDims = host.piece.customDimensions;
+      wallW = hDims ? hDims.width : hDef?.footprint[0] ?? 2.05;
+      wallH = hDims ? hDims.height : hDef?.footprint[1] ?? 2.15;
+      targetCenterY = host.piece.worldPos[1] + wallH * 0.5;
+      wallName = hDef?.shortLabel ?? 'cottage wall';
+    } else if (extId && this.externalTargets.has(extId)) {
+      const ext = this.externalTargets.get(extId)!;
+      wallName = `${ext.buildingName} ${ext.partLabel}`;
+      hit.object.updateWorldMatrix(true, false);
+      _tmpBox.setFromObject(hit.object);
+      const size = _tmpBox.getSize(_tmpVec);
+      const boxCenter = _tmpBox.getCenter(_hitPoint);
+      const horizSpan = Math.abs(dir.x) > Math.abs(dir.z) ? size.z : size.x;
+      wallW = THREE.MathUtils.clamp(Number(horizSpan.toFixed(2)), 1.1, 4.2);
+      wallH = THREE.MathUtils.clamp(Number(size.y.toFixed(2)), 1.0, 3.6);
+      targetCenterY = boxCenter.y;
+    }
+
+    const pidElem = entry.piece.pieceId;
+    const keepSlimH =
+      pidElem === 'wallBeamHorizontal' ||
+      pidElem === 'windowLedgeSill' ||
+      pidElem === 'scallopedEaveTrim' ||
+      pidElem === 'ironWallStrap' ||
+      pidElem === 'logEndBracket';
+    const keepSlimW =
+      pidElem === 'wallBeamVertical' ||
+      pidElem === 'stoneCornerQuoin' ||
+      pidElem === 'roofRidgeFinial' ||
+      pidElem === 'logEndBracket';
+
+    const newW = keepSlimW ? dims.width : THREE.MathUtils.clamp(Number(wallW.toFixed(2)), 0.35, 6.0);
+    const newH = keepSlimH ? dims.height : THREE.MathUtils.clamp(Number(wallH.toFixed(2)), 0.25, 4.5);
+
+    entry.piece.customDimensions = {
+      width: newW,
+      height: newH,
+      length: dims.length,
+    };
+    const surfPt = hit.point;
+    const hitNorm = hit.face
+      ? hit.face.normal.clone().transformDirection(hit.object.matrixWorld).normalize()
+      : new THREE.Vector3(outX, 0, outZ);
+    if (hitNorm.dot(dir) > 0) hitNorm.negate();
+
+    entry.piece.worldPos = [
+      Number((surfPt.x + hitNorm.x * 0.015).toFixed(3)),
+      Number((keepSlimH ? entry.piece.worldPos[1] : targetCenterY - newH * 0.5).toFixed(3)),
+      Number((surfPt.z + hitNorm.z * 0.015).toFixed(3)),
+    ];
+    entry.piece.rotationDeg = Number(((Math.atan2(hitNorm.x, hitNorm.z) * 180) / Math.PI).toFixed(1));
+
+    this.undoStack.push({ type: 'modify', piece: snapBefore });
+    if (this.undoStack.length > 40) this.undoStack.shift();
+    this.rebuildPieceEntry(entry.piece.id);
+    this.rebuildStaticBatch();
+    this.updateResizeHandles();
+    this.updateMoveGizmo();
+    this.saveAll();
+    this.emitHud();
+    AudioEngine.playSound('whoosh');
+    this.cb.onToast?.(`Fitted to ${wallName} (${newW.toFixed(1)}×${newH.toFixed(1)}m)`);
+  }
+
+  public registerGroundTargets(objs: THREE.Object3D[]): void {
+    this.groundPickTargets = objs.filter(Boolean);
+  }
+
+  public setSurfaceBrush(kind: SurfaceBrushKind | null): void {
+    if (this.activeSurfaceBrush === kind) return;
+    this.activeSurfaceBrush = kind;
+    this.activeBrushStroke = null;
+    if (kind !== null) {
+      this.navigateMode = false;
+      this.paintMode = false;
+      this.removeMode = false;
+      this.copyMode = false;
+      this.resizeMode = false;
+      this.moveMode = false;
+      this.selectedRoofId = null;
+      this.selectedMoveId = null;
+      this.resizeHandlesGroup.visible = false;
+      this.moveGizmoGroup.visible = false;
+      this.removeOutline.visible = false;
+      this.copyOutline.visible = false;
+      this.paintOutline.visible = false;
+      if (this.ghostGroup) this.ghostGroup.visible = false;
+      this.alignRing.visible = false;
+      const labels: Record<SurfaceBrushKind, string> = {
+        moss: 'Moss Clumps Brush ON — drag across walls or stonework',
+        ivy: 'Climbing Ivy Brush ON — drag vines along walls',
+        weeds: 'Crevice Weeds Brush ON — paint grass & cobble weeds',
+        crack: '3D Cracks Brush ON — draw fractured wall fissures',
+        chip: 'Chipped Stone Brush ON — dab gouges onto surfaces',
+        erase: 'Detail Eraser ON — drag over moss, ivy, weeds, cracks or chips',
+      };
+      this.cb.onToast?.(labels[kind]);
+    } else {
+      this.brushHoverRing.visible = false;
+      if (this.active && !this.navigateMode && !this.removeMode && !this.copyMode && !this.resizeMode && !this.moveMode && !this.paintMode) {
+        this.ensureGhostMesh();
+      }
+    }
+    this.emitHud();
+  }
+
+  public setSurfaceBrushSettings(
+    patch: Partial<{ size: number; density: number; creviceLock: boolean }>
+  ): void {
+    if (patch.size !== undefined) {
+      this.surfaceBrushSize = THREE.MathUtils.clamp(Number(patch.size.toFixed(2)), 0.18, 1.8);
+    }
+    if (patch.density !== undefined) {
+      this.surfaceBrushDensity = THREE.MathUtils.clamp(Number(patch.density.toFixed(2)), 0.25, 1.5);
+    }
+    if (patch.creviceLock !== undefined) {
+      this.surfaceBrushCreviceLock = patch.creviceLock;
+    }
+    this.emitHud();
+  }
+
+  public clearSurfaceDetails(): void {
+    if (this.surfaceStrokes.length === 0) return;
+    this.undoStack.push({
+      type: 'removeStrokes',
+      strokes: this.surfaceStrokes.map((s) => ({
+        ...s,
+        points: s.points.map((p) => ({ pos: [...p.pos], normal: [...p.normal], seed: p.seed, size: p.size })),
+      })),
+    });
+    if (this.undoStack.length > 40) this.undoStack.shift();
+    this.strokeMeshes.forEach((grp) => {
+      this.surfaceDetailsGroup.remove(grp);
+      disposeObject3D(grp);
+    });
+    this.strokeMeshes.clear();
+    this.surfaceStrokes = [];
+    persistSavedSurfaceStrokes(this.storageSubKey, this.surfaceStrokes);
+    AudioEngine.playSound('step');
+    this.emitHud();
+    this.cb.onToast?.('Cleared surface moss, ivy, weeds & cracks');
+  }
+
+  private spawnStrokeMesh(stroke: SurfaceDetailStroke): void {
+    const existing = this.strokeMeshes.get(stroke.id);
+    if (existing) {
+      this.surfaceDetailsGroup.remove(existing);
+      disposeObject3D(existing);
+      this.strokeMeshes.delete(stroke.id);
+    }
+    if (stroke.points.length === 0) return;
+    const grp = buildSurfaceDetailStrokeMesh(stroke);
+    this.surfaceDetailsGroup.add(grp);
+    this.strokeMeshes.set(stroke.id, grp);
+  }
+
+  private rayIntersectTerrainExact(
+    ray: THREE.Ray,
+    maxDist = 64
+  ): { point: THREE.Vector3; normal: THREE.Vector3; dist: number } | null {
+    if (ray.direction.y > -0.02 && ray.origin.y > this.cb.sampleGroundY(ray.origin.x, ray.origin.z) + 0.5) {
+      // Looking nearly parallel or upward above terrain
+      _groundPlane.set(new THREE.Vector3(0, 1, 0), -this.buildCamTarget.y);
+      const planeHit = ray.intersectPlane(_groundPlane, _hitPoint);
+      if (!planeHit) return null;
+      const dist = planeHit.distanceTo(ray.origin);
+      if (dist > maxDist) return null;
+    }
+
+    const steps = 28;
+    const stepLen = maxDist / steps;
+    let prevT = 0;
+    let prevDiff = ray.origin.y - this.cb.sampleGroundY(ray.origin.x, ray.origin.z);
+    for (let i = 1; i <= steps; i++) {
+      const t = i * stepLen;
+      const px = ray.origin.x + ray.direction.x * t;
+      const pz = ray.origin.z + ray.direction.z * t;
+      const py = ray.origin.y + ray.direction.y * t;
+      const diff = py - this.cb.sampleGroundY(px, pz);
+      if (diff <= 0 && prevDiff > 0) {
+        // Binary refine between prevT and t
+        let lo = prevT;
+        let hi = t;
+        for (let b = 0; b < 5; b++) {
+          const mid = (lo + hi) * 0.5;
+          const mx = ray.origin.x + ray.direction.x * mid;
+          const mz = ray.origin.z + ray.direction.z * mid;
+          const my = ray.origin.y + ray.direction.y * mid;
+          if (my - this.cb.sampleGroundY(mx, mz) > 0) {
+            lo = mid;
+          } else {
+            hi = mid;
+          }
+        }
+        const hitT = (lo + hi) * 0.5;
+        const hx = ray.origin.x + ray.direction.x * hitT;
+        const hz = ray.origin.z + ray.direction.z * hitT;
+        const hy = this.cb.sampleGroundY(hx, hz);
+        const hL = this.cb.sampleGroundY(hx - 0.14, hz);
+        const hR = this.cb.sampleGroundY(hx + 0.14, hz);
+        const hD = this.cb.sampleGroundY(hx, hz - 0.14);
+        const hU = this.cb.sampleGroundY(hx, hz + 0.14);
+        const norm = new THREE.Vector3(hL - hR, 0.28, hD - hU).normalize();
+        return { point: new THREE.Vector3(hx, hy, hz), normal: norm, dist: hitT };
+      }
+      prevT = t;
+      prevDiff = diff;
+    }
+    return null;
+  }
+
+  private pickSurfaceBrushHit(
+    ndcX: number,
+    ndcY: number,
+    camera: THREE.Camera
+  ): {
+    point: THREE.Vector3;
+    normal: THREE.Vector3;
+    isGround: boolean;
+    hitMaterialId?: BuildingMaterialId;
+  } | null {
+    _ndcVec.set(ndcX, ndcY);
+    _raycaster.setFromCamera(_ndcVec, camera);
+
+    const meshTargets: THREE.Object3D[] = [];
+    for (let i = 0; i < this.externalPickMeshes.length; i++) {
+      const m = this.externalPickMeshes[i];
+      if (this.isObjectChainVisible(m)) meshTargets.push(m);
+    }
+    this.entries.forEach((e) => {
+      if (e.roofFade >= 0.7) return;
+      if (COTTAGE_PIECE_BY_ID[e.piece.pieceId]?.category === 'elements') {
+        meshTargets.push(e.mesh);
+      } else {
+        meshTargets.push(e.mesh);
+      }
+    });
+
+    let bestMeshHit: {
+      point: THREE.Vector3;
+      normal: THREE.Vector3;
+      dist: number;
+      matId?: BuildingMaterialId;
+    } | null = null;
+
+    if (meshTargets.length > 0) {
+      const hits = _raycaster.intersectObjects(meshTargets, true);
+      for (let i = 0; i < hits.length; i++) {
+        const h = hits[i];
+        if (h.distance > 64) break;
+        if (
+          h.object.userData?.isTransparentGlass ||
+          h.object.userData?.isLanternHalo ||
+          h.object.userData?.isLanternSource
+        ) {
+          continue;
+        }
+        if (!this.isObjectChainVisible(h.object)) continue;
+        const n = h.face
+          ? h.face.normal.clone().transformDirection(h.object.matrixWorld).normalize()
+          : new THREE.Vector3(0, 1, 0);
+        if (n.dot(_raycaster.ray.direction) > 0) n.negate();
+
+        let matId: BuildingMaterialId | undefined;
+        let cur: THREE.Object3D | null = h.object;
+        while (cur) {
+          const extId = cur.userData?.externalArchTargetId as string | undefined;
+          if (extId) {
+            matId = this.externalTargets.get(extId)?.material ?? undefined;
+            break;
+          }
+          if (cur.parent === this.piecesGroup) {
+            this.entries.forEach((e) => {
+              if (e.mesh === cur) matId = e.piece.material;
+            });
+            break;
+          }
+          cur = cur.parent;
+        }
+        bestMeshHit = { point: h.point.clone(), normal: n, dist: h.distance, matId };
+        break;
+      }
+    }
+
+    const terrainHit = this.rayIntersectTerrainExact(_raycaster.ray, 64);
+    if (bestMeshHit && (!terrainHit || bestMeshHit.dist <= terrainHit.dist + 0.08)) {
+      return {
+        point: bestMeshHit.point,
+        normal: bestMeshHit.normal,
+        isGround: bestMeshHit.normal.y > 0.85,
+        hitMaterialId: bestMeshHit.matId,
+      };
+    }
+    if (terrainHit) {
+      return {
+        point: terrainHit.point,
+        normal: terrainHit.normal,
+        isGround: true,
+      };
+    }
+    return null;
+  }
+
+  private sampleCreviceAdjustedPoint(
+    hit: { point: THREE.Vector3; normal: THREE.Vector3; isGround: boolean; hitMaterialId?: BuildingMaterialId },
+    kind: Exclude<SurfaceBrushKind, 'erase'>
+  ): SurfaceDetailPoint | null {
+    const brushR = this.surfaceBrushSize;
+    const baseSeed = Math.floor(
+      Math.abs(hit.point.x * 73856093) ^ Math.abs(hit.point.y * 19349663) ^ Math.abs(hit.point.z * 83492791)
+    ) >>> 0;
+
+    if (kind === 'weeds' && this.surfaceBrushCreviceLock) {
+      if (hit.hitMaterialId) {
+        const checkLum = (px: number, py: number, pz: number): number => {
+          const u = Math.abs(hit.normal.y) > 0.7 ? px / WORLD_TEX_TILE_METERS : (px + pz) / WORLD_TEX_TILE_METERS;
+          const v = Math.abs(hit.normal.y) > 0.7 ? pz / WORLD_TEX_TILE_METERS : py / WORLD_TEX_TILE_METERS;
+          return sampleMaterialBumpLuminance(hit.hitMaterialId!, u, v);
+        };
+        let bestPt = hit.point.clone();
+        let bestLum = checkLum(bestPt.x, bestPt.y, bestPt.z);
+        if (bestLum > 0.44) {
+          const right = new THREE.Vector3();
+          const up = new THREE.Vector3();
+          const ref = Math.abs(hit.normal.y) < 0.85 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
+          right.crossVectors(ref, hit.normal).normalize();
+          up.crossVectors(hit.normal, right).normalize();
+          for (let i = 1; i <= 18; i++) {
+            const ang = i * 2.39996;
+            const r = Math.sqrt(i / 18) * brushR * 0.85;
+            const cand = hit.point
+              .clone()
+              .addScaledVector(right, Math.cos(ang) * r)
+              .addScaledVector(up, Math.sin(ang) * r);
+            const lum = checkLum(cand.x, cand.y, cand.z);
+            if (lum < bestLum) {
+              bestLum = lum;
+              bestPt = cand;
+            }
+          }
+          if (bestLum > 0.48) return null;
+        }
+        return {
+          pos: [Number(bestPt.x.toFixed(3)), Number(bestPt.y.toFixed(3)), Number(bestPt.z.toFixed(3))],
+          normal: [Number(hit.normal.x.toFixed(3)), Number(hit.normal.y.toFixed(3)), Number(hit.normal.z.toFixed(3))],
+          seed: baseSeed,
+          size: Number(brushR.toFixed(3)),
+        };
+      }
+
+      if (hit.isGround) {
+        let bestX = hit.point.x;
+        let bestZ = hit.point.z;
+        let bestFactor = sampleCobbleRoadCreviceFactor(bestX, bestZ);
+        if (bestFactor < 0.34) {
+          for (let i = 1; i <= 22; i++) {
+            const ang = i * 2.39996;
+            const r = Math.sqrt(i / 22) * brushR * 0.92;
+            const cx = hit.point.x + Math.cos(ang) * r;
+            const cz = hit.point.z + Math.sin(ang) * r;
+            const f = sampleCobbleRoadCreviceFactor(cx, cz);
+            if (f > bestFactor) {
+              bestFactor = f;
+              bestX = cx;
+              bestZ = cz;
+            }
+          }
+          if (bestFactor < 0.28) return null;
+        }
+        const bestY = this.cb.sampleGroundY(bestX, bestZ);
+        return {
+          pos: [Number(bestX.toFixed(3)), Number(bestY.toFixed(3)), Number(bestZ.toFixed(3))],
+          normal: [Number(hit.normal.x.toFixed(3)), Number(hit.normal.y.toFixed(3)), Number(hit.normal.z.toFixed(3))],
+          seed: baseSeed,
+          size: Number(brushR.toFixed(3)),
+        };
+      }
+    }
+
+    return {
+      pos: [Number(hit.point.x.toFixed(3)), Number(hit.point.y.toFixed(3)), Number(hit.point.z.toFixed(3))],
+      normal: [Number(hit.normal.x.toFixed(3)), Number(hit.normal.y.toFixed(3)), Number(hit.normal.z.toFixed(3))],
+      seed: baseSeed,
+      size: Number(brushR.toFixed(3)),
+    };
+  }
+
+  private eraseSurfaceDetailsNear(point: THREE.Vector3, radius: number): boolean {
+    const rSq = radius * radius;
+    let changed = false;
+    const nextStrokes: SurfaceDetailStroke[] = [];
+    for (const stroke of this.surfaceStrokes) {
+      const kept = stroke.points.filter((p) => {
+        const dx = p.pos[0] - point.x;
+        const dy = p.pos[1] - point.y;
+        const dz = p.pos[2] - point.z;
+        return dx * dx + dy * dy + dz * dz > rSq;
+      });
+      if (kept.length !== stroke.points.length) {
+        changed = true;
+        if (kept.length > 0) {
+          const updated: SurfaceDetailStroke = { ...stroke, points: kept };
+          nextStrokes.push(updated);
+          this.spawnStrokeMesh(updated);
+        } else {
+          const oldGrp = this.strokeMeshes.get(stroke.id);
+          if (oldGrp) {
+            this.surfaceDetailsGroup.remove(oldGrp);
+            disposeObject3D(oldGrp);
+            this.strokeMeshes.delete(stroke.id);
+          }
+        }
+      } else {
+        nextStrokes.push(stroke);
+      }
+    }
+    if (changed) {
+      this.surfaceStrokes = nextStrokes;
+    }
+    return changed;
   }
 
   private sampleRoofSurfaceLocalY(roofEntry: PlacedEntry, lx: number, lz: number): number {
@@ -1829,10 +3810,11 @@ export class PlayerBuildingRuntime {
     const isGable = entry.piece.pieceId === 'cottageGable';
     const isDormer = entry.piece.pieceId === 'eyebrowDormer' || entry.piece.pieceId === 'roofGableWindow';
     const isPorch = entry.piece.pieceId === 'timberPorchShelter';
+    const isElement = COTTAGE_PIECE_BY_ID[entry.piece.pieceId]?.category === 'elements';
     const isRadial = isConical || isTurret;
     const halfSpan =
       metrics?.halfSpan ??
-      (isConical ? dims.width * 0.52 : isTurret ? dims.width * 0.51 : dims.width * 0.5 + 0.14);
+      (isConical ? dims.width * 0.52 : isTurret ? dims.width * 0.51 : isElement ? dims.width * 0.5 + 0.14 : dims.width * 0.5 + 0.14);
     const halfLen = isRadial ? halfSpan : dims.length * 0.5;
     const peakY = metrics?.peakY ?? dims.height;
     const eaveY = metrics?.eaveY ?? 0.0;
@@ -1848,14 +3830,14 @@ export class PlayerBuildingRuntime {
     const gableCenterZ = (0.22 - dims.length) * 0.5;
     this.resizeOutline.position.set(0, (peakY + eaveY) * 0.5, isGable ? gableCenterZ : 0);
     this.resizeOutline.scale.set(
-      Math.max(0.55, halfSpan * 2),
-      Math.max(0.45, peakY - eaveY + 0.12),
-      Math.max(0.5, isGable ? dims.length + 0.22 : halfLen * 2)
+      Math.max(0.4, halfSpan * 2),
+      Math.max(0.3, peakY - eaveY + 0.1),
+      Math.max(0.24, isGable ? dims.length + 0.22 : halfLen * 2)
     );
 
     const sideHandleY =
-      isTurret || isChimney || isDormer
-        ? Math.max(0.28, (peakY + eaveY) * 0.48)
+      isTurret || isChimney || isDormer || isElement
+        ? Math.max(0.22, (peakY + eaveY) * 0.5)
         : isPorch
         ? Math.max(0.6, eaveY)
         : isGable
@@ -1863,21 +3845,21 @@ export class PlayerBuildingRuntime {
         : eaveY + 0.24;
 
     const handleCoords: Record<RoofHandleKind, [number, number, number, boolean]> = {
-      widthPos: [halfSpan + 0.32, sideHandleY, 0, true],
-      widthNeg: [-halfSpan - 0.32, sideHandleY, 0, true],
+      widthPos: [halfSpan + 0.26, sideHandleY, 0, true],
+      widthNeg: [-halfSpan - 0.26, sideHandleY, 0, true],
       lengthPos: [
         0,
         isDormer || isPorch ? sideHandleY : (peakY + eaveY) * 0.45,
         isGable ? 0.5 : halfLen + 0.32,
-        !isRadial && !isChimney,
+        !isRadial && !isChimney && !isElement,
       ],
       lengthNeg: [
         0,
         isGable ? peakY + 0.14 : isDormer || isPorch ? sideHandleY : (peakY + eaveY) * 0.45,
         isGable ? -dims.length - 0.28 : -halfLen - 0.32,
-        !isRadial && !isChimney,
+        !isRadial && !isChimney && !isElement,
       ],
-      heightPos: [0, peakY + 0.38, isGable && dims.length > 0.7 ? -dims.length * 0.35 : 0, true],
+      heightPos: [0, peakY + 0.34, isGable && dims.length > 0.7 ? -dims.length * 0.35 : 0, true],
     };
 
     for (const pick of this.handlePickMeshes) {
@@ -2353,7 +4335,43 @@ export class PlayerBuildingRuntime {
     ndcY: number,
     camera: THREE.Camera
   ): 'handleDrag' | 'selectRoof' | 'none' {
-    if (!this.active || this.removeMode || this.copyMode || this.navigateMode) return 'none';
+    if (!this.active) return 'none';
+
+    // Freestyle 3D Detail Brush Drag Painting (moss, ivy, crevice weeds, 3D cracks, chips, eraser)
+    if (this.activeSurfaceBrush) {
+      const hit = this.pickSurfaceBrushHit(ndcX, ndcY, camera);
+      if (!hit) return 'none'; // Clicking empty sky/space still lets user drag to orbit!
+      if (this.activeSurfaceBrush === 'erase') {
+        const erased = this.eraseSurfaceDetailsNear(hit.point, this.surfaceBrushSize * 1.15);
+        this.brushDragLastPt.copy(hit.point);
+        this.brushDragLastRebuildAt = performance.now();
+        if (erased) {
+          persistSavedSurfaceStrokes(this.storageSubKey, this.surfaceStrokes);
+          this.emitHud();
+        }
+        return 'handleDrag';
+      }
+      const pt = this.sampleCreviceAdjustedPoint(hit, this.activeSurfaceBrush);
+      const stroke: SurfaceDetailStroke = {
+        id: `sd_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        kind: this.activeSurfaceBrush,
+        points: pt ? [pt] : [],
+        brushRadius: this.surfaceBrushSize,
+        density: this.surfaceBrushDensity,
+        creviceLock: this.surfaceBrushCreviceLock,
+        createdAt: Date.now(),
+      };
+      this.activeBrushStroke = stroke;
+      this.surfaceStrokes.push(stroke);
+      this.brushDragLastPt.copy(hit.point);
+      this.brushDragLastRebuildAt = performance.now();
+      if (stroke.points.length > 0) {
+        this.spawnStrokeMesh(stroke);
+      }
+      return 'handleDrag';
+    }
+
+    if (this.removeMode || this.copyMode || this.navigateMode || this.paintMode) return 'none';
     _ndcVec.set(ndcX, ndcY);
     _raycaster.setFromCamera(_ndcVec, camera);
 
@@ -2504,6 +4522,39 @@ export class PlayerBuildingRuntime {
   }
 
   public updateHandleDrag(ndcX: number, ndcY: number, camera: THREE.Camera): boolean {
+    if (this.activeSurfaceBrush) {
+      const hit = this.pickSurfaceBrushHit(ndcX, ndcY, camera);
+      if (!hit) return true;
+      const stepDist = Math.max(0.11, this.surfaceBrushSize * 0.34);
+      if (hit.point.distanceTo(this.brushDragLastPt) < stepDist) return true;
+      this.brushDragLastPt.copy(hit.point);
+
+      if (this.activeSurfaceBrush === 'erase') {
+        if (this.eraseSurfaceDetailsNear(hit.point, this.surfaceBrushSize * 1.15)) {
+          const now = performance.now();
+          if (now - this.brushDragLastRebuildAt >= 65) {
+            this.brushDragLastRebuildAt = now;
+            persistSavedSurfaceStrokes(this.storageSubKey, this.surfaceStrokes);
+            this.emitHud();
+          }
+        }
+        return true;
+      }
+
+      if (this.activeBrushStroke) {
+        const pt = this.sampleCreviceAdjustedPoint(hit, this.activeBrushStroke.kind);
+        if (pt && this.activeBrushStroke.points.length < 180) {
+          this.activeBrushStroke.points.push(pt);
+          const now = performance.now();
+          if (now - this.brushDragLastRebuildAt >= 55) {
+            this.brushDragLastRebuildAt = now;
+            this.spawnStrokeMesh(this.activeBrushStroke);
+          }
+        }
+      }
+      return true;
+    }
+
     if (this.activeMoveHandle && this.selectedMoveId) {
       const entry = this.entries.get(this.selectedMoveId);
       if (!entry) return false;
@@ -2696,6 +4747,28 @@ export class PlayerBuildingRuntime {
   }
 
   public endHandleDrag(): void {
+    if (this.activeSurfaceBrush) {
+      if (this.activeBrushStroke) {
+        const finalized = this.activeBrushStroke;
+        this.activeBrushStroke = null;
+        if (finalized.points.length === 0) {
+          const idx = this.surfaceStrokes.indexOf(finalized);
+          if (idx >= 0) this.surfaceStrokes.splice(idx, 1);
+          this.cb.onToast?.('No stone/cobble crevices in that spot — aim over cobble joints or disable Crevice-Lock');
+        } else {
+          this.spawnStrokeMesh(finalized);
+          this.undoStack.push({ type: 'addStroke', stroke: finalized });
+          if (this.undoStack.length > 40) this.undoStack.shift();
+          persistSavedSurfaceStrokes(this.storageSubKey, this.surfaceStrokes);
+          AudioEngine.playSound('step');
+        }
+      } else if (this.activeSurfaceBrush === 'erase') {
+        persistSavedSurfaceStrokes(this.storageSubKey, this.surfaceStrokes);
+      }
+      this.emitHud();
+      return;
+    }
+
     if (this.activeMoveHandle) {
       const moveId = this.selectedMoveId;
       const wasRotate = this.activeMoveHandle === 'rotateY';
@@ -3032,6 +5105,9 @@ export class PlayerBuildingRuntime {
           : undefined;
         existing.piece.roofDropDepth = last.piece.roofDropDepth;
         existing.piece.isUpperStory = last.piece.isUpperStory;
+        existing.piece.depthOffset = last.piece.depthOffset;
+        existing.piece.flipElement = last.piece.flipElement;
+        existing.piece.beamThickness = last.piece.beamThickness;
         this.rebuildPieceEntry(existing.piece.id);
         if (existing.piece.pieceId === 'cottageTurret') {
           this.syncAttachedTurretCaps(existing.piece.id);
@@ -3044,6 +5120,26 @@ export class PlayerBuildingRuntime {
         this.recomputeClusters(false);
         AudioEngine.playSound('step');
       }
+    } else if (last.type === 'addStroke') {
+      const idx = this.surfaceStrokes.findIndex((s) => s.id === last.stroke.id);
+      if (idx >= 0) {
+        this.surfaceStrokes.splice(idx, 1);
+      }
+      const grp = this.strokeMeshes.get(last.stroke.id);
+      if (grp) {
+        this.surfaceDetailsGroup.remove(grp);
+        disposeObject3D(grp);
+        this.strokeMeshes.delete(last.stroke.id);
+      }
+      persistSavedSurfaceStrokes(this.storageSubKey, this.surfaceStrokes);
+      AudioEngine.playSound('step');
+    } else if (last.type === 'removeStrokes') {
+      for (const s of last.strokes) {
+        this.surfaceStrokes.push(s);
+        this.spawnStrokeMesh(s);
+      }
+      persistSavedSurfaceStrokes(this.storageSubKey, this.surfaceStrokes);
+      AudioEngine.playSound('chime');
     }
     this.emitHud();
   }
@@ -3057,6 +5153,13 @@ export class PlayerBuildingRuntime {
     });
     this.entries.clear();
     this.proxyMeshes.length = 0;
+    this.strokeMeshes.forEach((grp) => {
+      this.surfaceDetailsGroup.remove(grp);
+      disposeObject3D(grp);
+    });
+    this.strokeMeshes.clear();
+    this.surfaceStrokes = [];
+    persistSavedSurfaceStrokes(this.storageSubKey, this.surfaceStrokes);
     this.openedDoors.clear();
     this.undoStack.length = 0;
     this.cottageNames = {};
@@ -3320,15 +5423,59 @@ export class PlayerBuildingRuntime {
       this.updateResizeHandles();
     }
 
-    // Navigate / Deselect mode: keep scene uncluttered so player can orbit, pan & zoom freely
-    if (this.navigateMode) {
+    // Navigate / Select / Paint Mode: keep placement ghost hidden & highlight hovered piece or external building part under cursor
+    if (this.navigateMode || this.paintMode) {
       if (this.ghostGroup) this.ghostGroup.visible = false;
       this.alignRing.visible = false;
       this.removeOutline.visible = false;
-      this.copyOutline.visible = false;
       if (this.hoveredHandleKind !== null) {
         this.hoveredHandleKind = null;
         this.updateResizeHandles();
+      }
+      const hit = this.pickTargetAtRay(ndcX, ndcY, camera);
+      if (hit && hit.kind === 'external' && hit.id !== this.selectedExternalId) {
+        const target = this.externalTargets.get(hit.id);
+        if (target && target.meshes.length > 0) {
+          _tmpBox.makeEmpty();
+          let hasAny = false;
+          for (const m of target.meshes) {
+            if (!this.isObjectChainVisible(m)) continue;
+            m.updateWorldMatrix(true, false);
+            _tmpPartBox.setFromObject(m);
+            _tmpBox.union(_tmpPartBox);
+            hasAny = true;
+          }
+          if (hasAny) {
+            const size = _tmpBox.getSize(_tmpVec);
+            const center = _tmpBox.getCenter(_hitPoint);
+            this.copyOutline.position.copy(center);
+            this.copyOutline.scale.set(
+              Math.max(0.4, size.x + 0.14),
+              Math.max(0.4, size.y + 0.14),
+              Math.max(0.4, size.z + 0.14)
+            );
+            this.copyOutline.visible = true;
+            return;
+          }
+        }
+      }
+      const hitEntry =
+        hit && hit.kind === 'piece' && hit.id !== this.selectedPaintId
+          ? this.entries.get(hit.id)
+          : undefined;
+      if (hitEntry) {
+        _tmpBox.setFromObject(hitEntry.mesh);
+        const size = _tmpBox.getSize(_tmpVec);
+        const center = _tmpBox.getCenter(_hitPoint);
+        this.copyOutline.position.copy(center);
+        this.copyOutline.scale.set(
+          Math.max(0.4, size.x + 0.14),
+          Math.max(0.4, size.y + 0.14),
+          Math.max(0.4, size.z + 0.14)
+        );
+        this.copyOutline.visible = true;
+      } else {
+        this.copyOutline.visible = false;
       }
       return;
     }
@@ -3406,6 +5553,39 @@ export class PlayerBuildingRuntime {
       this.removeOutline.visible = false;
       return;
     }
+
+    // Freestyle 3D Detail Brush Hover Ring
+    if (this.activeSurfaceBrush) {
+      if (this.ghostGroup) this.ghostGroup.visible = false;
+      this.alignRing.visible = false;
+      this.removeOutline.visible = false;
+      this.copyOutline.visible = false;
+      const hit = this.pickSurfaceBrushHit(ndcX, ndcY, camera);
+      if (hit) {
+        this.brushHoverRing.position.copy(hit.point).addScaledVector(hit.normal, 0.03);
+        const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), hit.normal);
+        this.brushHoverRing.quaternion.copy(q);
+        this.brushHoverRing.scale.setScalar(this.surfaceBrushSize);
+        const ringColor =
+          this.activeSurfaceBrush === 'moss'
+            ? '#74B44B'
+            : this.activeSurfaceBrush === 'ivy'
+            ? '#4E9F4A'
+            : this.activeSurfaceBrush === 'weeds'
+            ? '#B5B852'
+            : this.activeSurfaceBrush === 'crack'
+            ? '#F2B857'
+            : this.activeSurfaceBrush === 'chip'
+            ? '#E68A4C'
+            : '#FF6B57';
+        (this.brushHoverRing.material as THREE.MeshBasicMaterial).color.set(ringColor);
+        this.brushHoverRing.visible = true;
+      } else {
+        this.brushHoverRing.visible = false;
+      }
+      return;
+    }
+    this.brushHoverRing.visible = false;
 
     const def = COTTAGE_PIECE_BY_ID[this.selectedPieceId];
     if (!def) return;
@@ -3501,7 +5681,6 @@ export class PlayerBuildingRuntime {
           }
           const roofEntry = foundId ? this.entries.get(foundId) : undefined;
           if (roofEntry) {
-            // For conicalTurretRoof, let crowning a nearby cottageTurret take priority over roof-cupola placement
             let turretTakesPriority = false;
             if (def.id === 'conicalTurretRoof') {
               this.entries.forEach((te) => {
@@ -3518,8 +5697,15 @@ export class PlayerBuildingRuntime {
       }
     }
 
-    // Placement Mode: raycast against placed pieces first, then ground plane
-    const pieceHits = roofSlopeHit ? [] : _raycaster.intersectObjects(this.proxyMeshes, false);
+    // Placement Mode: raycast against placed pieces + external buildings (for wall elements) first, then ground plane
+    const pickTargets: THREE.Object3D[] =
+      def.snapKind === 'wallElement'
+        ? [
+            ...this.proxyMeshes,
+            ...this.externalPickMeshes.filter((m) => this.isObjectChainVisible(m)),
+          ]
+        : this.proxyMeshes;
+    const pieceHits = roofSlopeHit ? [] : _raycaster.intersectObjects(pickTargets, false);
     const detached = this.isCameraDetached();
     let aimX = detached ? this.buildCamTarget.x : heroX + Math.sin(heroYaw) * 4.2;
     let aimZ = detached ? this.buildCamTarget.z : heroZ + Math.cos(heroYaw) * 4.2;
@@ -3540,7 +5726,8 @@ export class PlayerBuildingRuntime {
       aimY = pieceHits[0].point.y;
       aimZ = pieceHits[0].point.z;
       if (pieceHits[0].face) {
-        hitNormal = pieceHits[0].face.normal.clone();
+        hitNormal = pieceHits[0].face.normal.clone().transformDirection(pieceHits[0].object.matrixWorld).normalize();
+        if (hitNormal.dot(_raycaster.ray.direction) > 0) hitNormal.negate();
       }
     } else {
       const refGround = detached
@@ -3551,7 +5738,6 @@ export class PlayerBuildingRuntime {
       if (hit) {
         aimX = _hitPoint.x;
         aimZ = _hitPoint.z;
-        // Refine against real undulating terrain height via 2 quick iterations
         for (let iter = 0; iter < 2; iter++) {
           const gy = this.cb.sampleGroundY(aimX, aimZ);
           _groundPlane.constant = -gy;
@@ -3570,14 +5756,13 @@ export class PlayerBuildingRuntime {
       }
     }
 
-    // Clamp max reach around active camera focus so pieces never fly off into the horizon
     const anchorX = detached ? this.buildCamTarget.x : heroX;
     const anchorZ = detached ? this.buildCamTarget.z : heroZ;
     const maxReach = detached ? Math.max(26, this.buildCamDistance * 1.45) : 16.5;
     const dxReach = aimX - anchorX;
     const dzReach = aimZ - anchorZ;
     const distReach = Math.hypot(dxReach, dzReach);
-    if (distReach > maxReach && !roofSlopeHit) {
+    if (distReach > maxReach && !roofSlopeHit && def.snapKind !== 'wallElement') {
       aimX = anchorX + (dxReach / distReach) * maxReach;
       aimZ = anchorZ + (dzReach / distReach) * maxReach;
       aimY = this.cb.sampleGroundY(aimX, aimZ);
@@ -3594,7 +5779,6 @@ export class PlayerBuildingRuntime {
       _raycaster.ray
     );
 
-    // Check validity (not overlapping hero closely when camera is attached, affordability in gatherResources)
     let status: 'valid' | 'blocked' | 'insufficient' = 'valid';
     let reason: string | null = snapped.snappedLabel;
 
@@ -3633,7 +5817,6 @@ export class PlayerBuildingRuntime {
       reason,
     };
 
-    // Update ghost visual (rebuilding when auto-stretch gable wings or turret roof-drop depth change!)
     this.ensureGhostMesh(
       (Math.abs(snapped.slopeRad) > 0.04 && def.snapKind === 'fence') ||
         prevUpper !== snapped.isUpperStory ||
@@ -3659,7 +5842,7 @@ export class PlayerBuildingRuntime {
     (this.alignRing.material as THREE.MeshBasicMaterial).color.set(
       status === 'valid' ? '#F2B857' : '#E05A47'
     );
-    this.alignRing.visible = !snapped.attachedToRoofId;
+    this.alignRing.visible = !snapped.attachedToRoofId && def.snapKind !== 'wallElement';
 
     if (prevStatus !== status || prevReason !== reason) {
       this.emitHud();
@@ -4429,6 +6612,44 @@ export class PlayerBuildingRuntime {
       roofWingMaterial = this.activeRoofWingMaterial;
     }
 
+    let depthOffset: number | undefined;
+    let flipElement: boolean | undefined;
+    let beamThickness: number | undefined;
+    if (def.snapKind === 'wallElement') {
+      depthOffset = this.previewDepthOffset;
+      flipElement = this.previewFlipElement;
+      beamThickness = this.previewBeamThickness;
+      const elemH = customDimensions?.height ?? def.footprint[1];
+      if (_hitNormal && Math.hypot(_hitNormal.x, _hitNormal.z) > 0.2) {
+        const horizLen = Math.hypot(_hitNormal.x, _hitNormal.z);
+        const nx = _hitNormal.x / horizLen;
+        const nz = _hitNormal.z / horizLen;
+        let outDeg = (Math.atan2(nx, nz) * 180) / Math.PI;
+        if (useSnap) {
+          const nearest90 = Math.round(outDeg / 90) * 90;
+          if (Math.abs(outDeg - nearest90) < 12) outDeg = nearest90;
+        }
+        rotDeg = ((outDeg % 360) + 360) % 360;
+        x = rawX + nx * 0.014;
+        z = rawZ + nz * 0.014;
+        y = rawY - elemH * 0.5;
+        if (useSnap) {
+          y = Math.round(y * 10) / 10;
+        }
+        snappedLabel = 'Attached flush to wall surface (Shift: free · Flip: mirror ±45°)';
+      } else if (_hitNormal && _hitNormal.y > 0.7 && pieceId === 'roofRidgeFinial') {
+        x = rawX;
+        y = rawY;
+        z = rawZ;
+        snappedLabel = 'Mounted onto roof ridge';
+      } else {
+        x = rawX;
+        y = rawY;
+        z = rawZ;
+        snappedLabel = 'Aim at any Tavern or Cottage wall to mount flush';
+      }
+    }
+
     return {
       x,
       y,
@@ -4445,6 +6666,9 @@ export class PlayerBuildingRuntime {
       roofWingMaterial,
       roofDropDepth,
       hasFlowerBox: this.activeHasFlowerBox,
+      depthOffset,
+      flipElement,
+      beamThickness,
     };
   }
 
@@ -4464,6 +6688,82 @@ export class PlayerBuildingRuntime {
       return false;
     }
 
+    if (this.navigateMode) {
+      const hit = this.lastCamera
+        ? this.pickTargetAtRay(
+            this.hasPointerAim ? this.lastNdcX : 0,
+            this.hasPointerAim ? this.lastNdcY : -0.05,
+            this.lastCamera
+          )
+        : null;
+      if (hit && hit.kind === 'external') {
+        const target = this.externalTargets.get(hit.id);
+        if (target) {
+          this.selectExternalArchTarget(hit.id, false);
+          AudioEngine.playSound('sparkle');
+          this.cb.onToast?.(`${target.buildingName} · ${target.partLabel} selected — press Paint [P]`);
+          return true;
+        }
+      }
+      const targetId = hit && hit.kind === 'piece' ? hit.id : null;
+      if (targetId && this.entries.has(targetId)) {
+        this.selectPieceForPainting(targetId, false);
+        const entry = this.entries.get(targetId)!;
+        const label = COTTAGE_PIECE_BY_ID[entry.piece.pieceId]?.label ?? 'Piece';
+        const cluster = this.clusters.find((c) => c.pieceIds.includes(targetId));
+        AudioEngine.playSound('sparkle');
+        this.cb.onToast?.(`${cluster?.name ?? 'Building'} · ${label} selected — press Brush [P] to paint`);
+        return true;
+      }
+      return false;
+    }
+
+    if (this.paintMode) {
+      const hit = this.lastCamera
+        ? this.pickTargetAtRay(
+            this.hasPointerAim ? this.lastNdcX : 0,
+            this.hasPointerAim ? this.lastNdcY : -0.05,
+            this.lastCamera
+          )
+        : null;
+      if (hit && hit.kind === 'external') {
+        const target = this.externalTargets.get(hit.id);
+        if (target) {
+          this.applyExternalMaterialAndTreatment(
+            target,
+            this.selectedMaterial,
+            this.activeSurfaceTreatment,
+            true
+          );
+          this.selectExternalArchTarget(hit.id, false);
+          AudioEngine.playSound('chime');
+          this.cb.onToast?.(
+            `Painted ${target.buildingName} · ${target.partLabel} with ${this.selectedMaterial}`
+          );
+          this.emitHud();
+          return true;
+        }
+      }
+      const targetId = hit && hit.kind === 'piece' ? hit.id : null;
+      if (targetId && this.entries.has(targetId)) {
+        // Fluid 1-click painting in Paint Mode: paint the clicked piece immediately and keep it selected for live slider tweaks
+        const entry = this.entries.get(targetId)!;
+        entry.piece.material = this.selectedMaterial;
+        entry.piece.surfaceTreatment = { ...this.activeSurfaceTreatment };
+        this.rebuildPieceEntry(targetId);
+        this.rebuildStaticBatch();
+        this.saveAll();
+        this.selectPieceForPainting(targetId, false);
+        AudioEngine.playSound('chime');
+        const label = COTTAGE_PIECE_BY_ID[entry.piece.pieceId]?.label ?? 'piece';
+        const cluster = this.clusters.find((c) => c.pieceIds.includes(targetId));
+        this.cb.onToast?.(`Painted ${cluster?.name ? `${cluster.name} · ` : ''}${label} with ${this.selectedMaterial}`);
+        this.emitHud();
+        return true;
+      }
+      return false;
+    }
+
     if (this.removeMode) {
       if (!this.hoveredRemoveId) return false;
       const removed = this.removePieceInternal(this.hoveredRemoveId, true, true);
@@ -4477,7 +6777,7 @@ export class PlayerBuildingRuntime {
       return false;
     }
 
-    if (this.resizeMode || this.moveMode || this.navigateMode || this.hoveredHandleKind || this.hoveredMoveHandle) {
+    if (this.resizeMode || this.moveMode || this.hoveredHandleKind || this.hoveredMoveHandle) {
       return false;
     }
 
@@ -4526,10 +6826,23 @@ export class PlayerBuildingRuntime {
         : undefined,
       roofWingMaterial: this.ghostTransform.roofWingMaterial ?? this.activeRoofWingMaterial,
       roofDropDepth: this.ghostTransform.roofDropDepth,
+      depthOffset:
+        def.category === 'elements'
+          ? this.ghostTransform.depthOffset ?? this.previewDepthOffset
+          : undefined,
+      flipElement:
+        def.category === 'elements'
+          ? this.ghostTransform.flipElement ?? this.previewFlipElement
+          : undefined,
+      beamThickness:
+        def.category === 'elements'
+          ? this.ghostTransform.beamThickness ?? this.previewBeamThickness
+          : undefined,
       isUpperStory: this.ghostTransform.isUpperStory || undefined,
       attachedToRoofId: this.ghostTransform.attachedToRoofId,
       attachedToTurretId: this.ghostTransform.attachedToTurretId,
       roofAttachAnchor: this.ghostTransform.roofAttachAnchor,
+      surfaceTreatment: { ...this.activeSurfaceTreatment },
       placedAt: Date.now(),
     };
 
@@ -4537,13 +6850,12 @@ export class PlayerBuildingRuntime {
     this.undoStack.push({ type: 'place', piece });
     if (this.undoStack.length > 40) this.undoStack.shift();
 
-    // Auto-select newly placed resizable roofs, cross-gables, and turrets so 3D drag handles appear immediately!
+    // Auto-select newly placed resizable roofs, cross-gables, turrets, and elements so 3D drag handles appear immediately!
     if (this.isResizableRoof(piece.pieceId)) {
       this.selectedRoofId = piece.id;
       this.updateResizeHandles();
     }
 
-    // Gently advance organic seed so consecutive pieces (especially picket fences!) never look identical
     this.variantSeed = (this.variantSeed % 12) + 1;
     this.ensureGhostMesh(true);
 
@@ -4705,11 +7017,15 @@ export class PlayerBuildingRuntime {
     const dimsKey = this.ghostTransform.customDimensions
       ? `${this.ghostTransform.customDimensions.width}:${this.ghostTransform.customDimensions.length}:${this.ghostTransform.customDimensions.height}`
       : '';
+    const elemKey =
+      COTTAGE_PIECE_BY_ID[this.selectedPieceId]?.category === 'elements'
+        ? `:${this.previewDepthOffset}:${this.previewFlipElement ? 1 : 0}:${this.previewBeamThickness}`
+        : '';
     const sig = `${this.selectedPieceId}:${this.selectedMaterial}:${this.variantSeed}:${Math.round(
       this.ghostTransform.slopeRad * 20
     )}:${this.ghostTransform.isUpperStory ? 1 : 0}:${dimsKey}:${this.ghostTransform.roofDropDepth ?? 0}:${
       this.ghostTransform.roofWingMaterial ?? ''
-    }`;
+    }${elemKey}`;
     if (!forceRebuild && this.ghostGroup && this.ghostSignature === sig) {
       return;
     }
@@ -4718,6 +7034,7 @@ export class PlayerBuildingRuntime {
       disposeObject3D(this.ghostGroup);
       this.ghostGroup = null;
     }
+    const isElem = COTTAGE_PIECE_BY_ID[this.selectedPieceId]?.category === 'elements';
     const previewPiece: PlayerBuiltPiece = {
       id: '__ghost__',
       pieceId: this.selectedPieceId,
@@ -4732,6 +7049,9 @@ export class PlayerBuildingRuntime {
       customDimensions: this.ghostTransform.customDimensions ?? this.activeCustomDimensions,
       roofWingMaterial: this.ghostTransform.roofWingMaterial ?? this.activeRoofWingMaterial,
       roofDropDepth: this.ghostTransform.roofDropDepth,
+      depthOffset: isElem ? this.previewDepthOffset : undefined,
+      flipElement: isElem ? this.previewFlipElement : undefined,
+      beamThickness: isElem ? this.previewBeamThickness : undefined,
       isUpperStory: this.ghostTransform.isUpperStory,
       attachedToRoofId: this.ghostTransform.attachedToRoofId,
       placedAt: 0,
@@ -4745,7 +7065,7 @@ export class PlayerBuildingRuntime {
         m.material = this.ghostMatValid;
       }
     });
-    grp.visible = this.active && !this.navigateMode && !this.removeMode && !this.copyMode && !this.resizeMode && !this.moveMode;
+    grp.visible = this.active && !this.navigateMode && !this.removeMode && !this.copyMode && !this.resizeMode && !this.moveMode && !this.activeSurfaceBrush;
     this.ghostGroup = grp;
     this.ghostSignature = sig;
     this.rootGroup.add(grp);
@@ -4761,7 +7081,20 @@ export class PlayerBuildingRuntime {
     this.entries.forEach((e) => {
       const def = COTTAGE_PIECE_BY_ID[e.piece.pieceId];
       if (!def) return;
-      if (def.isFloor || def.isPerimeter || def.isRoof || def.hasChimneySmoke || def.snapKind === 'porch') {
+      const pid = e.piece.pieceId;
+      if (
+        def.isFloor ||
+        def.isPerimeter ||
+        def.isRoof ||
+        def.hasChimneySmoke ||
+        def.snapKind === 'porch' ||
+        pid.startsWith('sign') ||
+        pid.includes('Counter') ||
+        pid.includes('Forge') ||
+        pid.includes('Oven') ||
+        pid.includes('Rack') ||
+        pid.includes('Stall')
+      ) {
         structuralEntries.push(e);
       } else if (def.category === 'yard') {
         yardEntries.push(e);
@@ -4786,7 +7119,7 @@ export class PlayerBuildingRuntime {
         for (const other of structuralEntries) {
           if (visited.has(other.piece.id)) continue;
           const [ox, , oz] = other.piece.worldPos;
-          if (Math.hypot(cx - ox, cz - oz) <= 3.55) {
+          if (Math.hypot(cx - ox, cz - oz) <= 5.2) {
             visited.add(other.piece.id);
             queue.push(other);
           }
@@ -4813,6 +7146,9 @@ export class PlayerBuildingRuntime {
       const roofPieceIds: string[] = [];
       const chimneyAnchors: [number, number, number][] = [];
       let doorPos: [number, number, number] | undefined;
+
+      // Detect prominent village landmark or shop type within component
+      let shopName: string | null = null;
 
       for (const e of component) {
         const def = COTTAGE_PIECE_BY_ID[e.piece.pieceId];
@@ -4861,6 +7197,19 @@ export class PlayerBuildingRuntime {
           chimneyAnchors.push([e.chimneyWorldPos.x, e.chimneyWorldPos.y, e.chimneyWorldPos.z]);
         }
         pieceIds.push(e.piece.id);
+
+        const pid = e.piece.pieceId;
+        if (pid === 'signTavern' || pid === 'tavernBarCounter') shopName = 'Riverhaven Lantern Tavern';
+        else if (pid === 'signBlacksmith' || pid === 'blacksmithForge' || pid === 'blacksmithPlatform') shopName = 'Ironhearth Blacksmith Forge';
+        else if (pid === 'signBakery' || pid === 'bakeryBrickOven' || pid === 'bakeryDisplayRack') shopName = 'Riverhaven Hearth Bakery';
+        else if (pid === 'signBank' || pid === 'bankTellerCounter') shopName = 'Riverhaven Merchant Bank';
+        else if (pid === 'signMercantile' || pid === 'mercantileCounter') shopName = 'Riverhaven General Mercantile';
+        else if (pid === 'signApothecary' || pid === 'apothecaryPotionShelf' || pid === 'hangingHerbBundles') shopName = 'Silverleaf Apothecary & Herbs';
+        else if (pid === 'signGreengrocer' || pid === 'greengrocerProduceStall') shopName = 'Riverhaven Produce & Orchard';
+        else if (pid === 'signButcher' || pid === 'butcherCounterBlock') shopName = 'Cloverfield Butcher Shop';
+        else if (pid === 'watermillWheel') shopName = 'Riverhaven Old Watermill';
+        else if (pid === 'grainSilo') shopName = 'Riverhaven Grain Storehouse';
+        else if (pid === 'lumberSawmillYard') shopName = 'Whispering Woods Sawmill';
       }
 
       const centerX = (minX + maxX) * 0.5;
@@ -4881,6 +7230,23 @@ export class PlayerBuildingRuntime {
       const interiorMinZ = Number.isFinite(wallMinZ) ? wallMinZ : minZ;
       const interiorMaxZ = Number.isFinite(wallMaxZ) ? wallMaxZ : maxZ;
 
+      // Coordinate proximity fallback for known Riverhaven village buildings
+      if (!shopName) {
+        if (Math.hypot(centerX - (-21), centerZ - 70) <= 9.0) shopName = 'Riverhaven Lantern Tavern';
+        else if (Math.hypot(centerX - (-11), centerZ - 36) <= 9.0) shopName = 'Ironhearth Blacksmith Forge';
+        else if (Math.hypot(centerX - (-2), centerZ - 70) <= 9.0) shopName = 'Riverhaven Hearth Bakery';
+        else if (Math.hypot(centerX - 15, centerZ - 68) <= 9.0) shopName = 'Riverhaven Merchant Bank';
+        else if (Math.hypot(centerX - 12, centerZ - 56) <= 9.0) shopName = 'Riverhaven General Mercantile';
+        else if (Math.hypot(centerX - 4, centerZ - 46) <= 9.0) shopName = 'Silverleaf Apothecary & Herbs';
+        else if (Math.hypot(centerX - (-25), centerZ - 39) <= 9.0) shopName = 'Riverhaven Produce & Orchard';
+        else if (Math.hypot(centerX - (-33), centerZ - 52) <= 9.0) shopName = 'Cloverfield Butcher Shop';
+        else if (Math.hypot(centerX - (-1), centerZ - 29) <= 9.0) shopName = 'Riverhaven Old Watermill';
+        else if (Math.hypot(centerX - (-36), centerZ - 26) <= 9.0) shopName = 'Whispering Woods Sawmill';
+        else if (Math.hypot(centerX - (-18), centerZ - 14.5) <= 9.0) shopName = "Boatman's Riverhaven Haven";
+        else if (Math.hypot(centerX - 30, centerZ - 22) <= 9.0) shopName = 'Orchard Meadow Cottage';
+        else if (Math.hypot(centerX - 34, centerZ - (-2)) <= 9.0) shopName = 'Pastoral Hill Cottage';
+      }
+
       const hasYard = yardEntries.some((ye) => {
         const [yx, , yz] = ye.piece.worldPos;
         return Math.hypot(yx - centerX, yz - centerZ) <= 7.5;
@@ -4890,7 +7256,9 @@ export class PlayerBuildingRuntime {
 
       // Stable cluster key based on rounded footprint center
       const clusterKey = `c_${Math.round(centerX * 0.5)}_${Math.round(centerZ * 0.5)}`;
-      if (!this.cottageNames[clusterKey]) {
+      if (shopName) {
+        this.cottageNames[clusterKey] = shopName;
+      } else if (!this.cottageNames[clusterKey]) {
         const usedNames = new Set(Object.values(this.cottageNames));
         const pick =
           COTTAGE_WOODLAND_NAMES.find((n) => !usedNames.has(n)) ??
@@ -4917,6 +7285,32 @@ export class PlayerBuildingRuntime {
         isComplete,
       };
       nextClusters.push(cluster);
+    }
+
+    // Associate remaining pieces (signs, interior counters, furnishings, decor) with closest building cluster
+    for (const e of this.entries.values()) {
+      const pid = e.piece.id;
+      let alreadyInCluster = false;
+      for (const cl of nextClusters) {
+        if (cl.pieceIds.includes(pid)) {
+          alreadyInCluster = true;
+          break;
+        }
+      }
+      if (!alreadyInCluster) {
+        const [wx, , wz] = e.piece.worldPos;
+        for (const cl of nextClusters) {
+          if (
+            wx >= cl.minX - 2.8 &&
+            wx <= cl.maxX + 2.8 &&
+            wz >= cl.minZ - 2.8 &&
+            wz <= cl.maxZ + 2.8
+          ) {
+            cl.pieceIds.push(pid);
+            break;
+          }
+        }
+      }
     }
 
     this.clusters = nextClusters;
@@ -5641,6 +8035,11 @@ export class PlayerBuildingRuntime {
       this.rebuildStaticBatch();
     }
 
+    // Pulse paint selection outline gently
+    if (this.paintOutline.visible) {
+      (this.paintOutline.material as THREE.LineBasicMaterial).opacity = 0.75 + Math.sin(elapsed * 4.5) * 0.2;
+    }
+
     // 1. Detect if hero is inside a roofed cottage (with exit hysteresis & vertical containment)
     let nextInsideCluster: PlayerCottageCluster | null = null;
     for (let ci = 0; ci < this.clusters.length; ci++) {
@@ -5866,8 +8265,20 @@ export class PlayerBuildingRuntime {
       for (let s = 0; s < entry.swayNodes.length; s++) {
         const node = entry.swayNodes[s];
         const phase = (node.userData.swayPhase as number | undefined) ?? 0;
-        node.rotation.z = Math.sin(elapsed * 1.9 + phase) * swayAmp;
-        node.rotation.x = Math.cos(elapsed * 1.4 + phase * 0.7) * swayAmp * 0.6;
+        if (node.userData.isHangingSign) {
+          // Intermittent breeze gusts every 6-10 seconds
+          const gustCycle = (elapsed * 0.45 + phase) % (Math.PI * 2);
+          const gustEnv = Math.pow(Math.max(0, Math.sin(gustCycle)), 3.5);
+          const swayAng = Math.sin(elapsed * 2.35 + phase) * (0.012 + gustEnv * 0.082);
+          if (node.userData.swayAxis === 'x') {
+            node.rotation.x = swayAng;
+          } else {
+            node.rotation.z = swayAng;
+          }
+        } else {
+          node.rotation.z = Math.sin(elapsed * 1.9 + phase) * swayAmp;
+          node.rotation.x = Math.cos(elapsed * 1.4 + phase * 0.7) * swayAmp * 0.6;
+        }
       }
     }
 
@@ -6093,9 +8504,79 @@ export class PlayerBuildingRuntime {
       ? COTTAGE_PIECE_BY_ID[selMoveEntry.piece.pieceId]?.shortLabel ?? selMoveEntry.piece.pieceId
       : null;
 
+    const selPaintEntry = this.selectedPaintId ? this.entries.get(this.selectedPaintId) : undefined;
+    const selExtTarget = this.selectedExternalId ? this.externalTargets.get(this.selectedExternalId) : undefined;
+    const selPaintLabel = selExtTarget
+      ? selExtTarget.partLabel
+      : selPaintEntry
+      ? COTTAGE_PIECE_BY_ID[selPaintEntry.piece.pieceId]?.label ?? 'Piece'
+      : null;
+    const selPieceMaterial = selExtTarget
+      ? selExtTarget.material
+      : selPaintEntry
+      ? selPaintEntry.piece.material
+      : null;
+
+    let selClusterId: string | null = null;
+    let selClusterName: string | null = null;
+    let selClusterPieceCount = 0;
+    if (selExtTarget) {
+      const rec = this.externalBuildings.get(selExtTarget.buildingId);
+      selClusterId = selExtTarget.buildingId;
+      selClusterName = rec?.name ?? selExtTarget.buildingName;
+      selClusterPieceCount = rec?.partIds.length ?? 1;
+    } else if (this.selectedClusterId && this.externalBuildings.has(this.selectedClusterId)) {
+      const rec = this.externalBuildings.get(this.selectedClusterId)!;
+      selClusterId = rec.id;
+      selClusterName = rec.name;
+      selClusterPieceCount = rec.partIds.length;
+    } else {
+      let selCluster: PlayerCottageCluster | null = null;
+      if (this.selectedClusterId) {
+        selCluster = this.clusters.find((c) => c.id === this.selectedClusterId) ?? null;
+      }
+      if (!selCluster && this.selectedPaintId) {
+        selCluster = this.clusters.find((c) => c.pieceIds.includes(this.selectedPaintId!)) ?? null;
+      }
+      if (selCluster) {
+        selClusterId = selCluster.id;
+        selClusterName = selCluster.name;
+        selClusterPieceCount = selCluster.pieceIds.length;
+      }
+    }
+
+    const availableClusters = [
+      ...Array.from(this.externalBuildings.values()).map((rec) => ({
+        id: rec.id,
+        name: rec.name,
+        pieceCount: rec.partIds.length,
+        isComplete: true,
+      })),
+      ...this.clusters.map((c) => ({
+        id: c.id,
+        name: c.name,
+        pieceCount: c.pieceIds.length,
+        isComplete: c.isComplete,
+      })),
+    ];
+
+    const selPieceScale = selMoveEntry
+      ? selMoveEntry.piece.scale || 1
+      : selRoofEntry
+      ? selRoofEntry.piece.scale || 1
+      : selPaintEntry
+      ? selPaintEntry.piece.scale || 1
+      : 1;
+
     const selActionEntry = selMoveEntry ?? selRoofEntry ?? null;
     const selActionLabel = selActionEntry
       ? COTTAGE_PIECE_BY_ID[selActionEntry.piece.pieceId]?.shortLabel ?? selActionEntry.piece.pieceId
+      : null;
+
+    const selElemEntry = this.getActiveElementEntry();
+    const selElemDims = selElemEntry ? this.getRoofDims(selElemEntry.piece) : null;
+    const selElemLabel = selElemEntry
+      ? COTTAGE_PIECE_BY_ID[selElemEntry.piece.pieceId]?.label ?? selElemEntry.piece.pieceId
       : null;
 
     return {
@@ -6105,6 +8586,16 @@ export class PlayerBuildingRuntime {
       navigateMode: this.navigateMode,
       removeMode: this.removeMode,
       copyMode: this.copyMode,
+      paintMode: this.paintMode,
+      selectedPaintId: this.selectedPaintId ?? this.selectedExternalId,
+      selectedPaintLabel: selPaintLabel,
+      selectedPieceMaterial: selPieceMaterial,
+      selectedClusterId: selClusterId,
+      selectedClusterName: selClusterName,
+      selectedClusterPieceCount: selClusterPieceCount,
+      availableClusters,
+      activeSurfaceTreatment: this.activeSurfaceTreatment,
+      selectedPieceScale: selPieceScale,
       clipboardLabel: this.clipboard ? this.clipboard.label : null,
       resizeMode: this.resizeMode,
       moveMode: this.moveMode,
@@ -6138,6 +8629,29 @@ export class PlayerBuildingRuntime {
       placementReason: this.ghostTransform.reason,
       economyMode: this.config.economyMode,
       insideCottageName: this.insideCottageName,
+      activeSurfaceBrush: this.activeSurfaceBrush,
+      surfaceBrushSize: this.surfaceBrushSize,
+      surfaceBrushDensity: this.surfaceBrushDensity,
+      surfaceBrushCreviceLock: this.surfaceBrushCreviceLock,
+      surfaceDetailCount: this.surfaceStrokes.reduce((acc, s) => acc + s.points.length, 0),
+      selectedElementId: selElemEntry ? selElemEntry.piece.id : null,
+      selectedElementLabel: selElemLabel,
+      selectedElementParams:
+        selElemEntry && selElemDims
+          ? {
+              width: selElemDims.width,
+              height: selElemDims.height,
+              length: selElemDims.length,
+              depthOffset: selElemEntry.piece.depthOffset ?? 0,
+              flipElement: Boolean(selElemEntry.piece.flipElement),
+              beamThickness: selElemEntry.piece.beamThickness ?? 0.16,
+            }
+          : null,
+      previewElementParams: {
+        flipElement: this.previewFlipElement,
+        depthOffset: this.previewDepthOffset,
+        beamThickness: this.previewBeamThickness,
+      },
     };
   }
 
@@ -6163,6 +8677,26 @@ export class PlayerBuildingRuntime {
     this.entries.clear();
     this.proxyMeshes.length = 0;
 
+    this.strokeMeshes.forEach((grp) => {
+      this.surfaceDetailsGroup.remove(grp);
+      disposeObject3D(grp);
+    });
+    this.strokeMeshes.clear();
+    this.surfaceStrokes = [];
+    this.brushHoverRing.geometry.dispose();
+    (this.brushHoverRing.material as THREE.Material).dispose();
+
+    this.externalTargets.forEach((target) => {
+      target.meshes.forEach((m) => {
+        if (m.userData.ownsPaintMaterial && m.material && !Array.isArray(m.material)) {
+          m.material.dispose();
+        }
+      });
+    });
+    this.externalTargets.clear();
+    this.externalBuildings.clear();
+    this.externalPickMeshes.length = 0;
+
     if (this.ghostGroup) {
       disposeObject3D(this.ghostGroup);
       this.ghostGroup = null;
@@ -6185,6 +8719,8 @@ export class PlayerBuildingRuntime {
     (this.removeOutline.material as THREE.Material).dispose();
     this.copyOutline.geometry.dispose();
     (this.copyOutline.material as THREE.Material).dispose();
+    this.paintOutline.geometry.dispose();
+    (this.paintOutline.material as THREE.Material).dispose();
     this.sharedProxyMat.dispose();
     this.sharedDustGeo.dispose();
     this.sharedSmokeGeo.dispose();

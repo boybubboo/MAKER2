@@ -2,10 +2,13 @@ import React, { useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
+  ChevronLeft,
+  ChevronRight,
   ClipboardPaste,
   Copy,
-  Crosshair,
+  Eraser,
   Eye,
+  FlipHorizontal2,
   Grid2x2,
   Hammer,
   Home,
@@ -16,14 +19,17 @@ import {
   Move,
   Navigation,
   Orbit,
+  Paintbrush,
   Plus,
   RotateCcw,
   RotateCw,
   Save,
   Shuffle,
   Sparkles,
+  Sprout,
   Trash2,
   Undo2,
+  Wand2,
   X,
 } from 'lucide-react';
 import type {
@@ -35,16 +41,26 @@ import type {
   CottagePieceDef,
   CottagePieceId,
   InventoryStack,
+  PieceSurfaceTreatment,
   PlayerCottageCluster,
+  SurfaceBrushKind,
+  SurfaceGrungeType,
+  SurfaceNoiseType,
 } from '../../types/maker';
 import {
   BUILDING_STYLE_PACKS,
   COTTAGE_CATEGORIES,
+  COTTAGE_MATERIAL_FAMILIES,
   COTTAGE_MATERIAL_SWATCHES,
   COTTAGE_PIECES,
   COTTAGE_PIECE_BY_ID,
   RESOURCE_DISPLAY_NAMES,
+  SURFACE_DETAIL_BRUSHES,
+  SURFACE_GRUNGE_OPTIONS,
+  SURFACE_NOISE_OPTIONS,
+  type CottageMaterialFamily,
 } from '../../data/cottageBuildingCatalog';
+import { PieceGlyph } from './PieceGlyph';
 
 interface PlayerBuilderDockProps {
   snapshot: BuilderHudSnapshot;
@@ -77,481 +93,29 @@ interface PlayerBuilderDockProps {
   onCloseBuildMode: () => void;
   onPromoteToLevel: () => void;
   onResetVillage: () => void;
-}
-
-/**
- * Handcrafted minimal architectural silhouette icons for cottage building pieces.
- */
-function PieceGlyph({ pieceId }: { pieceId: CottagePieceId }) {
-  const stroke = 'currentColor';
-  switch (pieceId) {
-    case 'cottageFoundation':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M4 15l10-5 10 5-10 5-10-5z" />
-          <path d="M4 15v5l10 5 10-5v-5" />
-          <path d="M14 20v5" />
-        </svg>
-      );
-    case 'cottageWall':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <rect x="4" y="6" width="20" height="16" rx="1" />
-          <path d="M14 6v16M4 14h20M4 6l10 8M24 6l-10 8" strokeOpacity="0.65" />
-        </svg>
-      );
-    case 'cottageHalfWall':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <rect x="4" y="13" width="20" height="9" rx="1" />
-          <path d="M3 13h22M14 13v9" strokeOpacity="0.7" />
-          <path d="M9 13l5 4.5L19 13" strokeOpacity="0.55" />
-        </svg>
-      );
-    case 'archedWindowWall':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <rect x="4" y="6" width="20" height="16" rx="1" />
-          <path d="M10 18v-5a4 4 0 0 1 8 0v5z" />
-          <path d="M14 9v9M10 14h8" />
-        </svg>
-      );
-    case 'cottageLoftWindow':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <rect x="4" y="13" width="20" height="9" rx="1" />
-          <rect x="9" y="15" width="10" height="5" rx="0.5" />
-          <path d="M14 15v5M9 17.5h10" strokeOpacity="0.75" />
-        </svg>
-      );
-    case 'archedDoorway':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M8 23V12a6 6 0 0 1 12 0v11" />
-          <path d="M5 23h18" />
-          <circle cx="16.5" cy="16.5" r="0.9" fill={stroke} />
-        </svg>
-      );
-    case 'hobbitDoor':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <circle cx="14" cy="15" r="8" />
-          <circle cx="14" cy="15" r="1.2" fill={stroke} />
-          <path d="M10 8.5v13M18 8.5v13" strokeOpacity="0.55" />
-        </svg>
-      );
-    case 'cottageTurret':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M8 7c0-1.5 12-1.5 12 0v15c0 1.5-12 1.5-12 0V7z" />
-          <path d="M12.5 13h3v3h-3z" />
-        </svg>
-      );
-    case 'timberBeamPost':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M14 4v20M9 9l5-3 5 3M10 24h8" />
-        </svg>
-      );
-    case 'mossyThatchRoof':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M3 19c4-6 7-11 11-11s7 5 11 11c-2.5 1.5-19.5 1.5-22 0z" />
-          <path d="M7 15c3 1 11 1 14 0" strokeOpacity="0.6" />
-        </svg>
-      );
-    case 'scallopedSlateRoof':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M3 20Q14 4 25 20" />
-          <path d="M6 19c1.5 1.5 3.5 1.5 5 0 1.5 1.5 3.5 1.5 5 0 1.5 1.5 3.5 1.5 5 0" />
-        </svg>
-      );
-    case 'cottageGable':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M4 21L14 7l10 14H4z" />
-          <rect x="12" y="14" width="4" height="4" />
-        </svg>
-      );
-    case 'eyebrowDormer':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M4 19c2-6 5-9 10-9s8 3 10 9" />
-          <circle cx="14" cy="16" r="3" />
-        </svg>
-      );
-    case 'roofGableWindow':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M5 14l9-7 9 7" />
-          <path d="M8 12v9h12v-9" />
-          <rect x="11" y="14" width="6" height="5" />
-          <path d="M14 14v5" />
-        </svg>
-      );
-    case 'conicalTurretRoof':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M14 4c-2 6-5 12-8 17h16c-3-5-6-11-8-17z" />
-          <circle cx="14" cy="3.5" r="1" fill={stroke} />
-        </svg>
-      );
-    case 'stoneChimney':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M10 23l1-12h6l1 12H10z" />
-          <path d="M10 11h8M14 8c0-2 2-2 2-4" />
-        </svg>
-      );
-    case 'timberPorchShelter':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M4 13l10-6 10 6" />
-          <path d="M7 12v11M21 12v11M14 10v3" />
-        </svg>
-      );
-    case 'stonePorchSteps':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M5 21h18v-4H8v-4h15V9H11v4" />
-        </svg>
-      );
-    case 'windowFlowerBox':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M6 15h16l-1.5 6h-13L6 15z" />
-          <path d="M10 15c0-3 2-5 4-5s4 2 4 5M8 15c0-2 1-4 2-4M20 15c0-2-1-4-2-4" />
-        </svg>
-      );
-    case 'climbingIvyDrape':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M8 6c4 4-2 8 2 13s4 4 4 4M18 6c-3 4 2 7-1 12" />
-          <circle cx="9" cy="11" r="1.4" />
-          <circle cx="17" cy="13" r="1.4" />
-          <circle cx="12" cy="18" r="1.4" />
-        </svg>
-      );
-    case 'cottageLantern':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M6 8h10v3" />
-          <path d="M12 11h8l-1 9h-6l-1-9z" />
-          <path d="M16 14v3" />
-        </svg>
-      );
-    case 'organicPicketFence':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M5 22V10l1.5-2.5L8 10v12M12.5 22V9l1.5-2.5L15.5 9v13M20 22V10.5l1.5-2.2L23 10.5V22" />
-          <path d="M4 13.5h20M4 18.5h20" />
-        </svg>
-      );
-    case 'picketGardenGate':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M5 7v16M23 7v16M8 21V11c3-2.5 9-2.5 12 0v10M8 15h12M14 10v11" />
-        </svg>
-      );
-    case 'steppingStonePath':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <ellipse cx="11" cy="20" rx="4.2" ry="2.4" />
-          <ellipse cx="17" cy="14" rx="4" ry="2.2" />
-          <ellipse cx="12" cy="8.5" rx="3.4" ry="2" />
-        </svg>
-      );
-    case 'wildflowerBed':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M5 21h18M9 21v-7M14 21V11M19 21v-6" />
-          <circle cx="9" cy="12" r="2" />
-          <circle cx="14" cy="9" r="2.2" />
-          <circle cx="19" cy="13" r="2" />
-        </svg>
-      );
-    case 'woodlandHedge':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M4 20c0-4 2-7 5-7 1-3 4-4 6-3 3-1 6 1 6 4 2 0 3 2 3 6H4z" />
-        </svg>
-      );
-    case 'gardenBench':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M5 12h18M5 16h18M7 12v10M21 12v10" />
-        </svg>
-      );
-    case 'stoneWell':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M6 12l8-6 8 6M9 11v6M19 11v6M8 17h12v5H8v-5z" />
-        </svg>
-      );
-    case 'stoneHearth':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M6 22V9h16v13M10 22v-6a4 4 0 0 1 8 0v6" />
-          <path d="M14 19c1-1.5 1-3 0-4-1 1-1 2.5 0 4z" />
-        </svg>
-      );
-    case 'cottageTable':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M4 13h20M7 13v9M21 13v9M14 13V9" />
-        </svg>
-      );
-    case 'quiltBed':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M5 21V11M23 21v-6M5 17h18M7 14h4v3H7z" />
-        </svg>
-      );
-    case 'bookshelf':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <rect x="7" y="5" width="14" height="18" rx="1" />
-          <path d="M7 11h14M7 17h14M11 7v4M14 13v4M17 19v4" />
-        </svg>
-      );
-    case 'wovenRug':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <ellipse cx="14" cy="14" rx="9" ry="5.5" />
-          <ellipse cx="14" cy="14" rx="4.5" ry="2.6" />
-        </svg>
-      );
-    case 'crossbeamTimberWall':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <rect x="4" y="6" width="20" height="16" rx="1" />
-          <path d="M4 14h20M14 6v16M4 6l10 8M24 6l-10 8M4 22l10-8M24 22l-10-8" />
-        </svg>
-      );
-    case 'jettedUpperWall':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M5 10h18v12H5z" />
-          <path d="M3 10h22l-2-4H5l-2 4z" />
-          <path d="M8 10v3M20 10v3" />
-        </svg>
-      );
-    case 'ashlarBankWall':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <rect x="4" y="6" width="20" height="16" rx="1" />
-          <path d="M4 11.3h20M4 16.6h20M11 6v5.3M17 11.3v5.3M11 16.6V22" />
-        </svg>
-      );
-    case 'pictureBayWindowWall':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <rect x="4" y="6" width="20" height="16" rx="1" />
-          <path d="M8 10l2-2h8l2 2v8H8z" />
-          <path d="M12 10v8M16 10v8" />
-        </svg>
-      );
-    case 'roundWindowWall':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <rect x="4" y="6" width="20" height="16" rx="1" />
-          <circle cx="14" cy="14" r="4.5" />
-          <path d="M14 9.5v9M9.5 14h9" />
-        </svg>
-      );
-    case 'shutteredWindowWall':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <rect x="9" y="9" width="10" height="10" />
-          <rect x="4" y="9" width="4" height="10" />
-          <rect x="20" y="9" width="4" height="10" />
-          <path d="M14 9v10M9 14h10" />
-        </svg>
-      );
-    case 'streetLampPost':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M12 24V7h7v3M16 10h6l-1 6h-4l-1-6zM9 24h6" />
-        </svg>
-      );
-    case 'rusticTimberFence':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M5 7v16M23 7v16M5 11h18M5 18h18M6 11l16 7M22 11L6 18" />
-        </svg>
-      );
-    case 'rusticTimberGate':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M4 6v17M24 6v17M7 11h14v9H7zM7 11l14 9M21 11L7 20" />
-        </svg>
-      );
-    case 'cobbleRoadPatch':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-          <rect x="5" y="7" width="8" height="6" rx="2" />
-          <rect x="15" y="7" width="8" height="5" rx="2" />
-          <rect x="6" y="15" width="7" height="6" rx="2" />
-          <rect x="15" y="14" width="8" height="7" rx="2" />
-        </svg>
-      );
-    case 'villageEntranceArch':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M5 24V7M23 24V7M3 8h22M8 10h12v4H8z" />
-        </svg>
-      );
-    case 'roofedNoticeBoard':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M4 10l10-5 10 5M7 11v12M21 11v12M8 12h12v6H8z" />
-        </svg>
-      );
-    case 'townSquareFountain':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M5 19h18l-2 4H7l-2-4zM14 19V9M10 12h8M14 9c-2-3-4-2-4 0M14 9c2-3 4-2 4 0" />
-        </svg>
-      );
-    case 'greatVillageOak':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M12 24v-8M16 24v-8M8 16c-3 0-4-4-2-7 1-3 5-5 8-5s7 2 8 5c2 3 1 7-2 7H8z" />
-        </svg>
-      );
-    case 'coveredWoodBridge':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M3 12l11-5 11 5M5 12v8M23 12v8M3 20c4-2 18-2 22 0" />
-        </svg>
-      );
-    case 'riverDock':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M4 15h20M7 15v7M14 15v7M21 15v7M3 22c3-1 6 1 9 0s6-1 9 0 3-1 4 0" />
-        </svg>
-      );
-    case 'woodenRowboat':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M4 16l4 5h12l4-5H4zM10 16l2-7M18 16l-2-7" />
-        </svg>
-      );
-    case 'horseHitchingArea':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M5 11h18M7 11v11M21 11v11M10 18h8v4h-8z" />
-        </svg>
-      );
-    case 'watermillWheel':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <circle cx="14" cy="14" r="8" />
-          <circle cx="14" cy="14" r="2" />
-          <path d="M14 4v20M4 14h20M7 7l14 14M21 7L7 21" />
-        </svg>
-      );
-    case 'grainSilo':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M8 11l6-6 6 6v12H8V11zM8 15h12M8 19h12" />
-        </svg>
-      );
-    case 'lumberSawmillYard':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <circle cx="8" cy="18" r="2.2" />
-          <circle cx="13" cy="18" r="2.2" />
-          <circle cx="10.5" cy="14" r="2.2" />
-          <path d="M18 21h6l-1-6h-4l-1 6zM21 15l2-6" />
-        </svg>
-      );
-    case 'blacksmithPlatform':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M4 10l10-5 10 5M6 10v9M22 10v9M3 19h22v4H3z" />
-        </svg>
-      );
-    case 'coveredMarketCart':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M6 10h16l-1-4H7l-1 4zM7 10v7h14v-7" />
-          <circle cx="9.5" cy="20" r="2.5" />
-          <circle cx="18.5" cy="20" r="2.5" />
-        </svg>
-      );
-    case 'signBlacksmith':
-    case 'signBakery':
-    case 'signMercantile':
-    case 'signBank':
-    case 'signButcher':
-    case 'signGreengrocer':
-    case 'signApothecary':
-    case 'signTavern':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M5 7v15M5 9h16M9 9v3M17 9v3" />
-          <rect x="7" y="12" width="13" height="8" rx="1" />
-          <circle cx="13.5" cy="16" r="1.6" />
-        </svg>
-      );
-    case 'blacksmithForge':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M5 23V11h9v12M16 17h7l-2 5h-4l-1-5z" />
-          <path d="M9.5 19c1-1.5 1-3 0-4-1 1-1 2.5 0 4z" />
-        </svg>
-      );
-    case 'weaponToolRack':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M6 22V8h16v14M10 8v12M14 8v12M18 8v12" />
-        </svg>
-      );
-    case 'bakeryBrickOven':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M5 22v-7a9 9 0 0 1 18 0v7H5z" />
-          <path d="M10 22v-4a4 4 0 0 1 8 0v4" />
-        </svg>
-      );
-    case 'bakeryDisplayRack':
-    case 'greengrocerProduceStall':
-    case 'apothecaryPotionShelf':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <rect x="5" y="7" width="18" height="15" rx="1" />
-          <path d="M5 12h18M5 17h18" />
-          <circle cx="9.5" cy="9.5" r="1" />
-          <circle cx="14.5" cy="14.5" r="1" />
-          <circle cx="18.5" cy="19.5" r="1" />
-        </svg>
-      );
-    case 'butcherCounterBlock':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <rect x="6" y="12" width="16" height="4" />
-          <path d="M8 16v6M20 16v6M11 8l5 4" />
-        </svg>
-      );
-    case 'hangingHerbBundles':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M4 8h20M8 8v4l-2 5h4l-2-5M14 8v4l-2 6h4l-2-6M20 8v4l-2 5h4l-2-5" />
-        </svg>
-      );
-    case 'mercantileCounter':
-    case 'bankTellerCounter':
-    case 'tavernBarCounter':
-      return (
-        <svg viewBox="0 0 28 28" className="w-6 h-6" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M4 13h20v9H4zM8 13V8h12v5M11 10h6" />
-        </svg>
-      );
-    default:
-      return <Home className="w-5 h-5" />;
-  }
+  onTogglePaintMode?: () => void;
+  onUpdateSurfaceTreatment?: (patch: Partial<PieceSurfaceTreatment>) => void;
+  onApplySurfaceToCluster?: () => void;
+  onResetSurfaceTreatment?: () => void;
+  onScalePiece?: (delta: number) => void;
+  onSelectCluster?: (clusterId: string) => void;
+  onCyclePieceInCluster?: (dir: 1 | -1) => void;
+  onPaintSelectedPiece?: () => void;
+  onSetSurfaceBrush?: (kind: SurfaceBrushKind | null) => void;
+  onSetSurfaceBrushSettings?: (patch: Partial<{ size: number; density: number; creviceLock: boolean }>) => void;
+  onClearSurfaceDetails?: () => void;
+  onUpdateElementParams?: (
+    patch: Partial<{
+      width: number;
+      height: number;
+      length: number;
+      depthOffset: number;
+      flipElement: boolean;
+      beamThickness: number;
+    }>
+  ) => void;
+  onFlipElement?: () => void;
+  onAutoFitElement?: () => void;
 }
 
 export const PlayerBuilderDock: React.FC<PlayerBuilderDockProps> = ({
@@ -585,10 +149,27 @@ export const PlayerBuilderDock: React.FC<PlayerBuilderDockProps> = ({
   onCloseBuildMode,
   onPromoteToLevel,
   onResetVillage,
+  onTogglePaintMode,
+  onUpdateSurfaceTreatment,
+  onApplySurfaceToCluster,
+  onResetSurfaceTreatment,
+  onScalePiece,
+  onSelectCluster,
+  onCyclePieceInCluster,
+  onPaintSelectedPiece,
+  onSetSurfaceBrush,
+  onSetSurfaceBrushSettings,
+  onClearSurfaceDetails,
+  onUpdateElementParams,
+  onFlipElement,
+  onAutoFitElement,
 }) => {
-  const [collapsed, setCollapsed] = useState(false);
+  const [leftCollapsed, setLeftCollapsed] = useState(false);
+  const [rightCollapsed, setRightCollapsed] = useState(false);
   const [showVillagePanel, setShowVillagePanel] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [selectedMaterialFamily, setSelectedMaterialFamily] = useState<CottageMaterialFamily | 'all'>('all');
+  const [pieceFilter, setPieceFilter] = useState('');
 
   const qtyByItem = useMemo(() => {
     const map: Record<string, number> = {};
@@ -598,16 +179,21 @@ export const PlayerBuilderDock: React.FC<PlayerBuilderDockProps> = ({
     return map;
   }, [inventoryStacks]);
 
-  const categoryPieces = useMemo(
-    () => COTTAGE_PIECES.filter((p) => p.category === snapshot.selectedCategory),
-    [snapshot.selectedCategory]
-  );
+  const categoryPieces = useMemo(() => {
+    let list = COTTAGE_PIECES.filter((p) => p.category === snapshot.selectedCategory);
+    if (pieceFilter.trim()) {
+      const q = pieceFilter.toLowerCase();
+      list = list.filter((p) => p.label.toLowerCase().includes(q) || p.shortLabel.toLowerCase().includes(q));
+    }
+    return list;
+  }, [snapshot.selectedCategory, pieceFilter]);
 
   const selectedDef: CottagePieceDef | undefined = COTTAGE_PIECE_BY_ID[snapshot.selectedPieceId];
-  const allowedSwatches = useMemo(() => {
-    if (!selectedDef) return COTTAGE_MATERIAL_SWATCHES;
-    return COTTAGE_MATERIAL_SWATCHES.filter((s) => selectedDef.allowedMaterials.includes(s.id));
-  }, [selectedDef]);
+
+  const filteredSwatches = useMemo(() => {
+    if (selectedMaterialFamily === 'all') return COTTAGE_MATERIAL_SWATCHES;
+    return COTTAGE_MATERIAL_SWATCHES.filter((s) => s.family === selectedMaterialFamily);
+  }, [selectedMaterialFamily]);
 
   const canAffordPiece = (piece: CottagePieceDef): boolean => {
     if (snapshot.economyMode !== 'gatherResources') return true;
@@ -621,153 +207,490 @@ export const PlayerBuilderDock: React.FC<PlayerBuilderDockProps> = ({
       ? snapshot.selectedRoofRotDeg
       : snapshot.rotationDeg;
 
+  const st: PieceSurfaceTreatment = snapshot.activeSurfaceTreatment ?? {
+    noiseType: 'fineStucco',
+    noiseAmount: 0.35,
+    bumpDepth: 1.0,
+    creviceEmboss: 0.5,
+    degradation: 0.2,
+    mossAmount: 0.15,
+    grungeType: 'none',
+    grungeAmount: 0.4,
+    grungeOffsetX: 0,
+    grungeOffsetY: 0,
+    grungeScale: 1.0,
+  };
+
+  const activeMaterialSwatch = COTTAGE_MATERIAL_SWATCHES.find((s) => s.id === snapshot.selectedMaterial);
+
   return (
     <div
-      className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 w-[min(920px,calc(100vw-24px))] select-none pointer-events-auto"
+      className="fixed inset-0 z-40 pointer-events-none select-none overflow-hidden"
       onPointerDown={(e) => e.stopPropagation()}
       onWheel={(e) => e.stopPropagation()}
     >
-      {/* Village overview popover */}
-      {showVillagePanel && (
-        <div
-          className="mb-2 ml-auto w-[330px] rounded-xl border p-3.5 shadow-2xl"
-          style={{
-            backgroundColor: 'rgba(22, 19, 16, 0.96)',
-            borderColor: 'rgba(235, 224, 206, 0.18)',
-            color: '#F4EDE0',
-          }}
-        >
-          <div className="flex items-center justify-between pb-2 mb-2.5 border-b border-white/10">
-            <div className="flex items-center gap-2">
-              <Home className="w-4 h-4 text-[#E09F3E]" />
-              <span className="text-xs font-semibold tracking-wide">Your Woodland Village</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                setShowVillagePanel(false);
-                setConfirmReset(false);
-              }}
-              className="text-stone-400 hover:text-stone-100 p-1 rounded"
-              title="Close village overview"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          <div className="grid grid-cols-3 gap-2 text-center mb-3 py-1.5 rounded-lg bg-white/[0.04]">
-            <div>
-              <div className="text-sm font-semibold tabular-nums text-[#F4EDE0]">{snapshot.pieceCount}</div>
-              <div className="text-[10px] text-stone-400">Pieces</div>
-            </div>
-            <div>
-              <div className="text-sm font-semibold tabular-nums text-[#E09F3E]">{snapshot.cottageCount}</div>
-              <div className="text-[10px] text-stone-400">Cottages</div>
-            </div>
-            <div>
-              <div className="text-sm font-semibold tabular-nums text-[#9EC478]">{snapshot.villagerCount}</div>
-              <div className="text-[10px] text-stone-400">Villagers</div>
-            </div>
-          </div>
-
-          {clusters.length === 0 ? (
-            <p className="text-[11px] text-stone-400 leading-relaxed mb-3">
-              Place a Fieldstone Plinth, cottage walls, an arched door, and a mossy roof to awaken your first woodland cottage.
-            </p>
-          ) : (
-            <div className="max-h-36 overflow-y-auto space-y-1.5 mb-3 pr-1">
-              {clusters.map((c) => (
-                <div
-                  key={c.id}
-                  className="flex items-center justify-between text-[11px] px-2.5 py-1.5 rounded-lg bg-white/[0.04]"
-                >
-                  <div>
-                    <div className="font-medium text-stone-100">{c.name}</div>
-                    <div className="text-[10px] text-stone-400">
-                      {c.isComplete
-                        ? c.residentName
-                          ? `Home of ${c.residentName} (${c.residentRole})`
-                          : 'Completed cottage'
-                        : 'Needs door, walls & roof'}
-                    </div>
-                  </div>
-                  <span
-                    className="text-[10px] font-medium"
-                    style={{ color: c.isComplete ? '#9EC478' : '#C9B99F' }}
-                  >
-                    {c.isComplete ? 'Lived-In' : 'In Progress'}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-
-          <div className="flex items-center gap-2 pt-2 border-t border-white/10">
-            <button
-              type="button"
-              disabled={snapshot.pieceCount === 0}
-              onClick={() => {
-                onPromoteToLevel();
-                setShowVillagePanel(false);
-              }}
-              className="flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-[#E09F3E] text-[#1C1611] hover:bg-[#EBB054] disabled:opacity-40 transition-colors"
-            >
-              <Save className="w-3.5 h-3.5" />
-              Save to Level
-            </button>
-            {!confirmReset ? (
-              <button
-                type="button"
-                disabled={snapshot.pieceCount === 0}
-                onClick={() => setConfirmReset(true)}
-                className="px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-stone-300 hover:text-rose-300 bg-white/[0.06] hover:bg-white/[0.1] disabled:opacity-40 transition-colors"
-              >
-                Reset
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  onResetVillage();
-                  setConfirmReset(false);
-                  setShowVillagePanel(false);
-                }}
-                className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-rose-600 text-white hover:bg-rose-500 transition-colors"
-              >
-                Confirm Clear
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Main Collapsible Builder Dock */}
+      {/* ========================================================================= */}
+      {/* LEFT PANEL: Asset Library & Material Palette (Sliding Wood-Textured Panel) */}
+      {/* ========================================================================= */}
       <div
-        className="rounded-xl border shadow-2xl overflow-hidden"
+        className={`fixed top-[108px] bottom-12 left-3 w-80 sm:w-96 max-w-[calc(50vw-16px)] pointer-events-auto transition-transform duration-300 ease-out z-40 flex flex-col rounded-2xl border-2 border-[#82542a] shadow-[0_16px_50px_rgba(0,0,0,0.85)] ring-1 ring-[#c28448]/40 backdrop-blur-md overflow-hidden ${
+          leftCollapsed ? '-translate-x-[calc(100%+16px)]' : 'translate-x-0'
+        }`}
         style={{
-          backgroundColor: 'rgba(22, 19, 16, 0.92)',
-          borderColor: 'rgba(235, 224, 206, 0.16)',
+          background: 'radial-gradient(ellipse at top left, rgba(78, 48, 26, 0.45), transparent 70%), linear-gradient(180deg, rgba(38, 22, 12, 0.98) 0%, rgba(22, 12, 6, 0.98) 100%)',
           color: '#F4EDE0',
         }}
       >
-        {/* Top Utility Strip */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-white/10">
+        {/* Left Wood Header */}
+        <div
+          className="px-3.5 py-2.5 flex items-center justify-between border-b border-[#82542a]/80"
+          style={{ background: 'linear-gradient(90deg, #442614 0%, #5d341b 50%, #442614 100%)' }}
+        >
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setCollapsed((v) => !v)}
-              className="flex items-center gap-1.5 px-2 py-1 rounded-md text-xs font-semibold text-[#E09F3E] hover:bg-white/[0.06] transition-colors"
-              title={collapsed ? 'Expand builder dock' : 'Collapse builder dock'}
+            <div className="w-6 h-6 rounded-md bg-[#2b160b] border border-[#a26835]/60 flex items-center justify-center text-[#e8cfa0]">
+              <Layers className="w-3.5 h-3.5 text-[#e09f3e]" />
+            </div>
+            <div>
+              <div className="text-xs font-bold tracking-wider text-[#faedd4] uppercase">Craft Library</div>
+              <div className="text-[10px] text-[#cfb692] flex items-center gap-1.5">
+                <span>{categoryPieces.length} pieces</span>
+                <span>•</span>
+                <span className="text-[#9ec478]">{snapshot.pieceCount} placed</span>
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setLeftCollapsed(true)}
+            className="flex items-center gap-1 px-2 py-1 rounded-lg bg-[#2b160b] border border-[#82542a] text-[10px] font-bold text-[#f6c166] hover:bg-[#432614] hover:border-[#f6c166] transition-colors shrink-0"
+            title="Retract Library panel for a larger view"
+          >
+            <ChevronLeft className="w-3.5 h-3.5" />
+            <span>Hide</span>
+          </button>
+        </div>
+
+        {/* Scrollable Content */}
+        <div className="flex-1 overflow-y-auto px-3 py-2.5 space-y-3.5 scrollbar-thin scrollbar-thumb-[#82542a]/50">
+          {/* Category Dropdown & Tabs */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-[#f0dfc8]">
+              <span className="uppercase tracking-wider text-[10px] text-[#bca280]">Piece Subject</span>
+              <span className="text-[10px] text-[#e09f3e] capitalize">{snapshot.selectedCategory}</span>
+            </div>
+            <select
+              value={snapshot.selectedCategory}
+              onChange={(e) => onSelectCategory(e.target.value as CottagePieceCategory)}
+              className="w-full px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[#2a170c] border border-[#7d4e25] text-[#faedd4] focus:outline-none focus:ring-1 focus:ring-[#e09f3e] cursor-pointer shadow-inner"
             >
-              <Hammer className="w-3.5 h-3.5" />
-              <span>Cottage Builder</span>
-              {collapsed ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-            </button>
+              {COTTAGE_CATEGORIES.map((cat) => (
+                <option key={cat.id} value={cat.id} className="bg-[#24130a] text-[#faedd4]">
+                  {cat.label}
+                </option>
+              ))}
+            </select>
 
-            <span className="h-3.5 w-px bg-white/12" />
+            {/* Horizontal Category Pill Tabs */}
+            <div className="grid grid-cols-3 gap-1 pt-1">
+              {COTTAGE_CATEGORIES.map((cat) => {
+                const isSel = snapshot.selectedCategory === cat.id;
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => onSelectCategory(cat.id)}
+                    className={`px-1.5 py-1 rounded text-[10px] font-medium truncate text-center transition-all ${
+                      isSel
+                        ? 'bg-[#e09f3e] text-[#1a0f07] font-bold shadow-sm'
+                        : 'bg-[#2b170c]/80 text-[#cfb692] hover:bg-[#3d2212] hover:text-[#faedd4] border border-[#5d341b]/50'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
-            {/* Style Pack Selector */}
-            <div className="flex items-center gap-1">
+          {/* Material Library & Swatches */}
+          <div className="space-y-1.5 pt-1 border-t border-[#683f1d]/50">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-[#f0dfc8]">
+              <span className="uppercase tracking-wider text-[10px] text-[#bca280]">Material Palette</span>
+              <div className="flex items-center gap-1">
+                <span
+                  className="w-2.5 h-2.5 rounded-sm border border-white/30"
+                  style={{ backgroundColor: activeMaterialSwatch?.swatch ?? '#8B5A34' }}
+                />
+                <span className="text-[10px] text-[#faedd4] font-medium">{activeMaterialSwatch?.label}</span>
+              </div>
+            </div>
+
+            {/* Material Family Dropdown & Filter */}
+            <div className="flex items-center gap-1.5">
+              <select
+                value={selectedMaterialFamily}
+                onChange={(e) => setSelectedMaterialFamily(e.target.value as CottageMaterialFamily | 'all')}
+                className="flex-1 px-2 py-1 rounded text-[11px] font-medium bg-[#2a170c] border border-[#7d4e25] text-[#faedd4] focus:outline-none cursor-pointer"
+              >
+                <option value="all">All Families (27 Materials)</option>
+                {COTTAGE_MATERIAL_FAMILIES.map((fam) => (
+                  <option key={fam.id} value={fam.id} className="bg-[#24130a]">
+                    {fam.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Swatches Grid */}
+            <div className="grid grid-cols-4 gap-1.5 max-h-36 overflow-y-auto pr-1 py-1 scrollbar-thin scrollbar-thumb-[#82542a]/40">
+              {filteredSwatches.map((mat) => {
+                const isSel = snapshot.selectedMaterial === mat.id;
+                return (
+                  <button
+                    key={mat.id}
+                    type="button"
+                    onClick={() => onSelectMaterial(mat.id)}
+                    title={`${mat.label} (${mat.family}): ${mat.blurb}`}
+                    className={`group relative p-1 rounded-lg border text-left transition-all ${
+                      isSel
+                        ? 'border-[#f6c166] bg-[#533017] shadow-md ring-1 ring-[#f6c166]/50'
+                        : 'border-[#5d341b]/60 bg-[#28150a]/90 hover:border-[#965c2b] hover:bg-[#381e0f]'
+                    }`}
+                  >
+                    <div
+                      className="w-full h-5 rounded border border-black/40 shadow-inner mb-1 flex items-center justify-center"
+                      style={{ backgroundColor: mat.swatch }}
+                    >
+                      {isSel && <Sparkles className="w-2.5 h-2.5 text-white drop-shadow" />}
+                    </div>
+                    <div className="text-[9px] font-semibold text-[#f4ede0] truncate leading-tight group-hover:text-white">
+                      {mat.label}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Piece Catalog Grid (2 columns) */}
+          <div className="space-y-1.5 pt-1 border-t border-[#683f1d]/50">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-[#f0dfc8]">
+              <span className="uppercase tracking-wider text-[10px] text-[#bca280]">Select Piece</span>
+              <input
+                type="text"
+                placeholder="Search..."
+                value={pieceFilter}
+                onChange={(e) => setPieceFilter(e.target.value)}
+                className="w-24 px-1.5 py-0.5 rounded text-[10px] bg-[#2a170c] border border-[#683f1d] text-[#faedd4] focus:outline-none placeholder-[#8b6e51]"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 max-h-72 overflow-y-auto pr-1 scrollbar-thin scrollbar-thumb-[#82542a]/50">
+              {categoryPieces.map((piece) => {
+                const isSel = snapshot.selectedPieceId === piece.id;
+                const affordable = canAffordPiece(piece);
+                return (
+                  <button
+                    key={piece.id}
+                    type="button"
+                    disabled={!affordable}
+                    onClick={() => onSelectPiece(piece.id)}
+                    className={`p-2 rounded-xl border text-left flex flex-col justify-between transition-all ${
+                      isSel
+                        ? 'border-[#f6c166] bg-gradient-to-b from-[#5c341b] to-[#3f210e] text-[#faedd4] shadow-md ring-1 ring-[#f6c166]/60'
+                        : affordable
+                        ? 'border-[#683f1d]/70 bg-[#2b170c]/90 text-[#d8c3a5] hover:border-[#a26835] hover:bg-[#381e0f]'
+                        : 'border-[#422513]/40 bg-[#1e1007]/60 text-[#7d654c] opacity-60 cursor-not-allowed'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-1 mb-1.5">
+                      <div
+                        className={`w-8 h-8 rounded-lg flex items-center justify-center border shadow-inner ${
+                          isSel
+                            ? 'bg-[#3b2010] border-[#f6c166]/80 text-[#f6c166]'
+                            : 'bg-[#1f1007] border-[#552f16] text-[#c9b99f]'
+                        }`}
+                      >
+                        <PieceGlyph pieceId={piece.id} />
+                      </div>
+                      <span className="text-[9px] font-mono px-1 py-0.5 rounded bg-black/30 text-[#e09f3e] border border-[#5d341b]/40">
+                        {piece.footprint[0].toFixed(1)}×{piece.footprint[2].toFixed(1)}m
+                      </span>
+                    </div>
+
+                    <div>
+                      <div className="text-[11px] font-bold leading-tight truncate text-[#faedd4]">
+                        {piece.label}
+                      </div>
+                      <div className="text-[9px] text-[#bca280] line-clamp-1 mt-0.5">
+                        {piece.blurb}
+                      </div>
+                    </div>
+
+                    {snapshot.economyMode === 'gatherResources' && piece.costs.length > 0 && (
+                      <div className="flex flex-wrap gap-1 mt-1.5 pt-1 border-t border-black/20">
+                        {piece.costs.map((c) => {
+                          const hasEnough = (qtyByItem[c.itemId] ?? 0) >= c.qty;
+                          return (
+                            <span
+                              key={c.itemId}
+                              className={`text-[8.5px] px-1 py-0.2 rounded font-medium ${
+                                hasEnough
+                                  ? 'bg-[#2b3a1a] text-[#b8df90]'
+                                  : 'bg-[#3a1a1a] text-[#f28b82]'
+                              }`}
+                            >
+                              {c.qty} {RESOURCE_DISPLAY_NAMES[c.itemId] ?? c.itemId}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Architectural Element Sizing, Depth & ±45° Flip Controls */}
+          {(snapshot.selectedCategory === 'elements' || snapshot.selectedElementId !== null) && (
+            <div className="space-y-2 pt-2 border-t border-[#683f1d]/60">
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[10px] uppercase font-bold tracking-wider text-[#f6c166]">
+                  {snapshot.selectedElementId
+                    ? `Fit Selected: ${snapshot.selectedElementLabel}`
+                    : `Element Fit: ${selectedDef?.shortLabel ?? 'Beam'}`}
+                </span>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={onFlipElement}
+                    className={`flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border whitespace-nowrap transition-colors ${
+                      (snapshot.selectedElementParams?.flipElement ?? snapshot.previewElementParams.flipElement)
+                        ? 'bg-[#e09f3e] text-[#1a0f07] border-[#f6c166]'
+                        : 'bg-[#2a170c] text-[#faedd4] border-[#7d4e25] hover:bg-[#3d2212]'
+                    }`}
+                    title="Flip diagonal ±45° or mirror element orientation"
+                  >
+                    <FlipHorizontal2 className="w-3 h-3" />
+                    <span>Flip ±45°</span>
+                  </button>
+                  {snapshot.selectedElementId && (
+                    <button
+                      type="button"
+                      onClick={onAutoFitElement}
+                      className="flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-[#9ec478] text-[#12200a] hover:bg-[#b4dc8e] whitespace-nowrap transition-colors"
+                      title="Automatically stretch & snap element flush to the wall bay behind it"
+                    >
+                      <Wand2 className="w-3 h-3" />
+                      <span>Auto-Fit</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {(() => {
+                const ep = snapshot.selectedElementParams;
+                const defW = selectedDef?.footprint[0] ?? 2.0;
+                const defH = selectedDef?.footprint[1] ?? 1.8;
+                const wVal = ep?.width ?? defW;
+                const hVal = ep?.height ?? defH;
+                const thickVal = ep?.beamThickness ?? snapshot.previewElementParams.beamThickness;
+                const depthVal = ep?.depthOffset ?? snapshot.previewElementParams.depthOffset;
+                return (
+                  <div className="space-y-1.5 rounded-xl bg-[#1e1007]/90 border border-[#5d341b]/70 p-2">
+                    <div>
+                      <div className="flex justify-between text-[10px] text-[#e8cfa0]">
+                        <span>Width / Length</span>
+                        <span className="font-mono tabular-nums text-[#f6c166]">{wVal.toFixed(2)}m</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.3}
+                        max={5.5}
+                        step={0.05}
+                        value={wVal}
+                        onChange={(e) => onUpdateElementParams?.({ width: Number(e.target.value) })}
+                        className="w-full accent-[#e09f3e] h-1.5 cursor-pointer"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex justify-between text-[10px] text-[#e8cfa0]">
+                        <span>Height</span>
+                        <span className="font-mono tabular-nums text-[#f6c166]">{hVal.toFixed(2)}m</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.12}
+                        max={4.2}
+                        step={0.05}
+                        value={hVal}
+                        onChange={(e) => onUpdateElementParams?.({ height: Number(e.target.value) })}
+                        className="w-full accent-[#e09f3e] h-1.5 cursor-pointer"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <div className="flex justify-between text-[9.5px] text-[#cfb692]">
+                          <span>Beam Size</span>
+                          <span className="font-mono tabular-nums text-[#faedd4]">{thickVal.toFixed(2)}m</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.08}
+                          max={0.36}
+                          step={0.01}
+                          value={thickVal}
+                          onChange={(e) => onUpdateElementParams?.({ beamThickness: Number(e.target.value) })}
+                          className="w-full accent-[#e09f3e] h-1.5 cursor-pointer"
+                        />
+                      </div>
+                      <div>
+                        <div className="flex justify-between text-[9.5px] text-[#cfb692]">
+                          <span>Wall Depth</span>
+                          <span className="font-mono tabular-nums text-[#faedd4]">
+                            {depthVal >= 0 ? `+${depthVal.toFixed(2)}` : depthVal.toFixed(2)}m
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={-0.18}
+                          max={0.24}
+                          step={0.01}
+                          value={depthVal}
+                          onChange={(e) => onUpdateElementParams?.({ depthOffset: Number(e.target.value) })}
+                          className="w-full accent-[#e09f3e] h-1.5 cursor-pointer"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+          )}
+
+          {/* Freestyle 3D Surface Brushes (Clumped Moss, Ivy Vines, Crevice Weeds, 3D Cracks, Chips) */}
+          <div className="space-y-2 pt-2 border-t border-[#683f1d]/60">
+            <div className="flex items-center justify-between gap-1">
+              <div className="flex items-center gap-1.5">
+                <Sprout className="w-3.5 h-3.5 text-[#9ec478]" />
+                <span className="text-[10px] uppercase font-bold tracking-wider text-[#f0dfc8]">
+                  3D Surface Brushes
+                </span>
+              </div>
+              {snapshot.surfaceDetailCount > 0 && (
+                <button
+                  type="button"
+                  onClick={onClearSurfaceDetails}
+                  className="text-[9.5px] px-1.5 py-0.5 rounded bg-[#2b170c] hover:bg-rose-900/60 text-[#cfb692] hover:text-rose-200 border border-[#5d341b] whitespace-nowrap transition-colors"
+                  title="Remove all painted 3D moss, ivy, weeds, cracks & chips"
+                >
+                  Clear ({snapshot.surfaceDetailCount})
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5">
+              {SURFACE_DETAIL_BRUSHES.map((brush) => {
+                const isOn = snapshot.activeSurfaceBrush === brush.id;
+                return (
+                  <button
+                    key={brush.id}
+                    type="button"
+                    onClick={() => onSetSurfaceBrush?.(isOn ? null : brush.id)}
+                    title={brush.blurb}
+                    className={`px-1.5 py-1.5 rounded-lg border text-center flex flex-col items-center justify-center gap-1 transition-all ${
+                      isOn
+                        ? 'border-[#9ec478] bg-[#2a3b18] text-[#faedd4] shadow-sm ring-1 ring-[#9ec478]/60'
+                        : 'border-[#5d341b]/70 bg-[#261409]/90 text-[#d8c3a5] hover:border-[#82542a] hover:bg-[#361c0d]'
+                    }`}
+                  >
+                    <span
+                      className="w-3.5 h-3.5 rounded-full border border-white/30"
+                      style={{ backgroundColor: brush.accent }}
+                    />
+                    <span className="text-[9.5px] font-bold leading-tight whitespace-nowrap">
+                      {brush.label}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {snapshot.activeSurfaceBrush && (
+              <div className="rounded-xl bg-[#1a2211]/85 border border-[#61823b]/70 p-2 space-y-1.5">
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <div className="flex justify-between text-[9.5px] text-[#d5e5be]">
+                      <span>Brush Size</span>
+                      <span className="font-mono tabular-nums">{snapshot.surfaceBrushSize.toFixed(2)}m</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.18}
+                      max={1.6}
+                      step={0.04}
+                      value={snapshot.surfaceBrushSize}
+                      onChange={(e) => onSetSurfaceBrushSettings?.({ size: Number(e.target.value) })}
+                      className="w-full accent-[#9ec478] h-1.5 cursor-pointer"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-[9.5px] text-[#d5e5be]">
+                      <span>Density</span>
+                      <span className="font-mono tabular-nums">{Math.round(snapshot.surfaceBrushDensity * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.25}
+                      max={1.5}
+                      step={0.05}
+                      value={snapshot.surfaceBrushDensity}
+                      onChange={(e) => onSetSurfaceBrushSettings?.({ density: Number(e.target.value) })}
+                      className="w-full accent-[#9ec478] h-1.5 cursor-pointer"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-1.5 pt-0.5">
+                  {snapshot.activeSurfaceBrush === 'weeds' ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onSetSurfaceBrushSettings?.({ creviceLock: !snapshot.surfaceBrushCreviceLock })
+                      }
+                      className={`flex-1 px-2 py-1 rounded text-[10px] font-bold border whitespace-nowrap transition-colors ${
+                        snapshot.surfaceBrushCreviceLock
+                          ? 'bg-[#364d1d] border-[#9ec478] text-[#e5f5d0]'
+                          : 'bg-[#1e1007] border-[#5d341b] text-[#cfb692]'
+                      }`}
+                      title="Restrict ground & stone weeds to actual cobblestone cracks and mortar joints"
+                    >
+                      Crevice-Lock: {snapshot.surfaceBrushCreviceLock ? 'ON' : 'OFF'}
+                    </button>
+                  ) : (
+                    <span className="text-[10px] text-[#b4dc8e] truncate">
+                      Drag surface to paint · Drag sky to orbit
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onSetSurfaceBrush?.(null)}
+                    className="px-2.5 py-1 rounded text-[10px] font-bold bg-[#9ec478] text-[#12200a] hover:bg-[#b4dc8e] whitespace-nowrap shrink-0"
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Style Pack Selector Strip */}
+          <div className="pt-2 border-t border-[#683f1d]/50">
+            <div className="text-[10px] uppercase font-bold text-[#bca280] mb-1 tracking-wider">
+              Woodland Style Theme
+            </div>
+            <div className="grid grid-cols-3 gap-1">
               {BUILDING_STYLE_PACKS.map((pack) => {
                 const isSel = snapshot.stylePackId === pack.id;
                 return (
@@ -776,822 +699,1087 @@ export const PlayerBuilderDock: React.FC<PlayerBuilderDockProps> = ({
                     type="button"
                     onClick={() => onSelectStylePack(pack.id)}
                     title={pack.blurb}
-                    className={`flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] font-medium transition-colors ${
+                    className={`px-1.5 py-1 rounded-md text-[10px] font-semibold flex items-center justify-center gap-1 border truncate transition-all ${
                       isSel
-                        ? 'bg-white/[0.13] text-[#F4EDE0]'
-                        : 'text-stone-400 hover:text-stone-200 hover:bg-white/[0.05]'
+                        ? 'bg-[#5c341b] border-[#f6c166] text-[#faedd4] shadow-sm'
+                        : 'bg-[#2b170c] border-[#552f16] text-[#bca280] hover:text-[#faedd4]'
                     }`}
                   >
                     <span
-                      className="w-2.5 h-2.5 rounded-sm border border-white/25"
+                      className="w-2 h-2 rounded-full shrink-0"
                       style={{ backgroundColor: pack.accentSwatch }}
                     />
-                    <span className="hidden sm:inline">{pack.name}</span>
+                    <span className="truncate">{pack.name}</span>
                   </button>
                 );
               })}
             </div>
           </div>
+        </div>
+      </div>
 
-          {/* Right Action Tools */}
-          <div className="flex flex-wrap items-center gap-1">
-            <button
-              type="button"
-              onClick={onToggleNavigate}
-              className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-colors ${
-                snapshot.navigateMode
-                  ? 'bg-[#9EC478] text-[#151D10]'
-                  : 'bg-white/[0.06] text-stone-200 hover:bg-white/[0.12]'
-              }`}
-              title="Deselect piece & tools to freely navigate around structure (N)"
-            >
-              <Navigation className="w-3.5 h-3.5" />
-              <span>Navigate</span>
-              <span className="text-[10px] opacity-70">N</span>
-            </button>
+      {/* Left Collapsed Re-open Tab */}
+      {leftCollapsed && (
+        <button
+          type="button"
+          onClick={() => setLeftCollapsed(false)}
+          className="fixed top-1/2 -translate-y-1/2 left-0 z-50 pointer-events-auto px-3 py-2.5 rounded-r-xl bg-[#2e1a0e]/95 border-y-2 border-r-2 border-[#f6c166]/80 text-[#faedd4] shadow-2xl flex items-center gap-1.5 hover:bg-[#432614] hover:border-[#f6c166] transition-all backdrop-blur-md"
+          title="Bring back Craft Library panel"
+        >
+          <Layers className="w-4 h-4 text-[#e09f3e]" />
+          <span className="text-xs font-bold uppercase tracking-wider">Library</span>
+          <ChevronRight className="w-3.5 h-3.5 text-[#f6c166]" />
+        </button>
+      )}
 
-            <button
-              type="button"
-              onClick={onToggleDetachedCam}
-              className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-colors ${
-                snapshot.detachedCam
-                  ? 'bg-[#E09F3E]/25 text-[#F4D28A] border border-[#E09F3E]/45'
-                  : 'bg-white/[0.06] text-stone-200 hover:bg-white/[0.12]'
-              }`}
-              title={
-                snapshot.detachedCam
-                  ? 'Detached Free Camera: drag to orbit 360°, right-drag/2-finger pan, wheel/pinch zoom (click to follow hero)'
-                  : 'Follow Hero Camera (click to detach & orbit around building)'
-              }
-            >
-              <Orbit className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">Free Cam</span>
-            </button>
+      {/* Top-Center Interactive Selection, Paint & Full-View Strip */}
+      <div className="fixed top-[60px] left-1/2 -translate-x-1/2 z-[45] pointer-events-auto flex flex-nowrap items-center justify-center gap-1.5 px-3 py-1.5 rounded-full bg-[#1e1007]/95 border border-[#f6c166]/70 shadow-[0_6px_24px_rgba(0,0,0,0.65)] backdrop-blur-md max-w-[94vw] whitespace-nowrap">
+        <span className="flex items-center gap-1.5 text-xs font-bold text-[#faedd4] pl-1 min-w-0">
+          <span
+            className="w-2 h-2 rounded-full shrink-0"
+            style={{
+              backgroundColor: snapshot.activeSurfaceBrush
+                ? '#9ec478'
+                : snapshot.paintMode
+                ? '#e09f3e'
+                : snapshot.selectedPaintId
+                ? '#f6c166'
+                : snapshot.navigateMode
+                ? '#9ec478'
+                : '#cfb692',
+            }}
+          />
+          <span className="truncate max-w-[36vw] sm:max-w-[260px]">
+            {snapshot.activeSurfaceBrush
+              ? `${SURFACE_DETAIL_BRUSHES.find((b) => b.id === snapshot.activeSurfaceBrush)?.label ?? 'Detail'} Brush Active`
+              : snapshot.selectedPaintId && snapshot.selectedPaintLabel
+              ? `${snapshot.selectedClusterName ? `${snapshot.selectedClusterName} · ` : ''}${snapshot.selectedPaintLabel} selected`
+              : snapshot.selectedClusterName
+              ? `${snapshot.selectedClusterName} selected`
+              : 'No target selected'}
+          </span>
+        </span>
+        <button
+          type="button"
+          onClick={onToggleNavigate}
+          className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-all shrink-0 ${
+            snapshot.navigateMode && !snapshot.paintMode
+              ? 'bg-[#9ec478] text-[#12200a] border-[#b4dc8e] shadow-sm'
+              : 'bg-[#2b170c] text-[#faedd4] border-[#7d4e25] hover:bg-[#3d2212]'
+          }`}
+          title="Select Mode [N]: Click any visible exterior wall, roof, or object"
+        >
+          Select [N]
+        </button>
+        <button
+          type="button"
+          onClick={onTogglePaintMode}
+          className={`flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold border transition-all shrink-0 ${
+            snapshot.paintMode
+              ? 'bg-[#e09f3e] text-[#190f07] border-[#f6c166] shadow-[0_0_12px_rgba(224,159,62,0.55)]'
+              : 'bg-[#2b170c] text-[#faedd4] border-[#7d4e25] hover:bg-[#3d2212]'
+          }`}
+          title="Paint Mode [P]: Fluidly paint clicked pieces (click again when finished to deselect)"
+        >
+          <Paintbrush className="w-3 h-3" />
+          <span>{snapshot.paintMode ? 'Paint ON (Done)' : 'Paint [P]'}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            const collapseAll = !(leftCollapsed && rightCollapsed);
+            setLeftCollapsed(collapseAll);
+            setRightCollapsed(collapseAll);
+          }}
+          className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-[#2b170c] hover:bg-[#3d2212] text-[#f6c166] border border-[#7d4e25] transition-colors shrink-0"
+          title="Retract or restore side panels for a larger workspace"
+        >
+          {leftCollapsed && rightCollapsed ? 'Show Panels' : 'Full Screen'}
+        </button>
+      </div>
 
-            <button
-              type="button"
-              onClick={onFocusStructure}
-              className="flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium bg-white/[0.06] text-stone-200 hover:bg-white/[0.12] transition-colors"
-              title="Re-center camera on the main cottage structure (F)"
-            >
-              <Crosshair className="w-3.5 h-3.5" />
-              <span className="hidden lg:inline">Focus</span>
-              <span className="text-[10px] opacity-70">F</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onToggleBirdEye}
-              className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-colors ${
-                snapshot.birdEye
-                  ? 'bg-[#E09F3E] text-[#1C1611]'
-                  : 'bg-white/[0.06] text-stone-200 hover:bg-white/[0.12]'
-              }`}
-              title="Toggle elevated Bird's-Eye layout camera (V)"
-            >
-              <Eye className="w-3.5 h-3.5" />
-              <span>Bird&apos;s-Eye</span>
-              <span className="text-[10px] opacity-70">V</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onToggleFreePlace}
-              className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-colors ${
-                snapshot.freePlace
-                  ? 'bg-white/[0.16] text-[#F4EDE0]'
-                  : 'bg-white/[0.06] text-stone-200 hover:bg-white/[0.12]'
-              }`}
-              title="Switch between magnetic snap and organic free placement (Shift)"
-            >
-              {snapshot.freePlace ? <Grid2x2 className="w-3.5 h-3.5" /> : <Magnet className="w-3.5 h-3.5 text-[#E09F3E]" />}
-              <span>{snapshot.freePlace ? 'Free' : 'Snap'}</span>
-            </button>
-
-            <div
-              className="flex items-center rounded-md bg-white/[0.06] overflow-hidden"
-              title="Rotate piece left / right (Shift+R / R) — works when placing, moving, or resizing"
-            >
-              <button
-                type="button"
-                onClick={() => onRotate(-1)}
-                className="px-1.5 py-1 text-stone-300 hover:text-white hover:bg-white/[0.12] transition-colors"
-                aria-label="Rotate left"
-                title="Rotate left (Shift+R)"
-              >
-                <RotateCcw className="w-3 h-3" />
-              </button>
-              <button
-                type="button"
-                onClick={() => onRotate(1)}
-                className="flex items-center gap-1 px-1.5 py-1 text-[11px] font-medium text-stone-100 hover:bg-white/[0.12] transition-colors"
-                title="Rotate right (R)"
-              >
-                <RotateCw className="w-3.5 h-3.5 text-[#E09F3E]" />
-                <span>Rotate</span>
-                <span className="tabular-nums text-[#E8CFA0]">{activeRotDeg}°</span>
-              </button>
+      {/* ========================================================================= */}
+      {/* RIGHT PANEL: Surface Painting (Top) + Build Tools (Bottom)               */}
+      {/* ========================================================================= */}
+      <div
+        className={`fixed top-[108px] bottom-12 right-3 w-80 sm:w-96 max-w-[calc(50vw-16px)] pointer-events-auto transition-transform duration-300 ease-out z-40 flex flex-col rounded-2xl border-2 border-[#82542a] shadow-[0_16px_50px_rgba(0,0,0,0.85)] ring-1 ring-[#c28448]/40 backdrop-blur-md overflow-hidden ${
+          rightCollapsed ? 'translate-x-[calc(100%+16px)]' : 'translate-x-0'
+        }`}
+        style={{
+          background: 'radial-gradient(ellipse at top right, rgba(78, 48, 26, 0.45), transparent 70%), linear-gradient(180deg, rgba(38, 22, 12, 0.98) 0%, rgba(22, 12, 6, 0.98) 100%)',
+          color: '#F4EDE0',
+        }}
+      >
+        {/* Right Wood Header */}
+        <div
+          className="px-3.5 py-2.5 flex items-center justify-between border-b border-[#82542a]/80"
+          style={{ background: 'linear-gradient(90deg, #442614 0%, #5d341b 50%, #442614 100%)' }}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-6 h-6 rounded-md bg-[#2b160b] border border-[#a26835]/60 flex items-center justify-center text-[#e8cfa0] shrink-0">
+              <Paintbrush className="w-3.5 h-3.5 text-[#e09f3e]" />
             </div>
-
-            <button
-              type="button"
-              onClick={onCycleVariant}
-              className="flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium bg-white/[0.06] text-stone-200 hover:bg-white/[0.12] transition-colors"
-              title="Vary organic timber, stone, and picket irregularity (Q)"
-            >
-              <Shuffle className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">Vary</span>
-            </button>
-
-            {/* Story / Upper Level Stepper */}
-            <div
-              className="flex items-center rounded-md bg-white/[0.06] overflow-hidden"
-              title="Stack wall height level ([ / ]) — or just aim at top of a wall to Auto-stack"
-            >
-              <button
-                type="button"
-                onClick={() => onStepElevation(-1)}
-                disabled={snapshot.elevationStep <= 0}
-                className="px-1.5 py-1 text-stone-300 hover:bg-white/[0.12] disabled:opacity-30 transition-colors"
-                aria-label="Lower level"
-              >
-                <Minus className="w-3 h-3" />
-              </button>
-              <span className="flex items-center gap-1 px-1.5 text-[11px] font-medium text-[#E8CFA0] tabular-nums">
-                <Layers className="w-3 h-3 text-[#E09F3E]" />
-                <span>{snapshot.stackLevelLabel}</span>
-              </span>
-              <button
-                type="button"
-                onClick={() => onStepElevation(1)}
-                disabled={snapshot.elevationStep >= 4}
-                className="px-1.5 py-1 text-stone-300 hover:bg-white/[0.12] disabled:opacity-30 transition-colors"
-                aria-label="Raise level"
-              >
-                <Plus className="w-3 h-3" />
-              </button>
+            <div className="min-w-0">
+              <div className="text-xs font-bold tracking-wider text-[#faedd4] uppercase truncate">Craft & Build Studio</div>
+              <div className="text-[10px] text-[#cfb692] truncate">Surface painting, relief & transforms</div>
             </div>
-
-            {/* Move Gizmo Mode Toggle */}
-            <button
-              type="button"
-              onClick={onToggleMoveMode}
-              className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-colors ${
-                snapshot.moveMode || snapshot.selectedMoveId
-                  ? 'bg-[#4FD1C5] text-[#102A28]'
-                  : 'bg-white/[0.06] text-stone-200 hover:bg-white/[0.12]'
-              }`}
-              title="Move & rotate any placed piece using 3D X/Y/Z arrows visible through walls (G)"
-            >
-              <Move className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">Move</span>
-              <span className="text-[10px] opacity-70">G</span>
-            </button>
-
-            {/* Resize Roof Mode Toggle */}
-            <button
-              type="button"
-              onClick={onToggleResizeMode}
-              className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-colors ${
-                snapshot.resizeMode || snapshot.selectedRoofId
-                  ? 'bg-[#E09F3E] text-[#1C1611]'
-                  : 'bg-white/[0.06] text-stone-200 hover:bg-white/[0.12]'
-              }`}
-              title="Select & drag-resize any roof, gable end, eyebrow/roof dormer, turret cap, chimney, or porch (T)"
-            >
-              <Maximize2 className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">Resize</span>
-              <span className="text-[10px] opacity-70">T</span>
-            </button>
-
-            {/* Copy & Paste Piece */}
-            <button
-              type="button"
-              onClick={onCopy}
-              className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-colors ${
-                snapshot.copyMode
-                  ? 'bg-[#4FD1C5] text-[#102A28]'
-                  : 'bg-white/[0.06] text-stone-200 hover:bg-white/[0.12]'
-              }`}
-              title="Copy selected piece or click any placed piece to copy (Ctrl+C)"
-            >
-              <Copy className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">Copy</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onPaste}
-              disabled={!snapshot.clipboardLabel}
-              className="flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium bg-white/[0.06] text-stone-200 hover:bg-white/[0.12] disabled:opacity-35 transition-colors"
-              title={
-                snapshot.clipboardLabel
-                  ? `Paste ${snapshot.clipboardLabel} (Ctrl+V)`
-                  : 'Copy a piece first (Ctrl+C or Copy tool)'
-              }
-            >
-              <ClipboardPaste className="w-3.5 h-3.5 text-[#4FD1C5]" />
-              <span className="hidden lg:inline max-w-[96px] truncate">
-                {snapshot.clipboardLabel ? `Paste` : 'Paste'}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onToggleRemove}
-              className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-colors ${
-                snapshot.removeMode
-                  ? 'bg-[#D9534F] text-white'
-                  : 'bg-white/[0.06] text-stone-200 hover:bg-white/[0.12]'
-              }`}
-              title="Dismantle placed piece (X)"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Remove</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onUndo}
-              disabled={!snapshot.canUndo}
-              className="p-1.5 rounded-md bg-white/[0.06] text-stone-200 hover:bg-white/[0.12] disabled:opacity-35 transition-colors"
-              title="Undo last action (Ctrl+Z)"
-            >
-              <Undo2 className="w-3.5 h-3.5" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowVillagePanel((v) => !v)}
-              className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-colors ${
-                showVillagePanel
-                  ? 'bg-white/[0.18] text-[#F4EDE0]'
-                  : 'bg-white/[0.06] text-stone-200 hover:bg-white/[0.12]'
-              }`}
-              title="Village cottages, save to level, and reset"
-            >
-              <Home className="w-3.5 h-3.5 text-[#9EC478]" />
-              <span className="tabular-nums">{snapshot.cottageCount}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onCloseBuildMode}
-              className="p-1.5 rounded-md text-stone-400 hover:text-white hover:bg-white/[0.08] transition-colors"
-              title="Exit Build Mode (B / Esc)"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
           </div>
+          <button
+            type="button"
+            onClick={() => setRightCollapsed(true)}
+            className="flex items-center gap-1 px-2 py-1 rounded-lg bg-[#2b160b] border border-[#82542a] text-[10px] font-bold text-[#f6c166] hover:bg-[#432614] hover:border-[#f6c166] transition-colors shrink-0"
+            title="Retract Craft Studio panel for a larger view"
+          >
+            <span>Retract</span>
+            <ChevronRight className="w-3.5 h-3.5" />
+          </button>
         </div>
 
-        {/* Collapsible Catalog Body */}
-        {!collapsed && (
-          <div className="px-3 pt-2 pb-2.5 space-y-2">
-            {/* Category Tabs & Gather Resource Balance */}
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1">
-                {COTTAGE_CATEGORIES.map((cat) => {
-                  const active = snapshot.selectedCategory === cat.id;
-                  return (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      onClick={() => onSelectCategory(cat.id)}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
-                        active
-                          ? 'bg-[#E09F3E] text-[#1C1611]'
-                          : 'text-stone-300 hover:text-white hover:bg-white/[0.06]'
-                      }`}
-                    >
-                      {cat.label}
-                    </button>
-                  );
-                })}
+        {/* Scrollable Content (Divided into Top Half: Surface & Weathering, Bottom Half: Build Tools) */}
+        <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-4 scrollbar-thin scrollbar-thumb-[#82542a]/50">
+          {/* ========================================================================= */}
+          {/* TOP HALF: SURFACE FINISH, NOISE OVERLAYS, EMBOSS & MOVEABLE GRUNGE        */}
+          {/* ========================================================================= */}
+          <div className="rounded-xl border border-[#7d4e25] bg-[#27150a]/90 p-3 space-y-3 shadow-inner">
+            <div className="flex items-center justify-between gap-1.5">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Paintbrush className="w-4 h-4 text-[#e09f3e] shrink-0" />
+                <span className="text-xs font-bold uppercase tracking-wider text-[#faedd4] truncate">
+                  Surface Finish & Distress
+                </span>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={onToggleNavigate}
+                  className={`px-2 py-1 rounded-lg text-[10px] font-bold transition-all border ${
+                    snapshot.navigateMode
+                      ? 'bg-[#9ec478] text-[#12200a] border-[#b4dc8e] shadow-sm'
+                      : 'bg-[#3b2010] text-[#cfb692] border-[#7d4e25] hover:bg-[#522d17] hover:text-[#faedd4]'
+                  }`}
+                  title="Select any visible building wall or roof by clicking or tapping [N]"
+                >
+                  Select [N]
+                </button>
+                <button
+                  type="button"
+                  onClick={onTogglePaintMode}
+                  className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold transition-all border whitespace-nowrap ${
+                    snapshot.paintMode
+                      ? 'bg-[#e09f3e] text-[#190f07] border-[#f6c166] shadow-[0_0_12px_rgba(224,159,62,0.6)]'
+                      : 'bg-[#3b2010] text-[#f4ede0] border-[#7d4e25] hover:bg-[#522d17]'
+                  }`}
+                  title="Paint Mode [P] — click any piece to paint fluidly; click again when done to deselect"
+                >
+                  <span>Paint [P]</span>
+                  <span className="text-[10px] uppercase">{snapshot.paintMode ? 'ON' : 'OFF'}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Active Building & Piece Inspector Card */}
+            <div className="rounded-xl bg-[#1c0e06] border border-[#7d4e25] p-2.5 space-y-2.5 shadow-inner">
+              {/* Building Header & Switcher */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs font-bold text-[#f6c166]">
+                  <div className="flex items-center gap-1.5 truncate">
+                    <Home className="w-3.5 h-3.5 text-[#e09f3e] shrink-0" />
+                    <span className="truncate">{snapshot.selectedClusterName ?? 'No target selected'}</span>
+                  </div>
+                  {snapshot.selectedClusterPieceCount > 0 && (
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#3b2010] text-[#faedd4] border border-[#5d341b] shrink-0 font-mono">
+                      {snapshot.selectedClusterPieceCount} parts
+                    </span>
+                  )}
+                </div>
+
+                {/* Building Switcher dropdown */}
+                <div className="flex items-center gap-1.5">
+                  <select
+                    value={snapshot.selectedClusterId ?? ''}
+                    onChange={(e) => onSelectCluster?.(e.target.value)}
+                    className="flex-1 px-2 py-1.5 rounded-lg text-xs font-semibold bg-[#27150a] border border-[#683f1d] text-[#faedd4] focus:outline-none cursor-pointer truncate"
+                  >
+                    <option value="" disabled>Switch Building...</option>
+                    {(snapshot.availableClusters?.length ? snapshot.availableClusters : clusters).map((cl) => {
+                      const count = 'pieceCount' in cl ? cl.pieceCount : cl.pieceIds.length;
+                      return (
+                        <option key={cl.id} value={cl.id} className="bg-[#1f1007]">
+                          {cl.name} ({count} parts)
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
               </div>
 
-              {snapshot.economyMode === 'gatherResources' ? (
-                <div className="flex items-center gap-3 text-[11px] text-stone-300 tabular-nums">
-                  <span>Wood {qtyByItem.wood_log ?? 0}</span>
-                  <span>Stone {qtyByItem.river_stone ?? 0}</span>
-                  <span>Herbs {qtyByItem.forest_herbs ?? 0}</span>
+              {/* Selected Piece Info & Piece Navigation */}
+              <div className="pt-1.5 border-t border-[#5d341b]/50 space-y-1.5">
+                <div className="flex items-center justify-between text-[10px] font-semibold text-[#cfb692]">
+                  <span>Targeted Piece:</span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => onCyclePieceInCluster?.(-1)}
+                      className="px-2 py-0.5 rounded bg-[#27150a] hover:bg-[#3d1f0d] border border-[#5d341b] text-[#faedd4] text-[9px] font-bold transition-colors"
+                      title="Select previous piece in this building"
+                    >
+                      ◀ Prev
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onCyclePieceInCluster?.(1)}
+                      className="px-2 py-0.5 rounded bg-[#27150a] hover:bg-[#3d1f0d] border border-[#5d341b] text-[#faedd4] text-[9px] font-bold transition-colors"
+                      title="Select next piece in this building"
+                    >
+                      Next ▶
+                    </button>
+                  </div>
                 </div>
-              ) : (
-                <span className="text-[11px] text-stone-400">Cozy Free-Build</span>
+
+                <div className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-[#241208] border border-[#5d341b]">
+                  <span className="text-xs font-bold text-[#faedd4] truncate">
+                    {snapshot.selectedPaintLabel ?? 'None selected'}
+                  </span>
+                  {snapshot.selectedPieceMaterial && (
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#150a04] border border-[#482811] text-[#e09f3e] font-mono shrink-0 ml-1">
+                      {snapshot.selectedPieceMaterial}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* Active Brush Material & Action Buttons */}
+              <div className="flex items-center justify-between px-2.5 py-1 rounded-lg bg-[#241208]/80 border border-[#5d341b]/60 text-[10px]">
+                <span className="text-[#cfb692] font-semibold">Brush Material:</span>
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className="w-3 h-3 rounded-sm border border-white/40 shrink-0"
+                    style={{ backgroundColor: activeMaterialSwatch?.swatch ?? '#8B5A34' }}
+                  />
+                  <span className="font-bold text-[#faedd4]">
+                    {activeMaterialSwatch?.label ?? snapshot.selectedMaterial}
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+                <button
+                  type="button"
+                  onClick={onPaintSelectedPiece}
+                  className="flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-bold bg-[#e09f3e] hover:bg-[#f6c166] text-[#190f07] transition-all border border-[#f6c166] shadow-[0_0_12px_rgba(224,159,62,0.4)]"
+                  title={`Paint selected piece with ${activeMaterialSwatch?.label ?? snapshot.selectedMaterial}`}
+                >
+                  <Paintbrush className="w-3.5 h-3.5" />
+                  <span>Paint Selected</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onApplySurfaceToCluster}
+                  className="flex items-center justify-center gap-1 px-2.5 py-2 rounded-xl text-xs font-bold bg-[#82542a] hover:bg-[#9a6433] text-[#faedd4] transition-colors border border-[#a46d37] shadow-sm"
+                  title="Apply current material and surface finish to all walls & roofs of this building"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-[#f6c166]" />
+                  <span>Entire Building</span>
+                </button>
+              </div>
+            </div>
+
+            {/* 1. Procedural Noise Overlay */}
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-[#faedd4]">
+                <span>Noise Texture Overlay</span>
+                <span className="text-[10px] text-[#e09f3e]">
+                  {Math.round((st.noiseAmount ?? 0.35) * 100)}%
+                </span>
+              </div>
+              <select
+                value={st.noiseType ?? 'fineStucco'}
+                onChange={(e) =>
+                  onUpdateSurfaceTreatment?.({
+                    noiseType: e.target.value as SurfaceNoiseType,
+                  })
+                }
+                className="w-full px-2 py-1 rounded text-xs font-semibold bg-[#1e1007] border border-[#683f1d] text-[#faedd4] focus:outline-none cursor-pointer"
+              >
+                {SURFACE_NOISE_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id} className="bg-[#1f1007]">
+                    {opt.label} — {opt.blurb}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={st.noiseAmount ?? 0.35}
+                onChange={(e) =>
+                  onUpdateSurfaceTreatment?.({
+                    noiseAmount: Number(e.target.value),
+                  })
+                }
+                className="w-full accent-[#e09f3e]"
+              />
+            </div>
+
+            {/* 2. Relief: Bump & Normal Depth + Crevice Emboss */}
+            <div className="grid grid-cols-2 gap-2 pt-1 border-t border-[#5d341b]/50">
+              <div className="space-y-1">
+                <div className="flex justify-between text-[10px] font-semibold text-[#faedd4]">
+                  <span>Bump / Normal</span>
+                  <span className="text-[#e09f3e]">{(st.bumpDepth ?? 1.0).toFixed(1)}x</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={2.5}
+                  step={0.1}
+                  value={st.bumpDepth ?? 1.0}
+                  onChange={(e) =>
+                    onUpdateSurfaceTreatment?.({
+                      bumpDepth: Number(e.target.value),
+                    })
+                  }
+                  className="w-full accent-[#e09f3e]"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex justify-between text-[10px] font-semibold text-[#faedd4]">
+                  <span>Crevice Emboss</span>
+                  <span className="text-[#e09f3e]">{Math.round((st.creviceEmboss ?? 0.5) * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={st.creviceEmboss ?? 0.5}
+                  onChange={(e) =>
+                    onUpdateSurfaceTreatment?.({
+                      creviceEmboss: Number(e.target.value),
+                    })
+                  }
+                  className="w-full accent-[#e09f3e]"
+                />
+              </div>
+            </div>
+
+            {/* 3. Aging & Weathering: Degradation & Moss */}
+            <div className="grid grid-cols-2 gap-2 pt-1 border-t border-[#5d341b]/50">
+              <div className="space-y-1">
+                <div className="flex justify-between text-[10px] font-semibold text-[#faedd4]">
+                  <span>Degradation</span>
+                  <span className="text-[#e09f3e]">{Math.round((st.degradation ?? 0.2) * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={st.degradation ?? 0.2}
+                  onChange={(e) =>
+                    onUpdateSurfaceTreatment?.({
+                      degradation: Number(e.target.value),
+                    })
+                  }
+                  className="w-full accent-[#e09f3e]"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex justify-between text-[10px] font-semibold text-[#faedd4]">
+                  <span>Moss & Lichen</span>
+                  <span className="text-[#9ec478]">{Math.round((st.mossAmount ?? 0.15) * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={st.mossAmount ?? 0.15}
+                  onChange={(e) =>
+                    onUpdateSurfaceTreatment?.({
+                      mossAmount: Number(e.target.value),
+                    })
+                  }
+                  className="w-full accent-[#9ec478]"
+                />
+              </div>
+            </div>
+
+            {/* 4. Moveable Non-Repeating Grunge & Distress */}
+            <div className="space-y-1.5 pt-1 border-t border-[#5d341b]/50">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-[#faedd4]">
+                <span>Macro Grunge Distress</span>
+                <span className="text-[10px] text-[#e09f3e]">
+                  {Math.round((st.grungeAmount ?? 0.4) * 100)}%
+                </span>
+              </div>
+              <select
+                value={st.grungeType ?? 'none'}
+                onChange={(e) =>
+                  onUpdateSurfaceTreatment?.({
+                    grungeType: e.target.value as SurfaceGrungeType,
+                  })
+                }
+                className="w-full px-2 py-1 rounded text-xs font-semibold bg-[#1e1007] border border-[#683f1d] text-[#faedd4] focus:outline-none cursor-pointer"
+              >
+                {SURFACE_GRUNGE_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id} className="bg-[#1f1007]">
+                    {opt.label} — {opt.blurb}
+                  </option>
+                ))}
+              </select>
+
+              {st.grungeType !== 'none' && (
+                <div className="space-y-2 pt-1 px-2 py-1.5 rounded-lg bg-[#1a0e06] border border-[#5d341b]/40">
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[9px] font-semibold text-[#cfb692]">
+                      <span>Distress Amount</span>
+                      <span className="text-[#e09f3e]">{Math.round((st.grungeAmount ?? 0.4) * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={st.grungeAmount ?? 0.4}
+                      onChange={(e) =>
+                        onUpdateSurfaceTreatment?.({
+                          grungeAmount: Number(e.target.value),
+                        })
+                      }
+                      className="w-full accent-[#e09f3e]"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-[9px] font-semibold text-[#cfb692]">
+                        <span>Position X</span>
+                        <span className="text-[#e09f3e]">{(st.grungeOffsetX ?? 0).toFixed(2)}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-1}
+                        max={1}
+                        step={0.05}
+                        value={st.grungeOffsetX ?? 0}
+                        onChange={(e) =>
+                          onUpdateSurfaceTreatment?.({
+                            grungeOffsetX: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-[#e09f3e]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-[9px] font-semibold text-[#cfb692]">
+                        <span>Position Y</span>
+                        <span className="text-[#e09f3e]">{(st.grungeOffsetY ?? 0).toFixed(2)}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-1}
+                        max={1}
+                        step={0.05}
+                        value={st.grungeOffsetY ?? 0}
+                        onChange={(e) =>
+                          onUpdateSurfaceTreatment?.({
+                            grungeOffsetY: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-[#e09f3e]"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[9px] font-semibold text-[#cfb692]">
+                      <span>Distress Scale</span>
+                      <span className="text-[#e09f3e]">{(st.grungeScale ?? 1.0).toFixed(1)}x</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.5}
+                      max={2.5}
+                      step={0.1}
+                      value={st.grungeScale ?? 1.0}
+                      onChange={(e) =>
+                        onUpdateSurfaceTreatment?.({
+                          grungeScale: Number(e.target.value),
+                        })
+                      }
+                      className="w-full accent-[#e09f3e]"
+                    />
+                  </div>
+                </div>
               )}
             </div>
 
-            {/* Piece Strip */}
-            <div className="flex items-stretch gap-1.5 overflow-x-auto pb-1">
-              {categoryPieces.map((piece) => {
-                const isSelected =
-                  !snapshot.navigateMode &&
-                  !snapshot.removeMode &&
-                  !snapshot.copyMode &&
-                  !snapshot.resizeMode &&
-                  !snapshot.moveMode &&
-                  snapshot.selectedPieceId === piece.id;
-                const affordable = canAffordPiece(piece);
-                return (
-                  <button
-                    key={piece.id}
-                    type="button"
-                    onClick={() => onSelectPiece(piece.id)}
-                    title={piece.blurb}
-                    className={`shrink-0 w-[108px] flex flex-col items-center justify-between gap-1 px-2 py-2 rounded-lg border text-center transition-colors ${
-                      isSelected
-                        ? 'border-[#E09F3E] bg-[#E09F3E]/16 text-[#F4EDE0]'
-                        : 'border-white/10 bg-white/[0.03] text-stone-300 hover:bg-white/[0.08] hover:text-white'
-                    } ${!affordable ? 'opacity-50' : ''}`}
-                  >
-                    <div className={isSelected ? 'text-[#E09F3E]' : 'text-stone-300'}>
-                      <PieceGlyph pieceId={piece.id} />
-                    </div>
-                    <span className="text-[11px] font-medium leading-tight line-clamp-1">
-                      {piece.shortLabel}
-                    </span>
-                    {snapshot.economyMode === 'gatherResources' && (
-                      <span className="text-[10px] text-stone-400 tabular-nums leading-none">
-                        {piece.costs
-                          .map((c) => `${c.qty} ${(RESOURCE_DISPLAY_NAMES[c.itemId] ?? c.itemId).split(' ')[0]}`)
-                          .join(' · ')}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Material Swatch Strip */}
-            {!snapshot.navigateMode && !snapshot.removeMode && !snapshot.moveMode && allowedSwatches.length > 1 && (
-              <div className="flex items-center gap-2 pt-1 border-t border-white/10 overflow-x-auto">
-                <span className="text-[10px] font-medium text-stone-400 shrink-0">Material</span>
-                <div className="flex items-center gap-1">
-                  {allowedSwatches.map((sw) => {
-                    const isSel = snapshot.selectedMaterial === sw.id;
-                    return (
-                      <button
-                        key={sw.id}
-                        type="button"
-                        onClick={() => onSelectMaterial(sw.id)}
-                        className={`flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] transition-colors shrink-0 ${
-                          isSel
-                            ? 'bg-white/[0.16] text-[#F4EDE0] font-medium'
-                            : 'text-stone-400 hover:text-stone-200 hover:bg-white/[0.06]'
-                        }`}
-                      >
-                        <span
-                          className="w-3 h-3 rounded-sm border border-white/25 shrink-0"
-                          style={{ backgroundColor: sw.swatch }}
-                        />
-                        <span>{sw.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Selected Roof / Turret / Gable Fit & 3D Drag Strip */}
-        {snapshot.selectedRoofId && snapshot.selectedRoofDims && (
-          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-t border-[#E09F3E]/30 bg-[#E09F3E]/12 text-[11px]">
-            <div className="flex items-center gap-2">
-              <span className="font-semibold text-[#F4D28A]">
-                {snapshot.selectedRoofLabel ?? 'Piece'}
-              </span>
-              <span className="text-stone-300 hidden md:inline">
-                Drag golden 3D handles or adjust:
-              </span>
-              {(snapshot.selectedRoofPieceId === 'mossyThatchRoof' ||
-                snapshot.selectedRoofPieceId === 'scallopedSlateRoof' ||
-                snapshot.selectedRoofPieceId === 'cottageGable' ||
-                snapshot.selectedRoofPieceId === 'conicalTurretRoof') && (
-                  <button
-                    type="button"
-                    onClick={onAutoFitRoof}
-                    className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#E09F3E] text-[#1C1611] font-semibold hover:bg-[#EBB054] transition-colors"
-                    title={
-                      snapshot.selectedRoofPieceId === 'cottageGable'
-                        ? 'Automatically stretch and connect this cross-gable to the main roof ridge'
-                        : snapshot.selectedRoofPieceId === 'conicalTurretRoof'
-                        ? 'Fit this conical roof onto its turret tower'
-                        : 'Automatically size and center this roof over all connected cottage walls'
-                    }
-                  >
-                    <Sparkles className="w-3 h-3" />
-                    <span>
-                      {snapshot.selectedRoofPieceId === 'cottageGable'
-                        ? 'Connect to Roof'
-                        : snapshot.selectedRoofPieceId === 'conicalTurretRoof'
-                        ? 'Fit to Turret'
-                        : 'Auto-Fit Home'}
-                    </span>
-                  </button>
-                )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 tabular-nums">
-              <div className="flex items-center gap-1 bg-black/35 rounded px-1.5 py-0.5">
-                <span className="text-stone-400 text-[10px]">
-                  {snapshot.selectedRoofPieceId === 'cottageTurret' ||
-                  snapshot.selectedRoofPieceId === 'conicalTurretRoof'
-                    ? 'Diam'
-                    : 'W'}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const id = snapshot.selectedRoofPieceId;
-                    const step =
-                      id === 'stoneChimney'
-                        ? 0.2
-                        : id === 'cottageTurret' ||
-                          id === 'conicalTurretRoof' ||
-                          id === 'eyebrowDormer' ||
-                          id === 'roofGableWindow'
-                        ? 0.25
-                        : 0.4;
-                    onResizeRoofDims({
-                      width: snapshot.selectedRoofDims!.width - step,
-                    });
-                  }}
-                  className="p-0.5 text-stone-300 hover:text-white"
-                  aria-label="Decrease width"
-                >
-                  <Minus className="w-3 h-3" />
-                </button>
-                <span className="min-w-[34px] text-center text-[#F4EDE0]">
-                  {snapshot.selectedRoofDims.width.toFixed(1)}m
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const id = snapshot.selectedRoofPieceId;
-                    const step =
-                      id === 'stoneChimney'
-                        ? 0.2
-                        : id === 'cottageTurret' ||
-                          id === 'conicalTurretRoof' ||
-                          id === 'eyebrowDormer' ||
-                          id === 'roofGableWindow'
-                        ? 0.25
-                        : 0.4;
-                    onResizeRoofDims({
-                      width: snapshot.selectedRoofDims!.width + step,
-                    });
-                  }}
-                  className="p-0.5 text-stone-300 hover:text-white"
-                  aria-label="Increase width"
-                >
-                  <Plus className="w-3 h-3" />
-                </button>
-              </div>
-
-              {snapshot.selectedRoofPieceId !== 'cottageTurret' &&
-                snapshot.selectedRoofPieceId !== 'conicalTurretRoof' &&
-                snapshot.selectedRoofPieceId !== 'stoneChimney' && (
-                  <div className="flex items-center gap-1 bg-black/35 rounded px-1.5 py-0.5">
-                    <span className="text-stone-400 text-[10px]">
-                      {snapshot.selectedRoofPieceId === 'cottageGable'
-                        ? 'Reach'
-                        : snapshot.selectedRoofPieceId === 'eyebrowDormer' ||
-                          snapshot.selectedRoofPieceId === 'roofGableWindow' ||
-                          snapshot.selectedRoofPieceId === 'timberPorchShelter'
-                        ? 'Depth'
-                        : 'L'}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const id = snapshot.selectedRoofPieceId;
-                        const step =
-                          id === 'eyebrowDormer' ||
-                          id === 'roofGableWindow' ||
-                          id === 'timberPorchShelter'
-                            ? 0.25
-                            : 0.4;
-                        onResizeRoofDims({ length: snapshot.selectedRoofDims!.length - step });
-                      }}
-                      className="p-0.5 text-stone-300 hover:text-white"
-                      aria-label="Decrease length"
-                    >
-                      <Minus className="w-3 h-3" />
-                    </button>
-                    <span className="min-w-[34px] text-center text-[#F4EDE0]">
-                      {snapshot.selectedRoofDims.length.toFixed(1)}m
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const id = snapshot.selectedRoofPieceId;
-                        const step =
-                          id === 'eyebrowDormer' ||
-                          id === 'roofGableWindow' ||
-                          id === 'timberPorchShelter'
-                            ? 0.25
-                            : 0.4;
-                        onResizeRoofDims({ length: snapshot.selectedRoofDims!.length + step });
-                      }}
-                      className="p-0.5 text-stone-300 hover:text-white"
-                      aria-label="Increase length"
-                    >
-                      <Plus className="w-3 h-3" />
-                    </button>
-                  </div>
-                )}
-
-              <div className="flex items-center gap-1 bg-black/35 rounded px-1.5 py-0.5">
-                <span className="text-stone-400 text-[10px]">H</span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onResizeRoofDims({
-                      height:
-                        snapshot.selectedRoofDims!.height -
-                        (snapshot.selectedRoofPieceId === 'cottageTurret' ||
-                        snapshot.selectedRoofPieceId === 'stoneChimney'
-                          ? 0.25
-                          : 0.2),
-                    })
-                  }
-                  className="p-0.5 text-stone-300 hover:text-white"
-                  aria-label="Decrease height"
-                >
-                  <Minus className="w-3 h-3" />
-                </button>
-                <span className="min-w-[34px] text-center text-[#F4EDE0]">
-                  {snapshot.selectedRoofDims.height.toFixed(1)}m
-                </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onResizeRoofDims({
-                      height:
-                        snapshot.selectedRoofDims!.height +
-                        (snapshot.selectedRoofPieceId === 'cottageTurret' ||
-                        snapshot.selectedRoofPieceId === 'stoneChimney'
-                          ? 0.25
-                          : 0.2),
-                    })
-                  }
-                  className="p-0.5 text-stone-300 hover:text-white"
-                  aria-label="Increase height"
-                >
-                  <Plus className="w-3 h-3" />
-                </button>
-              </div>
-
-              <div
-                className="flex items-center gap-1 bg-black/35 rounded px-1 py-0.5"
-                title="Rotate selected piece left / right (Shift+R / R)"
+            {/* Quick Finish Actions */}
+            <div className="flex items-center gap-1.5 pt-1">
+              <button
+                type="button"
+                onClick={onResetSurfaceTreatment}
+                className="w-full py-1.5 rounded-lg text-xs font-semibold bg-[#1e1007] hover:bg-[#341b0b] text-[#bca280] border border-[#5d341b]/50 transition-colors"
+                title="Restore default clean finish"
               >
-                <button
-                  type="button"
-                  onClick={() => onRotate(-1)}
-                  className="p-0.5 text-stone-300 hover:text-white"
-                  aria-label="Rotate left"
-                >
-                  <RotateCcw className="w-3 h-3" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onRotate(1)}
-                  className="flex items-center gap-1 px-1 text-stone-100 hover:text-white"
-                >
-                  <RotateCw className="w-3 h-3 text-[#E09F3E]" />
-                  <span>{snapshot.selectedRoofRotDeg ?? 0}°</span>
-                </button>
-              </div>
+                Reset Finish to Clean Defaults
+              </button>
+            </div>
+          </div>
 
+          {/* ========================================================================= */}
+          {/* BOTTOM HALF: BUILD & TRANSFORM TOOLS (Move, Resize, Scale, Rotate, etc.) */}
+          {/* ========================================================================= */}
+          <div className="rounded-xl border border-[#7d4e25] bg-[#27150a]/90 p-3 space-y-3 shadow-inner">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5">
+                <Hammer className="w-4 h-4 text-[#e09f3e]" />
+                <span className="text-xs font-bold uppercase tracking-wider text-[#faedd4]">
+                  Build & Transform Tools
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={onUndo}
+                disabled={!snapshot.canUndo}
+                className="flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-[#1e1007] border border-[#683f1d] text-[#faedd4] hover:bg-[#351b0c] disabled:opacity-30 transition-colors"
+                title="Undo last placement or edit (Ctrl+Z)"
+              >
+                <Undo2 className="w-3 h-3" />
+                <span>Undo</span>
+              </button>
+            </div>
+
+            {/* Primary Transform Tools Grid */}
+            <div className="grid grid-cols-2 gap-2">
+              {/* Move Gizmo Toggle */}
               <button
                 type="button"
                 onClick={onToggleMoveMode}
-                className="flex items-center gap-1 px-2 py-0.5 rounded bg-[#4FD1C5]/20 text-[#9AF5EC] hover:bg-[#4FD1C5]/30 transition-colors"
-                title="Switch to 3D Move & Rotate Gizmo for this piece (G)"
+                className={`flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-bold border transition-all ${
+                  snapshot.moveMode || snapshot.selectedMoveId
+                    ? 'bg-[#4fd1c5] text-[#0f2b28] border-[#8ff2e8] shadow-[0_0_12px_rgba(79,209,197,0.5)]'
+                    : 'bg-[#1e1007] text-[#faedd4] border-[#683f1d] hover:bg-[#381e0f]'
+                }`}
+                title="Move & rotate any placed piece with 3D arrows (G)"
               >
-                <Move className="w-3 h-3" />
-                <span>Move</span>
+                <Move className="w-4 h-4" />
+                <span>Move Tool [G]</span>
               </button>
 
+              {/* Resize / Auto-fit Roof Toggle */}
               <button
                 type="button"
-                onClick={onDoneResizeRoof}
-                className="px-2 py-0.5 rounded bg-white/10 text-stone-200 hover:bg-white/20 transition-colors"
+                onClick={onToggleResizeMode}
+                className={`flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl text-xs font-bold border transition-all ${
+                  snapshot.resizeMode || snapshot.selectedRoofId
+                    ? 'bg-[#e09f3e] text-[#190f07] border-[#f6c166] shadow-[0_0_12px_rgba(224,159,62,0.5)]'
+                    : 'bg-[#1e1007] text-[#faedd4] border-[#683f1d] hover:bg-[#381e0f]'
+                }`}
+                title="Resize roofs, eaves, overhangs & dormers (T)"
               >
-                Done
+                <Maximize2 className="w-4 h-4" />
+                <span>Resize [T]</span>
               </button>
             </div>
-          </div>
-        )}
 
-        {/* Selected Move Gizmo Strip */}
-        {snapshot.moveMode && snapshot.selectedMoveId && snapshot.selectedMovePos && (
-          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-t border-[#4FD1C5]/35 bg-[#4FD1C5]/10 text-[11px]">
-            <div className="flex items-center gap-2">
-              <span className="font-semibold text-[#8FF2E8]">
-                {snapshot.selectedMoveLabel ?? 'Piece'}
-              </span>
-              <span className="text-stone-300 hidden md:inline">
-                Drag 3D arrows or center diamond:
-              </span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 tabular-nums">
-              <div className="flex items-center gap-1 bg-black/35 rounded px-1.5 py-0.5">
-                <span className="text-[#FF8A88] font-semibold text-[10px]">X</span>
-                <button
-                  type="button"
-                  onClick={() => onNudgeMovePos({ x: snapshot.selectedMovePos![0] - 0.25 })}
-                  className="p-0.5 text-stone-300 hover:text-white"
-                  aria-label="Move -X"
-                >
-                  <Minus className="w-3 h-3" />
-                </button>
-                <span className="min-w-[40px] text-center text-[#F4EDE0]">
-                  {snapshot.selectedMovePos[0].toFixed(2)}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => onNudgeMovePos({ x: snapshot.selectedMovePos![0] + 0.25 })}
-                  className="p-0.5 text-stone-300 hover:text-white"
-                  aria-label="Move +X"
-                >
-                  <Plus className="w-3 h-3" />
-                </button>
-              </div>
-
-              <div className="flex items-center gap-1 bg-black/35 rounded px-1.5 py-0.5">
-                <span className="text-[#88EE88] font-semibold text-[10px]">Y</span>
-                <button
-                  type="button"
-                  onClick={() => onNudgeMovePos({ y: snapshot.selectedMovePos![1] - 0.2 })}
-                  className="p-0.5 text-stone-300 hover:text-white"
-                  aria-label="Move -Y"
-                >
-                  <Minus className="w-3 h-3" />
-                </button>
-                <span className="min-w-[40px] text-center text-[#F4EDE0]">
-                  {snapshot.selectedMovePos[1].toFixed(2)}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => onNudgeMovePos({ y: snapshot.selectedMovePos![1] + 0.2 })}
-                  className="p-0.5 text-stone-300 hover:text-white"
-                  aria-label="Move +Y"
-                >
-                  <Plus className="w-3 h-3" />
-                </button>
-              </div>
-
-              <div className="flex items-center gap-1 bg-black/35 rounded px-1.5 py-0.5">
-                <span className="text-[#80BEFF] font-semibold text-[10px]">Z</span>
-                <button
-                  type="button"
-                  onClick={() => onNudgeMovePos({ z: snapshot.selectedMovePos![2] - 0.25 })}
-                  className="p-0.5 text-stone-300 hover:text-white"
-                  aria-label="Move -Z"
-                >
-                  <Minus className="w-3 h-3" />
-                </button>
-                <span className="min-w-[40px] text-center text-[#F4EDE0]">
-                  {snapshot.selectedMovePos[2].toFixed(2)}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => onNudgeMovePos({ z: snapshot.selectedMovePos![2] + 0.25 })}
-                  className="p-0.5 text-stone-300 hover:text-white"
-                  aria-label="Move +Z"
-                >
-                  <Plus className="w-3 h-3" />
-                </button>
-              </div>
-
-              <div
-                className="flex items-center gap-1 bg-black/35 rounded px-1 py-0.5"
-                title="Rotate selected piece left / right (Shift+R / R, or drag purple 3D arc)"
-              >
-                <button
-                  type="button"
-                  onClick={() => onRotate(-1)}
-                  className="p-0.5 text-stone-300 hover:text-white"
-                  aria-label="Rotate left"
-                >
-                  <RotateCcw className="w-3 h-3" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onRotate(1)}
-                  className="flex items-center gap-1 px-1 text-stone-100 hover:text-white"
-                >
-                  <RotateCw className="w-3 h-3 text-[#C78BFF]" />
-                  <span>{snapshot.selectedMoveRotDeg ?? 0}°</span>
-                </button>
-              </div>
-
-              {snapshot.selectedActionTargetId && (
-                <label
-                  className="flex items-center gap-1 bg-black/35 rounded px-1.5 py-0.5 text-[10px]"
-                  title="Assign what happens when pressing Use (E) near this object"
-                >
-                  <span className="text-stone-400">Action</span>
-                  <select
-                    value={snapshot.selectedPieceAction ?? 'none'}
-                    onChange={(e) =>
-                      onSetPieceAction(
-                        snapshot.selectedActionTargetId!,
-                        e.target.value as CottageInteractAction
-                      )
-                    }
-                    className="bg-transparent text-[#F4EDE0] font-semibold focus:outline-none cursor-pointer"
+            {/* Steppers: Scale, Rotate, Story Elevation, Variant */}
+            <div className="grid grid-cols-2 gap-2 pt-1 border-t border-[#5d341b]/50">
+              {/* Scale Stepper */}
+              <div className="space-y-1">
+                <div className="text-[10px] font-semibold text-[#bca280] flex justify-between">
+                  <span>Uniform Scale</span>
+                  <span className="text-[#faedd4] font-mono tabular-nums">
+                    {(snapshot.selectedPieceScale ?? 1.0).toFixed(1)}x
+                  </span>
+                </div>
+                <div className="flex items-center rounded-lg bg-[#1e1007] border border-[#683f1d] overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => onScalePiece?.(-0.1)}
+                    className="flex-1 py-1 text-center font-bold text-stone-300 hover:bg-white/10 hover:text-white"
+                    title="Scale down by 0.1"
                   >
-                    <option value="none" className="bg-[#1C1611] text-stone-200">
-                      None
-                    </option>
-                    <option value="sit" className="bg-[#1C1611] text-stone-200">
-                      Sit (Use)
-                    </option>
-                    <option value="warmHearth" className="bg-[#1C1611] text-stone-200">
-                      Warm Hands (Hearth)
-                    </option>
-                    <option value="sleep" className="bg-[#1C1611] text-stone-200">
-                      Sleep in Bed
-                    </option>
-                    <option value="toggleDoor" className="bg-[#1C1611] text-stone-200">
-                      Open / Close Door or Gate
-                    </option>
-                    <option value="toggleShutter" className="bg-[#1C1611] text-stone-200">
-                      Open / Close Shutters
-                    </option>
-                  </select>
-                </label>
-              )}
+                    <Minus className="w-3 h-3 mx-auto" />
+                  </button>
+                  <span className="px-2 text-[10px] font-bold text-[#e09f3e] tabular-nums">
+                    {(snapshot.selectedPieceScale ?? 1.0).toFixed(1)}x
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onScalePiece?.(0.1)}
+                    className="flex-1 py-1 text-center font-bold text-stone-300 hover:bg-white/10 hover:text-white"
+                    title="Scale up by 0.1"
+                  >
+                    <Plus className="w-3 h-3 mx-auto" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Rotation Stepper */}
+              <div className="space-y-1">
+                <div className="text-[10px] font-semibold text-[#bca280] flex justify-between">
+                  <span>Rotation</span>
+                  <span className="text-[#faedd4] font-mono tabular-nums">{activeRotDeg}°</span>
+                </div>
+                <div className="flex items-center rounded-lg bg-[#1e1007] border border-[#683f1d] overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => onRotate(-1)}
+                    className="flex-1 py-1 text-center font-bold text-stone-300 hover:bg-white/10 hover:text-white"
+                    title="Rotate left 45° (Shift+R)"
+                  >
+                    <RotateCcw className="w-3 h-3 mx-auto" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onRotate(1)}
+                    className="flex-1 py-1 text-center font-bold text-[#e09f3e] hover:bg-white/10 hover:text-white"
+                    title="Rotate right 45° (R)"
+                  >
+                    <RotateCw className="w-3 h-3 mx-auto" />
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Story Level & Organic Irregularity Steppers */}
+            <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-1">
+                <div className="text-[10px] font-semibold text-[#bca280] flex justify-between">
+                  <span>Elevation Level</span>
+                  <span className="text-[#faedd4]">{snapshot.stackLevelLabel}</span>
+                </div>
+                <div className="flex items-center rounded-lg bg-[#1e1007] border border-[#683f1d] overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => onStepElevation(-1)}
+                    disabled={snapshot.elevationStep <= 0}
+                    className="flex-1 py-1 text-center font-bold text-stone-300 hover:bg-white/10 hover:text-white disabled:opacity-30"
+                    title="Lower level ([)"
+                  >
+                    <Minus className="w-3 h-3 mx-auto" />
+                  </button>
+                  <span className="px-1.5 text-[10px] font-bold text-[#e09f3e] truncate">
+                    {snapshot.stackLevelLabel}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onStepElevation(1)}
+                    disabled={snapshot.elevationStep >= 4}
+                    className="flex-1 py-1 text-center font-bold text-stone-300 hover:bg-white/10 hover:text-white disabled:opacity-30"
+                    title="Raise level (])"
+                  >
+                    <Plus className="w-3 h-3 mx-auto" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <div className="text-[10px] font-semibold text-[#bca280] flex justify-between">
+                  <span>Placement Grid</span>
+                  <span className="text-[#faedd4]">{snapshot.freePlace ? 'Free' : 'Magnetic'}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={onToggleFreePlace}
+                  className={`w-full py-1 rounded-lg text-[10px] font-bold border transition-colors flex items-center justify-center gap-1.5 ${
+                    snapshot.freePlace
+                      ? 'bg-[#3b2010] text-[#f4ede0] border-[#7d4e25]'
+                      : 'bg-[#2b170c] text-[#e09f3e] border-[#82542a]'
+                  }`}
+                  title="Toggle Snap vs Free placement (Shift)"
+                >
+                  {snapshot.freePlace ? <Grid2x2 className="w-3 h-3" /> : <Magnet className="w-3 h-3" />}
+                  <span>{snapshot.freePlace ? 'Free Place' : 'Snap Grid'}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Quick Action Buttons: Copy, Paste, Remove, Vary */}
+            <div className="grid grid-cols-4 gap-1.5 pt-1 border-t border-[#5d341b]/50">
+              <button
+                type="button"
+                onClick={onCopy}
+                className={`py-1.5 rounded-lg text-[10px] font-semibold border flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                  snapshot.copyMode
+                    ? 'bg-[#4fd1c5] text-[#0f2b28] border-[#8ff2e8]'
+                    : 'bg-[#1e1007] text-[#cfb692] border-[#5d341b] hover:bg-[#341b0b]'
+                }`}
+                title="Copy placed piece (Ctrl+C)"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>Copy</span>
+              </button>
 
               <button
                 type="button"
-                onClick={onDoneMove}
-                className="px-2 py-0.5 rounded bg-white/10 text-stone-200 hover:bg-white/20 transition-colors"
+                onClick={onPaste}
+                disabled={!snapshot.clipboardLabel}
+                className="py-1.5 rounded-lg text-[10px] font-semibold border bg-[#1e1007] text-[#cfb692] border-[#5d341b] hover:bg-[#341b0b] disabled:opacity-30 flex flex-col items-center justify-center gap-0.5 transition-colors"
+                title={snapshot.clipboardLabel ? `Paste ${snapshot.clipboardLabel} (Ctrl+V)` : 'Copy a piece first'}
               >
-                Done
+                <ClipboardPaste className="w-3.5 h-3.5" />
+                <span>Paste</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onCycleVariant}
+                className="py-1.5 rounded-lg text-[10px] font-semibold border bg-[#1e1007] text-[#cfb692] border-[#5d341b] hover:bg-[#341b0b] flex flex-col items-center justify-center gap-0.5 transition-colors"
+                title="Vary grain & irregular wood boards (Q)"
+              >
+                <Shuffle className="w-3.5 h-3.5" />
+                <span>Vary [Q]</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onToggleRemove}
+                className={`py-1.5 rounded-lg text-[10px] font-semibold border flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                  snapshot.removeMode
+                    ? 'bg-rose-600 text-white border-rose-400 shadow-md animate-pulse'
+                    : 'bg-[#1e1007] text-rose-300 border-[#5d341b] hover:bg-[#341b0b]'
+                }`}
+                title="Dismantle placed piece (X)"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Delete</span>
+              </button>
+            </div>
+
+            {/* Camera View Modes Strip */}
+            <div className="grid grid-cols-4 gap-1.5 pt-1 border-t border-[#5d341b]/50">
+              <button
+                type="button"
+                onClick={onToggleNavigate}
+                className={`py-1 rounded text-[10px] font-semibold border transition-colors ${
+                  snapshot.navigateMode
+                    ? 'bg-[#9ec478] text-[#12200a] border-[#b4dc8e]'
+                    : 'bg-[#1e1007] text-[#cfb692] border-[#5d341b] hover:bg-[#341b0b]'
+                }`}
+                title="Navigate view freely (N)"
+              >
+                Nav [N]
+              </button>
+
+              <button
+                type="button"
+                onClick={onToggleDetachedCam}
+                className={`py-1 rounded text-[10px] font-semibold border transition-colors ${
+                  snapshot.detachedCam
+                    ? 'bg-[#e09f3e] text-[#190f07] border-[#f6c166]'
+                    : 'bg-[#1e1007] text-[#cfb692] border-[#5d341b] hover:bg-[#341b0b]'
+                }`}
+                title="Toggle Free Detached Orbit Camera"
+              >
+                Free Cam
+              </button>
+
+              <button
+                type="button"
+                onClick={onToggleBirdEye}
+                className={`py-1 rounded text-[10px] font-semibold border transition-colors ${
+                  snapshot.birdEye
+                    ? 'bg-[#e09f3e] text-[#190f07] border-[#f6c166]'
+                    : 'bg-[#1e1007] text-[#cfb692] border-[#5d341b] hover:bg-[#341b0b]'
+                }`}
+                title="Toggle Overhead Bird's-Eye View (V)"
+              >
+                Bird&apos;s-Eye
+              </button>
+
+              <button
+                type="button"
+                onClick={onFocusStructure}
+                className="py-1 rounded text-[10px] font-semibold border bg-[#1e1007] text-[#cfb692] border-[#5d341b] hover:bg-[#341b0b] transition-colors"
+                title="Focus camera on cottage (F)"
+              >
+                Focus [F]
+              </button>
+            </div>
+
+            {/* Roof Auto-Fit button if resizable roof selected */}
+            {(snapshot.resizeMode || snapshot.selectedRoofId) && (
+              <div className="pt-1 border-t border-[#5d341b]/50 flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={onAutoFitRoof}
+                  className="flex-1 py-1.5 rounded-lg text-xs font-bold bg-[#e09f3e] hover:bg-[#ebb054] text-[#1a0f07] shadow-sm transition-colors flex items-center justify-center gap-1.5"
+                  title="Automatically snap roof pitch & overhangs to fit walls"
+                >
+                  <Wand2 className="w-3.5 h-3.5" />
+                  <span>Auto-Fit Roof to Walls</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onDoneResizeRoof}
+                  className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[#1e1007] hover:bg-[#341b0b] text-[#cfb692] border border-[#5d341b]"
+                >
+                  Done
+                </button>
+              </div>
+            )}
+
+            {/* Move Done button if move active */}
+            {(snapshot.moveMode || snapshot.selectedMoveId) && (
+              <div className="pt-1 border-t border-[#5d341b]/50 flex items-center justify-between">
+                <span className="text-[10px] text-[#8ff2e8]">
+                  Drag 3D arrows or diamond to position
+                </span>
+                <button
+                  type="button"
+                  onClick={onDoneMove}
+                  className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[#4fd1c5] text-[#0f2b28] hover:bg-[#8ff2e8]"
+                >
+                  Done Moving
+                </button>
+              </div>
+            )}
+
+            {/* Village Overview & Finish Actions */}
+            <div className="pt-2 border-t border-[#683f1d]/50 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowVillagePanel(true)}
+                className="flex-1 py-1.5 rounded-lg text-xs font-bold bg-[#82542a] hover:bg-[#9a6433] text-[#faedd4] flex items-center justify-center gap-1.5 shadow-sm transition-colors"
+              >
+                <Home className="w-3.5 h-3.5 text-[#e09f3e]" />
+                <span>Village Info</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onCloseBuildMode}
+                className="px-3 py-1.5 rounded-lg text-xs font-bold bg-[#1e1007] hover:bg-[#341b0b] text-[#cfb692] border border-[#5d341b] transition-colors"
+                title="Exit Builder Mode (Esc)"
+              >
+                Exit [Esc]
               </button>
             </div>
           </div>
-        )}
+        </div>
+      </div>
 
-        {/* Quiet Single Status Line */}
-        <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-t border-white/10 bg-black/25 text-[11px]">
+      {/* Right Collapsed Re-open Tab */}
+      {rightCollapsed && (
+        <button
+          type="button"
+          onClick={() => setRightCollapsed(false)}
+          className="fixed top-1/2 -translate-y-1/2 right-0 z-50 pointer-events-auto px-3 py-2.5 rounded-l-xl bg-[#2e1a0e]/95 border-y-2 border-l-2 border-[#f6c166]/80 text-[#faedd4] shadow-2xl flex items-center gap-1.5 hover:bg-[#432614] hover:border-[#f6c166] transition-all backdrop-blur-md"
+          title="Bring back Craft & Build Studio panel"
+        >
+          <ChevronLeft className="w-3.5 h-3.5 text-[#f6c166]" />
+          <Paintbrush className="w-4 h-4 text-[#e09f3e]" />
+          <span className="text-xs font-bold uppercase tracking-wider">Craft Studio</span>
+        </button>
+      )}
+
+      {/* ========================================================================= */}
+      {/* FLOATING STATUS PILL AT BOTTOM CENTER                                     */}
+      {/* ========================================================================= */}
+      <div className="fixed bottom-3 left-1/2 -translate-x-1/2 z-30 pointer-events-none">
+        <div className="px-4 py-1.5 rounded-full bg-[#1b1008]/92 border border-[#82542a]/70 text-xs text-[#faedd4] backdrop-blur-md shadow-2xl flex items-center gap-3">
           <span
-            className="truncate"
+            className="font-bold flex items-center gap-1.5"
             style={{
-              color: snapshot.navigateMode
-                ? '#9EC478'
-                : snapshot.removeMode
-                ? '#F28B82'
+              color: snapshot.activeSurfaceBrush
+                ? '#9ec478'
+                : snapshot.paintMode
+                ? '#e09f3e'
                 : snapshot.moveMode
-                ? '#8FF2E8'
-                : snapshot.copyMode
-                ? '#4FD1C5'
+                ? '#8ff2e8'
                 : snapshot.resizeMode
-                ? '#F4D28A'
-                : snapshot.placementStatus === 'valid'
-                ? '#D6CBB8'
-                : '#F28B82',
+                ? '#f6c166'
+                : snapshot.removeMode
+                ? '#f28b82'
+                : snapshot.navigateMode
+                ? '#9ec478'
+                : '#faedd4',
             }}
           >
-            {snapshot.navigateMode
-              ? 'Navigate Mode — drag to orbit 360°, right-drag/WASD to pan, wheel/pinch to zoom, or pick a piece to build'
-              : snapshot.removeMode
-              ? snapshot.hoveredRemoveLabel
-                ? `Click to remove ${snapshot.hoveredRemoveLabel}`
-                : 'Remove Mode — point at any placed piece to dismantle'
-              : snapshot.moveMode
-              ? snapshot.selectedMoveId
-                ? `Move & Rotate ${snapshot.selectedMoveLabel ?? 'piece'} — drag X/Y/Z arrows, gold diamond, or purple rotate arc`
-                : 'Move Mode — click any placed piece to move or rotate it'
-              : snapshot.copyMode
-              ? 'Copy Mode — click any placed piece to copy its material, rotation & size'
-              : snapshot.resizeMode
-              ? snapshot.selectedRoofId
-                ? `Drag golden 3D handles to resize ${snapshot.selectedRoofLabel ?? 'piece'}, or click another`
-                : 'Fit & Resize Mode — click any roof, gable end, dormer, turret cap, chimney, or porch to resize'
-              : snapshot.placementStatus !== 'valid' && snapshot.placementReason
-              ? snapshot.placementReason
-              : `${selectedDef?.label ?? 'Piece'}${
-                  snapshot.placementReason ? ` · ${snapshot.placementReason}` : ''
-                }`}
+            {snapshot.activeSurfaceBrush ? (
+              <>
+                {snapshot.activeSurfaceBrush === 'erase' ? (
+                  <Eraser className="w-3.5 h-3.5" />
+                ) : (
+                  <Sprout className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {snapshot.activeSurfaceBrush === 'erase'
+                    ? 'Detail Eraser: Drag over moss, ivy, weeds, cracks or chips to remove'
+                    : `${SURFACE_DETAIL_BRUSHES.find((b) => b.id === snapshot.activeSurfaceBrush)?.label ?? 'Detail'} Brush: Drag surfaces to sculpt 3D detail · Drag sky to orbit`}
+                </span>
+              </>
+            ) : snapshot.paintMode ? (
+              <>
+                <Paintbrush className="w-3.5 h-3.5" />
+                <span>Paint Mode: Click any piece to paint · Drag to orbit · Click Paint [P] to deselect</span>
+              </>
+            ) : snapshot.moveMode ? (
+              <>
+                <Move className="w-3.5 h-3.5" />
+                <span>Move Tool: Drag arrows or use R to rotate</span>
+              </>
+            ) : snapshot.resizeMode ? (
+              <>
+                <Maximize2 className="w-3.5 h-3.5" />
+                <span>Resize Tool: Drag golden handles or Auto-Fit</span>
+              </>
+            ) : snapshot.removeMode ? (
+              <>
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Delete Mode: Click placed piece to dismantle</span>
+              </>
+            ) : snapshot.navigateMode ? (
+              <>
+                <Navigation className="w-3.5 h-3.5" />
+                <span>Select Mode: Click any wall or roof to select · Drag anywhere to orbit</span>
+              </>
+            ) : (
+              <>
+                <Hammer className="w-3.5 h-3.5 text-[#e09f3e]" />
+                <span>Place Mode: Click/Space place · R rotate · P paint</span>
+              </>
+            )}
           </span>
-          <span className="text-stone-400 shrink-0 hidden sm:inline">
-            {snapshot.navigateMode
-              ? 'Drag Orbit · Right-Drag/2-Finger/WASD Pan · Wheel/Pinch Zoom · N Exit Nav'
-              : snapshot.moveMode
-              ? 'Drag Arrows/Arc · Arrows/WASD Nudge · R/Shift+R Rotate · Ctrl+Z Undo · Drag Empty Orbit'
-              : snapshot.detachedCam || snapshot.birdEye
-              ? 'Drag Orbit · Right-Drag/2-Finger Pan · Wheel/Pinch Zoom · Arrows/WASD Move Piece · Ctrl+C/V'
-              : '↑↓ Height · ←→/WASD Move Piece · Drag Orbit · R Rotate · Ctrl+C/V · Space/Click Place'}
+          <span className="text-[10px] text-[#bca280] hidden md:inline border-l border-[#5d341b] pl-2.5">
+            Shift Free/Snap · Ctrl+Z Undo · Esc Exit
           </span>
         </div>
       </div>
+
+      {/* ========================================================================= */}
+      {/* VILLAGE OVERVIEW MODAL                                                    */}
+      {/* ========================================================================= */}
+      {showVillagePanel && (
+        <div
+          className="fixed inset-0 z-50 pointer-events-auto flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
+          onClick={() => {
+            setShowVillagePanel(false);
+            setConfirmReset(false);
+          }}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border-2 border-[#82542a] p-4 shadow-2xl"
+            style={{
+              background: 'radial-gradient(ellipse at top, rgba(78, 48, 26, 0.45), transparent 70%), linear-gradient(180deg, rgba(38, 22, 12, 0.98) 0%, rgba(22, 12, 6, 0.98) 100%)',
+              color: '#F4EDE0',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-2 mb-3 border-b border-[#82542a]/80">
+              <div className="flex items-center gap-2">
+                <Home className="w-5 h-5 text-[#e09f3e]" />
+                <span className="text-sm font-bold uppercase tracking-wide text-[#faedd4]">
+                  Your Woodland Village
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowVillagePanel(false);
+                  setConfirmReset(false);
+                }}
+                className="text-[#cfb692] hover:text-white p-1 rounded"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 text-center mb-3 py-2 rounded-xl bg-black/30 border border-[#5d341b]/40">
+              <div>
+                <div className="text-base font-bold tabular-nums text-[#faedd4]">{snapshot.pieceCount}</div>
+                <div className="text-[10px] text-[#bca280]">Pieces Placed</div>
+              </div>
+              <div>
+                <div className="text-base font-bold tabular-nums text-[#e09f3e]">{snapshot.cottageCount}</div>
+                <div className="text-[10px] text-[#bca280]">Complete Cottages</div>
+              </div>
+              <div>
+                <div className="text-base font-bold tabular-nums text-[#9ec478]">{snapshot.villagerCount}</div>
+                <div className="text-[10px] text-[#bca280]">Villagers</div>
+              </div>
+            </div>
+
+            {clusters.length === 0 ? (
+              <p className="text-xs text-[#cfb692] leading-relaxed mb-4">
+                Place foundations, walls, an arched door, and a roof to awaken your first woodland cottage.
+              </p>
+            ) : (
+              <div className="max-h-48 overflow-y-auto space-y-1.5 mb-4 pr-1 scrollbar-thin scrollbar-thumb-[#82542a]/50">
+                {clusters.map((c) => (
+                  <div
+                    key={c.id}
+                    className="flex items-center justify-between text-xs px-3 py-2 rounded-lg bg-black/25 border border-[#5d341b]/40"
+                  >
+                    <div>
+                      <div className="font-bold text-[#faedd4]">{c.name}</div>
+                      <div className="text-[10px] text-[#bca280]">
+                        {c.isComplete
+                          ? c.residentName
+                            ? `Home of ${c.residentName} (${c.residentRole})`
+                            : 'Completed cottage'
+                          : 'In progress (needs door, walls & roof)'}
+                      </div>
+                    </div>
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded ${
+                        c.isComplete ? 'bg-[#2b3a1a] text-[#9ec478]' : 'bg-[#3b2a1a] text-[#e09f3e]'
+                      }`}
+                    >
+                      {c.isComplete ? 'Lived-In' : 'Building'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="flex items-center gap-2 pt-2 border-t border-[#82542a]/60">
+              <button
+                type="button"
+                disabled={snapshot.pieceCount === 0}
+                onClick={() => {
+                  onPromoteToLevel();
+                  setShowVillagePanel(false);
+                }}
+                className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold bg-[#e09f3e] text-[#190f07] hover:bg-[#ebb054] disabled:opacity-40 transition-colors shadow-md"
+              >
+                <Save className="w-4 h-4" />
+                <span>Save Permanently to Level</span>
+              </button>
+
+              {!confirmReset ? (
+                <button
+                  type="button"
+                  disabled={snapshot.pieceCount === 0}
+                  onClick={() => setConfirmReset(true)}
+                  className="px-3 py-2 rounded-xl text-xs font-medium text-stone-300 hover:text-rose-300 bg-black/30 hover:bg-black/50 border border-[#5d341b] disabled:opacity-40 transition-colors"
+                >
+                  Clear Village
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onResetVillage();
+                    setConfirmReset(false);
+                    setShowVillagePanel(false);
+                  }}
+                  className="px-3 py-2 rounded-xl text-xs font-bold bg-rose-600 text-white hover:bg-rose-500 transition-colors shadow-md"
+                >
+                  Confirm Clear
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

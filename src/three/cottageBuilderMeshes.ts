@@ -2,7 +2,9 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { BuildingMaterialId, PlayerBuiltPiece } from '../types/maker';
 import {
+  applyPieceSurfaceGrungeAndWeathering,
   createBuildingSurfaceMaterial,
+  createCustomBuildingSurfaceMaterial,
   createDarkWoodMaterial,
   createIronHardwareMaterial,
   createOrganicStoneBoxGeometry,
@@ -16,6 +18,7 @@ import {
   createStylizedLanternHaloMesh,
   updateStylizedVfxUniforms,
 } from './stylizedVfxMaterials';
+import { buildArchitecturalElementGroup } from './architecturalElements';
 
 function mulberry32(seed: number): () => number {
   let a = (seed | 0) >>> 0;
@@ -564,7 +567,9 @@ export function buildCottagePieceMesh(piece: PlayerBuiltPiece): THREE.Group {
     piece.variantSeed
   );
   const rand = mulberry32(seed);
-  const mat = createSubtleTintedMaterial(piece.material, seed, 0.06);
+  const mat = piece.surfaceTreatment
+    ? createCustomBuildingSurfaceMaterial(piece.material, seed, piece.surfaceTreatment, 0.06)
+    : createSubtleTintedMaterial(piece.material, seed, 0.06);
   const trimWoodMat = getSharedDarkWoodMaterial();
   const ironMat = getSharedIronHardwareMaterial();
   const mossMat = createMossMaterial(seed);
@@ -583,6 +588,8 @@ export function buildCottagePieceMesh(piece: PlayerBuiltPiece): THREE.Group {
     mesh.renderOrder = 4;
     registerGlowMesh(mesh, baseIntensity);
   };
+  const isPlasterMaterial = (m: string) =>
+    m === 'wattlePlaster' || m === 'roughTrowelStucco' || m === 'weatheredDaubPlaster' || m === 'agedWhitewash';
 
   switch (piece.pieceId) {
     // ===================== STRUCTURE =====================
@@ -612,7 +619,7 @@ export function buildCottagePieceMesh(piece: PlayerBuiltPiece): THREE.Group {
     }
 
     case 'cottageWall': {
-      const isPlaster = piece.material === 'wattlePlaster' || piece.material === 'agedWhitewash';
+      const isPlaster = isPlasterMaterial(piece.material);
       const wallGeo = isPlaster
         ? sculptHandCraftedBox(2.0, 2.15, 0.38, 8, 7, 2, seed, 0.032)
         : createOrganicStoneBoxGeometry(2.0, 2.15, 0.4, 1, 1, 1, 0.28, seed, 0.035);
@@ -679,7 +686,7 @@ export function buildCottagePieceMesh(piece: PlayerBuiltPiece): THREE.Group {
 
     case 'cottageHalfWall': {
       // 1.1m hand-crafted half-wall to raise ceilings, form loft knee-walls, or frame porches
-      const isPlaster = piece.material === 'wattlePlaster' || piece.material === 'agedWhitewash';
+      const isPlaster = isPlasterMaterial(piece.material);
       const wallH = 1.1;
       const bodyGeo = isPlaster
         ? sculptHandCraftedBox(2.0, wallH, 0.38, 8, 4, 2, seed, 0.025)
@@ -748,7 +755,7 @@ export function buildCottagePieceMesh(piece: PlayerBuiltPiece): THREE.Group {
     }
 
     case 'archedWindowWall': {
-      const isPlaster = piece.material === 'wattlePlaster' || piece.material === 'agedWhitewash';
+      const isPlaster = isPlasterMaterial(piece.material);
       // Lower sill masonry + left/right wall piers + arched header wall
       const lower = new THREE.Mesh(
         sculptHandCraftedBox(2.0, 0.86, 0.4, 6, 3, 2, seed, 0.022),
@@ -2215,6 +2222,13 @@ export function buildCottagePieceMesh(piece: PlayerBuiltPiece): THREE.Group {
     }
 
     default: {
+      if (COTTAGE_PIECE_BY_ID[piece.pieceId]?.category === 'elements') {
+        const elemGroup = buildArchitecturalElementGroup(piece, mat, ironMat, stoneAccentMat, seed);
+        if (elemGroup) {
+          group.add(elemGroup);
+          break;
+        }
+      }
       buildVillagePieceMesh(
         piece,
         group,
@@ -2245,6 +2259,7 @@ export function buildCottagePieceMesh(piece: PlayerBuiltPiece): THREE.Group {
   }
 
   normalizeWorldSpaceUVs(group, piece.scale, piece.scale, piece.scale);
+  applyPieceSurfaceGrungeAndWeathering(group, piece, seed);
   optimizeBuiltPieceGroup(group, piece);
   if (piece.scale !== 1) {
     group.scale.setScalar(piece.scale);
@@ -2294,7 +2309,7 @@ function prepareGeoForMerge(
   }
 
   for (const attrName of Object.keys(g.attributes)) {
-    if (attrName !== 'position' && attrName !== 'normal' && attrName !== 'uv') {
+    if (attrName !== 'position' && attrName !== 'normal' && attrName !== 'uv' && attrName !== 'color') {
       g.deleteAttribute(attrName);
     }
   }
@@ -2305,7 +2320,7 @@ function prepareGeoForMerge(
   if (!g.getAttribute('uv')) {
     g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(vCount * 2), 2));
   }
-  if (vertexColor) {
+  if (vertexColor && !g.getAttribute('color')) {
     const colors = new Float32Array(vCount * 3);
     const r = vertexColor.r;
     const gr = vertexColor.g;

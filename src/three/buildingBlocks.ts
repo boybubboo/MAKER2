@@ -10,6 +10,7 @@ import type {
   LevelEntity,
   RoofStyleId,
 } from '../types/maker';
+import type { PieceSurfaceTreatment, PlayerBuiltPiece } from '../types/playerBuilding';
 import { getTerrainTextureAtlas } from './proceduralTextures';
 import { buildStylizedFireAssembly } from './stylizedVfxMaterials';
 
@@ -25,17 +26,24 @@ export interface BuildingMaterialMeta {
 export const BUILDING_MATERIALS: BuildingMaterialMeta[] = [
   { id: 'hewnStone', label: 'Hewn Stone', swatch: '#7D828F', roughness: 0.88, metalness: 0.04, category: 'stone' },
   { id: 'sandstone', label: 'Sandstone', swatch: '#D6B37C', roughness: 0.92, metalness: 0.0, category: 'stone' },
+  { id: 'goldenSandstone', label: 'Golden Ashlar', swatch: '#CA9B5B', roughness: 0.9, metalness: 0.01, category: 'stone' },
   { id: 'randomCobble', label: 'Cobblestone', swatch: '#767D73', roughness: 0.9, metalness: 0.03, category: 'stone' },
+  { id: 'dryStackStone', label: 'Dry-Stack Ledge', swatch: '#6F685E', roughness: 0.93, metalness: 0.02, category: 'stone' },
   { id: 'squareFlagstone', label: 'Flagstone', swatch: '#59606D', roughness: 0.86, metalness: 0.04, category: 'stone' },
   { id: 'crackedSlate', label: 'Cracked Slate', swatch: '#454B59', roughness: 0.84, metalness: 0.06, category: 'stone' },
   { id: 'masonryBrick', label: 'Masonry Brick', swatch: '#9A5140', roughness: 0.88, metalness: 0.02, category: 'stone' },
-  { id: 'wattlePlaster', label: 'Lime Plaster', swatch: '#DFD4BC', roughness: 0.93, metalness: 0.0, category: 'stone' },
+  { id: 'unevenTudorBrick', label: 'Tudor Kiln Brick', swatch: '#863F2E', roughness: 0.91, metalness: 0.02, category: 'stone' },
+  { id: 'wattlePlaster', label: 'Troweled Stucco', swatch: '#DFD4BC', roughness: 0.93, metalness: 0.0, category: 'stone' },
+  { id: 'roughTrowelStucco', label: 'Rough Lime Stucco', swatch: '#D5C5A7', roughness: 0.95, metalness: 0.0, category: 'stone' },
+  { id: 'weatheredDaubPlaster', label: 'Weathered Daub', swatch: '#C4B190', roughness: 0.96, metalness: 0.0, category: 'stone' },
   { id: 'packedDirt', label: 'Packed Dirt', swatch: '#7D6147', roughness: 0.96, metalness: 0.0, category: 'earth' },
   { id: 'timberPlank', label: 'Timber Plank', swatch: '#8B5A34', roughness: 0.82, metalness: 0.02, category: 'wood' },
   { id: 'roundLogs', label: 'Cabin Logs', swatch: '#70482A', roughness: 0.9, metalness: 0.0, category: 'wood' },
   { id: 'weatheredSlats', label: 'Weathered Slats', swatch: '#7E7466', roughness: 0.92, metalness: 0.0, category: 'wood' },
   { id: 'thatchedStraw', label: 'Thatched Straw', swatch: '#BA9648', roughness: 0.95, metalness: 0.0, category: 'roof' },
+  { id: 'heatherThatch', label: 'Heather & Reed', swatch: '#7B5F3E', roughness: 0.96, metalness: 0.0, category: 'roof' },
   { id: 'clayTile', label: 'Clay Tile', swatch: '#B8553B', roughness: 0.8, metalness: 0.04, category: 'roof' },
+  { id: 'weatheredClayTile', label: 'Aged Barrel Tile', swatch: '#8E4732', roughness: 0.86, metalness: 0.03, category: 'roof' },
   { id: 'woodShingle', label: 'Wood Shingle', swatch: '#7A573B', roughness: 0.87, metalness: 0.02, category: 'roof' },
   { id: 'rustedIron', label: 'Forged Iron', swatch: '#464C54', roughness: 0.52, metalness: 0.72, category: 'metal' },
   { id: 'agedWhitewash', label: 'Aged Whitewash', swatch: '#EAE5D8', roughness: 0.91, metalness: 0.0, category: 'wood' },
@@ -119,14 +127,19 @@ export function roofStyleToMaterial(style: RoofStyleId): BuildingMaterialId {
 export function inferRoofStyleFromMaterial(material: BuildingMaterialId): RoofStyleId {
   switch (material) {
     case 'clayTile':
+    case 'weatheredClayTile':
       return 'tiled';
     case 'woodShingle':
+    case 'cedarShingle':
+    case 'blueScallopSlate':
       return 'shingled';
     case 'weatheredSlats':
     case 'timberPlank':
     case 'roundLogs':
       return 'woodSlats';
     case 'thatchedStraw':
+    case 'mossyThatch':
+    case 'heatherThatch':
     default:
       return 'thatched';
   }
@@ -135,6 +148,9 @@ export function inferRoofStyleFromMaterial(material: BuildingMaterialId): RoofSt
 interface CachedMaterialTexturePair {
   map: THREE.CanvasTexture;
   bump: THREE.CanvasTexture;
+  normal?: THREE.CanvasTexture;
+  colorCanvas?: HTMLCanvasElement;
+  bumpCanvas?: HTMLCanvasElement;
 }
 
 const extraMaterialTextures = new Map<string, CachedMaterialTexturePair>();
@@ -177,6 +193,75 @@ function toDataTex(canvas: HTMLCanvasElement, repeatX = 1, repeatY = 1): THREE.C
   tex.anisotropy = 4;
   tex.needsUpdate = true;
   return tex;
+}
+
+/**
+ * Derives a seamless 3-channel tangent-space normal map from a greyscale bump/height canvas
+ * using wrapped Sobel 3x3 gradients so all handmade building materials show real dimensional relief.
+ */
+function deriveNormalMapFromBumpCanvas(
+  bumpCanvas: HTMLCanvasElement,
+  strength = 2.65
+): THREE.CanvasTexture {
+  const w = bumpCanvas.width;
+  const h = bumpCanvas.height;
+  const srcCtx = bumpCanvas.getContext('2d')!;
+  const src = srcCtx.getImageData(0, 0, w, h).data;
+  const [nCanvas, nCtx] = makeCanvas(w);
+  const dstImg = nCtx.createImageData(w, h);
+  const dst = dstImg.data;
+
+  const sampleH = (x: number, y: number): number => {
+    const wx = ((x % w) + w) % w;
+    const wy = ((y % h) + h) % h;
+    return src[(wy * w + wx) * 4] / 255;
+  };
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const tl = sampleH(x - 1, y - 1);
+      const tc = sampleH(x, y - 1);
+      const tr = sampleH(x + 1, y - 1);
+      const ml = sampleH(x - 1, y);
+      const mr = sampleH(x + 1, y);
+      const bl = sampleH(x - 1, y + 1);
+      const bc = sampleH(x, y + 1);
+      const br = sampleH(x + 1, y + 1);
+
+      const dX = (tr + 2 * mr + br - (tl + 2 * ml + bl)) * strength;
+      const dY = (bl + 2 * bc + br - (tl + 2 * tc + tr)) * strength;
+
+      let nx = -dX;
+      let ny = dY;
+      let nz = 1.0;
+      const len = Math.hypot(nx, ny, nz) || 1;
+      nx /= len;
+      ny /= len;
+      nz /= len;
+
+      const idx = (y * w + x) * 4;
+      dst[idx] = Math.max(0, Math.min(255, Math.round((nx * 0.5 + 0.5) * 255)));
+      dst[idx + 1] = Math.max(0, Math.min(255, Math.round((ny * 0.5 + 0.5) * 255)));
+      dst[idx + 2] = Math.max(0, Math.min(255, Math.round((nz * 0.5 + 0.5) * 255)));
+      dst[idx + 3] = 255;
+    }
+  }
+  nCtx.putImageData(dstImg, 0, 0);
+  return toDataTex(nCanvas);
+}
+
+function makePair(
+  c: HTMLCanvasElement,
+  b: HTMLCanvasElement,
+  normalStrength = 2.75
+): CachedMaterialTexturePair {
+  return {
+    map: toColorTex(c),
+    bump: toDataTex(b),
+    normal: deriveNormalMapFromBumpCanvas(b, normalStrength),
+    colorCanvas: c,
+    bumpCanvas: b,
+  };
 }
 
 /**
@@ -499,7 +584,7 @@ function getTimberPlankTextures(): CachedMaterialTexturePair {
     bCtx.stroke();
   }
 
-  const pair = { map: toColorTex(c), bump: toDataTex(b) };
+  const pair = makePair(c, b, 2.8);
   extraMaterialTextures.set('timberPlank', pair);
   return pair;
 }
@@ -518,13 +603,11 @@ function getStylizedBeamWoodTextures(): CachedMaterialTexturePair {
   const rand = mulberry32(4199);
   const TAU = Math.PI * 2;
 
-  // Warm medium-brown wood base (tinted by material.color)
   ctx.fillStyle = '#B87844';
   ctx.fillRect(0, 0, size, size);
   bCtx.fillStyle = '#888888';
   bCtx.fillRect(0, 0, size, size);
 
-  // Subtle organic periodic wood tone mottling
   const img = ctx.getImageData(0, 0, size, size);
   const bImg = bCtx.getImageData(0, 0, size, size);
   const d = img.data;
@@ -552,7 +635,6 @@ function getStylizedBeamWoodTextures(): CachedMaterialTexturePair {
   ctx.putImageData(img, 0, 0);
   bCtx.putImageData(bImg, 0, 0);
 
-  // Teardrop / eye-shaped knots scattered organically (wrapped across tile borders)
   const knots: { x: number; y: number; rx: number; ry: number }[] = [
     { x: size * 0.24, y: size * 0.22, rx: 38, ry: 13 },
     { x: size * 0.72, y: size * 0.48, rx: 44, ry: 15 },
@@ -560,7 +642,6 @@ function getStylizedBeamWoodTextures(): CachedMaterialTexturePair {
     { x: size * 0.86, y: size * 0.16, rx: 30, ry: 11 },
   ];
 
-  // Flowing ribbon grain bands with warm light rim highlights (Image 1 & Image 3)
   const ribbonCount = 22;
   for (let i = 0; i < ribbonCount; i++) {
     const baseY = ((i + 0.5) / ribbonCount) * size;
@@ -609,7 +690,6 @@ function getStylizedBeamWoodTextures(): CachedMaterialTexturePair {
       if (oy < 0 && baseY + 32 <= size) continue;
       if (oy > 0 && baseY - 32 >= 0) continue;
 
-      // Crisp warm cartoon highlight flanking the ribbon (Image 1)
       traceRibbon(ctx, oy, lw * 0.62);
       ctx.strokeStyle = 'rgba(236, 178, 122, 0.62)';
       ctx.lineWidth = lw * 0.65;
@@ -621,7 +701,6 @@ function getStylizedBeamWoodTextures(): CachedMaterialTexturePair {
       bCtx.lineWidth = lw * 0.65;
       bCtx.stroke();
 
-      // Deep warm umber grain ribbon
       traceRibbon(ctx, oy, 0);
       ctx.strokeStyle = 'rgba(116, 62, 28, 0.76)';
       ctx.lineWidth = lw;
@@ -634,7 +713,6 @@ function getStylizedBeamWoodTextures(): CachedMaterialTexturePair {
     }
   }
 
-  // Draw the stylized eye-shaped heartwood knots with bright rim & dark ring (Image 1 & Image 3)
   for (const k of knots) {
     for (const ox of [-size, 0, size]) {
       for (const oy of [-size, 0, size]) {
@@ -679,7 +757,7 @@ function getStylizedBeamWoodTextures(): CachedMaterialTexturePair {
     }
   }
 
-  const pair = { map: toColorTex(c), bump: toDataTex(b) };
+  const pair = makePair(c, b, 2.75);
   extraMaterialTextures.set('stylizedBeamWood', pair);
   return pair;
 }
@@ -719,7 +797,6 @@ function getRoundLogsTextures(): CachedMaterialTexturePair {
     bCtx.fillStyle = bGrad;
     bCtx.fillRect(0, y0, size, lh);
 
-    // Stylized flowing wood grain ribbons & eye knots along each rounded log
     const knotX = (0.22 + ((l * 0.41) % 0.58)) * size;
     const knotY = y0 + lh * 0.46;
     for (let g = 0; g < 8; g++) {
@@ -761,7 +838,7 @@ function getRoundLogsTextures(): CachedMaterialTexturePair {
       bCtx.stroke();
     }
   }
-  const pair = { map: toColorTex(c), bump: toDataTex(b) };
+  const pair = makePair(c, b, 2.9);
   extraMaterialTextures.set('roundLogs', pair);
   return pair;
 }
@@ -769,43 +846,104 @@ function getRoundLogsTextures(): CachedMaterialTexturePair {
 function getMasonryBrickTextures(): CachedMaterialTexturePair {
   const cached = extraMaterialTextures.get('masonryBrick');
   if (cached) return cached;
-  const size = 256;
+  const size = 512;
   const [c, ctx] = makeCanvas(size);
   const [b, bCtx] = makeCanvas(size);
   const rand = mulberry32(4303);
 
-  ctx.fillStyle = '#736C62';
+  // Sandy lime mortar bed with fine grit
+  ctx.fillStyle = '#7A7062';
   ctx.fillRect(0, 0, size, size);
-  bCtx.fillStyle = '#383838';
+  bCtx.fillStyle = '#222222';
   bCtx.fillRect(0, 0, size, size);
 
-  const rows = 8;
-  const cols = 4;
-  const bh = size / rows;
-  const bw = size / cols;
-  for (let r = 0; r < rows; r++) {
-    const off = (r % 2) * (bw * 0.5);
-    for (let col = -1; col <= cols; col++) {
-      const x = col * bw + off + 2;
-      const y = r * bh + 2;
-      const w = bw - 4;
-      const h = bh - 4;
-      const red = Math.round(138 + rand() * 38);
-      const grn = Math.round(68 + rand() * 24);
-      const blu = Math.round(52 + rand() * 18);
-      ctx.fillStyle = `rgb(${red}, ${grn}, ${blu})`;
-      ctx.fillRect(x, y, w, h);
-      ctx.fillStyle = 'rgba(255, 215, 190, 0.14)';
-      ctx.fillRect(x, y, w, 3);
-      ctx.fillStyle = 'rgba(30, 12, 10, 0.25)';
-      ctx.fillRect(x, y + h - 3, w, 3);
+  for (let i = 0; i < 650; i++) {
+    const mx = rand() * size;
+    const my = rand() * size;
+    ctx.fillStyle = rand() > 0.5 ? 'rgba(156,144,124,0.28)' : 'rgba(64,56,48,0.28)';
+    ctx.fillRect(mx, my, 2, 2);
+  }
 
-      const bv = Math.round(170 + rand() * 48);
-      bCtx.fillStyle = `rgb(${bv}, ${bv}, ${bv})`;
-      bCtx.fillRect(x, y, w, h);
+  const rows = 8;
+  const bh = size / rows;
+  const rowSplits = [
+    [0.25, 0.25, 0.25, 0.25],
+    [0.24, 0.26, 0.25, 0.25],
+    [0.26, 0.24, 0.26, 0.24],
+    [0.25, 0.25, 0.24, 0.26],
+  ];
+
+  for (let r = 0; r < rows; r++) {
+    const yBase = r * bh;
+    const splits = rowSplits[r % rowSplits.length];
+    let curX = ((r % 2) * 0.125) * size;
+
+    for (let col = 0; col < splits.length; col++) {
+      const spanW = splits[col] * size;
+      const gapX = 8;
+      const gapY = 7.5;
+      const w = spanW - gapX;
+      const h = bh - gapY;
+      const px0 = curX + gapX * 0.5;
+      const py0 = yBase + gapY * 0.5 + (rand() - 0.5) * 1.4;
+      curX += spanW;
+
+      const phase = rand() * Math.PI * 2;
+      const kilnFire = rand();
+      const red = Math.round(134 + kilnFire * 42 + (rand() - 0.5) * 16);
+      const grn = Math.round(64 + kilnFire * 24 + (rand() - 0.5) * 12);
+      const blu = Math.round(48 + kilnFire * 16 + (rand() - 0.5) * 10);
+      const bv = Math.round(172 + rand() * 54);
+      const hasCrease = rand() > 0.35;
+      const creaseY = 0.3 + rand() * 0.4;
+
+      for (const ox of [-size, 0, size]) {
+        for (const oy of [-size, 0, size]) {
+          const x = (px0 % size) + ox;
+          const y = py0 + oy;
+          if (x + w < -8 || x > size + 8 || y + h < -8 || y > size + 8) continue;
+
+          traceOrganicPlankPath(ctx, x + 1.5, y + 2.2, w, h, phase, 6.5, 1.9);
+          ctx.fillStyle = 'rgba(28, 22, 18, 0.65)';
+          ctx.fill();
+
+          const grad = ctx.createLinearGradient(x, y, x, y + h);
+          grad.addColorStop(0, `rgb(${Math.min(255, red + 18)}, ${Math.min(255, grn + 12)}, ${Math.min(255, blu + 10)})`);
+          grad.addColorStop(0.5, `rgb(${red}, ${grn}, ${blu})`);
+          grad.addColorStop(1, `rgb(${Math.max(0, red - 22)}, ${Math.max(0, grn - 14)}, ${Math.max(0, blu - 10)})`);
+
+          traceOrganicPlankPath(ctx, x, y, w, h, phase, 6.5, 1.9);
+          ctx.fillStyle = grad;
+          ctx.fill();
+
+          ctx.save();
+          ctx.clip();
+          ctx.strokeStyle = `rgba(${Math.min(255, red + 52)}, ${Math.min(255, grn + 38)}, ${Math.min(255, blu + 28)}, 0.55)`;
+          ctx.lineWidth = 3.0;
+          traceOrganicPlankPath(ctx, x + 1.6, y + 1.8, w - 1, h - 1, phase, 6, 1.8);
+          ctx.stroke();
+
+          if (hasCrease) {
+            ctx.strokeStyle = 'rgba(54, 22, 14, 0.55)';
+            ctx.lineWidth = 1.8;
+            ctx.beginPath();
+            ctx.moveTo(x + w * 0.14, y + h * creaseY);
+            ctx.quadraticCurveTo(x + w * 0.5, y + h * (creaseY + 0.08), x + w * 0.84, y + h * (creaseY - 0.04));
+            ctx.stroke();
+          }
+          ctx.restore();
+
+          traceOrganicPlankPath(bCtx, x, y, w, h, phase, 6.5, 1.9);
+          bCtx.fillStyle = `rgb(${bv}, ${bv}, ${bv})`;
+          bCtx.fill();
+          bCtx.strokeStyle = '#181818';
+          bCtx.lineWidth = 2.6;
+          bCtx.stroke();
+        }
+      }
     }
   }
-  const pair = { map: toColorTex(c), bump: toDataTex(b) };
+  const pair = makePair(c, b, 3.0);
   extraMaterialTextures.set('masonryBrick', pair);
   return pair;
 }
@@ -813,59 +951,93 @@ function getMasonryBrickTextures(): CachedMaterialTexturePair {
 function getCrackedSlateTextures(): CachedMaterialTexturePair {
   const cached = extraMaterialTextures.get('crackedSlate');
   if (cached) return cached;
-  const size = 256;
+  const size = 512;
   const [c, ctx] = makeCanvas(size);
   const [b, bCtx] = makeCanvas(size);
   const rand = mulberry32(4404);
 
-  ctx.fillStyle = '#2B303A';
+  ctx.fillStyle = '#1E222B';
   ctx.fillRect(0, 0, size, size);
-  bCtx.fillStyle = '#404040';
+  bCtx.fillStyle = '#1A1A1A';
   bCtx.fillRect(0, 0, size, size);
 
-  const rows = 4;
-  const cols = 3;
+  const rows = 5;
   const bh = size / rows;
-  const bw = size / cols;
-  for (let r = 0; r < rows; r++) {
-    const off = (r % 2) * (bw * 0.35);
-    for (let col = -1; col <= cols; col++) {
-      const x = col * bw + off + 2;
-      const y = r * bh + 2;
-      const w = bw - 4;
-      const h = bh - 4;
-      const lum = Math.round(62 + rand() * 28);
-      ctx.fillStyle = `rgb(${lum}, ${lum + 4}, ${lum + 13})`;
-      ctx.fillRect(x, y, w, h);
-      bCtx.fillStyle = `rgb(${155 + Math.round(rand() * 50)}, 175, 175)`;
-      bCtx.fillRect(x, y, w, h);
+  const rowSplits = [
+    [0.34, 0.31, 0.35],
+    [0.29, 0.38, 0.33],
+    [0.36, 0.30, 0.34],
+    [0.32, 0.35, 0.33],
+    [0.35, 0.32, 0.33],
+  ];
 
-      // Sharp angular fracture lines
-      if (rand() > 0.35) {
-        ctx.strokeStyle = 'rgba(18, 20, 28, 0.72)';
-        ctx.lineWidth = 1.6;
-        bCtx.strokeStyle = '#1E1E1E';
-        bCtx.lineWidth = 2.0;
-        const sx = x + w * (0.15 + rand() * 0.65);
-        const sy = y + h * (0.1 + rand() * 0.35);
-        const mx = sx + (rand() - 0.5) * 28;
-        const my = sy + h * 0.38;
-        const ex = mx + (rand() - 0.5) * 22;
-        const ey = y + h - 3;
-        ctx.beginPath();
-        ctx.moveTo(sx, sy);
-        ctx.lineTo(mx, my);
-        ctx.lineTo(ex, ey);
-        ctx.stroke();
-        bCtx.beginPath();
-        bCtx.moveTo(sx, sy);
-        bCtx.lineTo(mx, my);
-        bCtx.lineTo(ex, ey);
-        bCtx.stroke();
+  for (let r = 0; r < rows; r++) {
+    const yBase = r * bh;
+    const splits = rowSplits[r % rowSplits.length];
+    let curX = ((r * 0.21) % 1.0) * size;
+    for (let col = 0; col < splits.length; col++) {
+      const spanW = splits[col] * size;
+      const w = spanW - 7;
+      const h = bh - 7;
+      const px0 = curX + 3.5;
+      const py0 = yBase + 3.5;
+      curX += spanW;
+
+      const phase = rand() * Math.PI * 2;
+      const lum = Math.round(58 + rand() * 34);
+      const bv = Math.round(158 + rand() * 64);
+
+      for (const ox of [-size, 0, size]) {
+        for (const oy of [-size, 0, size]) {
+          const x = (px0 % size) + ox;
+          const y = py0 + oy;
+          if (x + w < -8 || x > size + 8 || y + h < -8 || y > size + 8) continue;
+
+          traceOrganicPlankPath(ctx, x, y, w, h, phase, 7.5, 2.5);
+          const grad = ctx.createLinearGradient(x, y, x + w * 0.4, y + h);
+          grad.addColorStop(0, `rgb(${lum + 14}, ${lum + 18}, ${lum + 28})`);
+          grad.addColorStop(0.55, `rgb(${lum}, ${lum + 4}, ${lum + 13})`);
+          grad.addColorStop(1, `rgb(${Math.max(18, lum - 16)}, ${Math.max(20, lum - 12)}, ${Math.max(26, lum - 4)})`);
+          ctx.fillStyle = grad;
+          ctx.fill();
+
+          ctx.save();
+          ctx.clip();
+          ctx.strokeStyle = `rgba(${lum + 58}, ${lum + 66}, ${lum + 82}, 0.48)`;
+          ctx.lineWidth = 3.2;
+          traceOrganicPlankPath(ctx, x + 2, y + 2, w - 1, h - 1, phase, 7, 2.2);
+          ctx.stroke();
+
+          // Foliated slate cleavage shelves & diagonal fracture line
+          for (let sh = 0; sh < 2; sh++) {
+            const sy = y + h * (0.28 + sh * 0.36);
+            ctx.strokeStyle = 'rgba(18, 22, 30, 0.58)';
+            ctx.lineWidth = 2.0;
+            ctx.beginPath();
+            ctx.moveTo(x + 6, sy);
+            ctx.bezierCurveTo(x + w * 0.35, sy + 7, x + w * 0.68, sy - 6, x + w - 6, sy + 3);
+            ctx.stroke();
+
+            ctx.strokeStyle = `rgba(${lum + 54}, ${lum + 62}, ${lum + 76}, 0.35)`;
+            ctx.lineWidth = 1.3;
+            ctx.beginPath();
+            ctx.moveTo(x + 6, sy + 2.2);
+            ctx.bezierCurveTo(x + w * 0.35, sy + 9.2, x + w * 0.68, sy - 3.8, x + w - 6, sy + 5.2);
+            ctx.stroke();
+          }
+          ctx.restore();
+
+          traceOrganicPlankPath(bCtx, x, y, w, h, phase, 7.5, 2.5);
+          bCtx.fillStyle = `rgb(${bv}, ${bv}, ${bv})`;
+          bCtx.fill();
+          bCtx.strokeStyle = '#141414';
+          bCtx.lineWidth = 3.2;
+          bCtx.stroke();
+        }
       }
     }
   }
-  const pair = { map: toColorTex(c), bump: toDataTex(b) };
+  const pair = makePair(c, b, 3.1);
   extraMaterialTextures.set('crackedSlate', pair);
   return pair;
 }
@@ -883,23 +1055,21 @@ function getRustedIronTextures(): CachedMaterialTexturePair {
   bCtx.fillStyle = '#B8B8B8';
   bCtx.fillRect(0, 0, size, size);
 
-  // Subtle hammered iron mottling & warm oxidation spots
-  for (let i = 0; i < 120; i++) {
+  for (let i = 0; i < 140; i++) {
     const x = rand() * size;
     const y = rand() * size;
     const rad = 6 + rand() * 18;
-    const isRust = rand() > 0.62;
-    ctx.fillStyle = isRust ? 'rgba(128, 66, 36, 0.24)' : 'rgba(98, 108, 120, 0.24)';
+    const isRust = rand() > 0.58;
+    ctx.fillStyle = isRust ? 'rgba(134, 68, 36, 0.28)' : 'rgba(98, 108, 120, 0.26)';
     ctx.beginPath();
     ctx.arc(x, y, rad, 0, Math.PI * 2);
     ctx.fill();
-    bCtx.fillStyle = isRust ? 'rgba(84, 84, 84, 0.3)' : 'rgba(190, 190, 190, 0.25)';
+    bCtx.fillStyle = isRust ? 'rgba(68, 68, 68, 0.38)' : 'rgba(205, 205, 205, 0.32)';
     bCtx.beginPath();
     bCtx.arc(x, y, rad * 0.8, 0, Math.PI * 2);
     bCtx.fill();
   }
 
-  // Border plate seam + corner rivets
   ctx.strokeStyle = 'rgba(22, 24, 28, 0.8)';
   ctx.lineWidth = 4;
   ctx.strokeRect(2, 2, size - 4, size - 4);
@@ -921,53 +1091,212 @@ function getRustedIronTextures(): CachedMaterialTexturePair {
       bCtx.fill();
     }
   }
-  const pair = { map: toColorTex(c), bump: toDataTex(b) };
+  const pair = makePair(c, b, 2.5);
   extraMaterialTextures.set('rustedIron', pair);
   return pair;
 }
 
-function getWattlePlasterTextures(): CachedMaterialTexturePair {
-  const cached = extraMaterialTextures.get('wattlePlaster');
+/**
+ * Hand-troweled cottage lime stucco & plaster generator used by `wattlePlaster`,
+ * `roughTrowelStucco`, and `weatheredDaubPlaster` so plaster walls (including the Tavern)
+ * have authentic sweeping trowel ridges, sand-lime grit, hairline crazing, and strong normal relief.
+ */
+function buildHandmadeStuccoTexturePair(
+  cacheKey: string,
+  seed: number,
+  baseRgb: [number, number, number],
+  trowelContrast: number,
+  aggregateStrength: number,
+  crazingCount: number,
+  strawFlecks: boolean
+): CachedMaterialTexturePair {
+  const cached = extraMaterialTextures.get(cacheKey);
   if (cached) return cached;
-  const size = 256;
+  const size = 512;
   const [c, ctx] = makeCanvas(size);
   const [b, bCtx] = makeCanvas(size);
-  const rand = mulberry32(4606);
+  const rand = mulberry32(seed);
+  const TAU = Math.PI * 2;
 
-  ctx.fillStyle = '#DCD0B7';
-  ctx.fillRect(0, 0, size, size);
-  bCtx.fillStyle = '#B8B8B8';
-  bCtx.fillRect(0, 0, size, size);
+  const img = ctx.createImageData(size, size);
+  const bImg = bCtx.createImageData(size, size);
+  const d = img.data;
+  const bd = bImg.data;
 
-  for (let i = 0; i < 180; i++) {
-    const x = rand() * size;
-    const y = rand() * size;
-    const r = 8 + rand() * 24;
-    const warm = rand() > 0.45;
-    ctx.fillStyle = warm ? 'rgba(232, 224, 204, 0.26)' : 'rgba(176, 160, 134, 0.22)';
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fill();
-    bCtx.fillStyle = warm ? 'rgba(210, 210, 210, 0.22)' : 'rgba(148, 148, 148, 0.22)';
-    bCtx.beginPath();
-    bCtx.arc(x, y, r * 0.85, 0, Math.PI * 2);
-    bCtx.fill();
+  // Periodic multi-frequency plaster undulation + sandy lime aggregate grit
+  for (let y = 0; y < size; y++) {
+    const v = (y / size) * TAU;
+    for (let x = 0; x < size; x++) {
+      const u = (x / size) * TAU;
+      const swell =
+        Math.sin(u * 2 + Math.cos(v * 2) * 0.9) * 0.45 +
+        Math.cos(v * 3 - Math.sin(u * 3) * 0.8) * 0.35 +
+        Math.sin((u + v) * 4) * 0.2;
+      const med =
+        Math.sin(u * 7 + v * 5) * Math.cos(u * 5 - v * 6) * 0.55 +
+        Math.cos(u * 11 - v * 9) * 0.45;
+      const grit = (rand() - 0.5) * 2.0;
+
+      const idx = (y * size + x) * 4;
+      const dCol = swell * (14 * trowelContrast) + med * (9 * trowelContrast) + grit * (10 * aggregateStrength);
+      d[idx] = THREE.MathUtils.clamp(Math.round(baseRgb[0] + dCol), 0, 255);
+      d[idx + 1] = THREE.MathUtils.clamp(Math.round(baseRgb[1] + dCol * 0.92), 0, 255);
+      d[idx + 2] = THREE.MathUtils.clamp(Math.round(baseRgb[2] + dCol * 0.82), 0, 255);
+      d[idx + 3] = 255;
+
+      const bumpH = THREE.MathUtils.clamp(
+        Math.round(134 + swell * (44 * trowelContrast) + med * (32 * trowelContrast) + grit * (34 * aggregateStrength)),
+        0,
+        255
+      );
+      bd[idx] = bumpH;
+      bd[idx + 1] = bumpH;
+      bd[idx + 2] = bumpH;
+      bd[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  bCtx.putImageData(bImg, 0, 0);
+
+  // Sweeping curved mason's trowel arcs (wrapped seamlessly across all 4 edges)
+  const arcCount = Math.round(68 * trowelContrast);
+  for (let i = 0; i < arcCount; i++) {
+    const cx = rand() * size;
+    const cy = rand() * size;
+    const radius = 26 + rand() * 52;
+    const startAng = rand() * TAU;
+    const spanAng = 0.75 + rand() * 1.15;
+    const lw = 2.4 + rand() * 3.2;
+
+    for (const ox of [-size, 0, size]) {
+      for (const oy of [-size, 0, size]) {
+        const ax = cx + ox;
+        const ay = cy + oy;
+        if (ax + radius < -12 || ax - radius > size + 12 || ay + radius < -12 || ay - radius > size + 12) {
+          continue;
+        }
+        // Raised sunlit trowel ridge
+        ctx.strokeStyle = `rgba(${Math.min(255, baseRgb[0] + 32)}, ${Math.min(255, baseRgb[1] + 28)}, ${Math.min(255, baseRgb[2] + 22)}, ${0.38 * trowelContrast})`;
+        ctx.lineWidth = lw;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.arc(ax, ay, radius, startAng, startAng + spanAng);
+        ctx.stroke();
+
+        // Subtle recessed trowel shadow immediately inside the ridge
+        ctx.strokeStyle = `rgba(${Math.max(0, baseRgb[0] - 46)}, ${Math.max(0, baseRgb[1] - 44)}, ${Math.max(0, baseRgb[2] - 42)}, ${0.32 * trowelContrast})`;
+        ctx.lineWidth = lw * 0.75;
+        ctx.beginPath();
+        ctx.arc(ax, ay, Math.max(4, radius - lw * 0.75), startAng, startAng + spanAng);
+        ctx.stroke();
+
+        bCtx.strokeStyle = `rgba(235, 235, 235, ${0.52 * trowelContrast})`;
+        bCtx.lineWidth = lw * 1.1;
+        bCtx.lineCap = 'round';
+        bCtx.beginPath();
+        bCtx.arc(ax, ay, radius, startAng, startAng + spanAng);
+        bCtx.stroke();
+
+        bCtx.strokeStyle = `rgba(52, 52, 52, ${0.46 * trowelContrast})`;
+        bCtx.lineWidth = lw * 0.85;
+        bCtx.beginPath();
+        bCtx.arc(ax, ay, Math.max(4, radius - lw * 0.85), startAng, startAng + spanAng);
+        bCtx.stroke();
+      }
+    }
   }
 
-  for (let i = 0; i < 40; i++) {
-    ctx.strokeStyle = 'rgba(130, 114, 90, 0.16)';
-    ctx.lineWidth = 1;
+  // Fine lime-coat pits & mineral aggregate nodules
+  const pitCount = Math.round(320 * aggregateStrength);
+  for (let i = 0; i < pitCount; i++) {
+    const px = rand() * size;
+    const py = rand() * size;
+    const rad = 1.0 + rand() * 2.8;
+    const isPit = rand() > 0.42;
+    for (const ox of [-size, 0, size]) {
+      for (const oy of [-size, 0, size]) {
+        const x = px + ox;
+        const y = py + oy;
+        if (x < -6 || x > size + 6 || y < -6 || y > size + 6) continue;
+        ctx.fillStyle = isPit
+          ? `rgba(${Math.max(0, baseRgb[0] - 54)}, ${Math.max(0, baseRgb[1] - 50)}, ${Math.max(0, baseRgb[2] - 44)}, 0.28)`
+          : `rgba(${Math.min(255, baseRgb[0] + 34)}, ${Math.min(255, baseRgb[1] + 30)}, ${Math.min(255, baseRgb[2] + 24)}, 0.26)`;
+        ctx.beginPath();
+        ctx.arc(x, y, rad, 0, TAU);
+        ctx.fill();
+
+        bCtx.fillStyle = isPit ? 'rgba(38, 38, 38, 0.52)' : 'rgba(232, 232, 232, 0.44)';
+        bCtx.beginPath();
+        bCtx.arc(x, y, rad, 0, TAU);
+        bCtx.fill();
+      }
+    }
+  }
+
+  // Optional chopped golden straw binder flecks for wattle-and-daub plaster
+  if (strawFlecks) {
+    for (let i = 0; i < 160; i++) {
+      const sx = rand() * size;
+      const sy = rand() * size;
+      const ang = rand() * TAU;
+      const len = 6 + rand() * 12;
+      const dx = Math.cos(ang) * len;
+      const dy = Math.sin(ang) * len;
+      ctx.strokeStyle = rand() > 0.4 ? 'rgba(164, 134, 76, 0.42)' : 'rgba(112, 88, 52, 0.36)';
+      ctx.lineWidth = 1.4;
+      bCtx.strokeStyle = 'rgba(215, 215, 215, 0.42)';
+      bCtx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(sx + dx, sy + dy);
+      ctx.stroke();
+      bCtx.beginPath();
+      bCtx.moveTo(sx, sy);
+      bCtx.lineTo(sx + dx, sy + dy);
+      bCtx.stroke();
+    }
+  }
+
+  // Delicate hairline plaster crazing lines
+  for (let i = 0; i < crazingCount; i++) {
     const sx = rand() * size;
     const sy = rand() * size;
+    const mx = sx + (rand() - 0.5) * 38;
+    const my = sy + (rand() - 0.5) * 38;
+    const ex = mx + (rand() - 0.5) * 34;
+    const ey = my + (rand() - 0.5) * 34;
+    ctx.strokeStyle = `rgba(${Math.max(0, baseRgb[0] - 66)}, ${Math.max(0, baseRgb[1] - 60)}, ${Math.max(0, baseRgb[2] - 52)}, 0.34)`;
+    ctx.lineWidth = 1.2;
     ctx.beginPath();
     ctx.moveTo(sx, sy);
-    ctx.lineTo(sx + (rand() - 0.5) * 28, sy + (rand() - 0.5) * 28);
+    ctx.lineTo(mx, my);
+    ctx.lineTo(ex, ey);
     ctx.stroke();
+
+    bCtx.strokeStyle = 'rgba(32, 32, 32, 0.6)';
+    bCtx.lineWidth = 1.5;
+    bCtx.beginPath();
+    bCtx.moveTo(sx, sy);
+    bCtx.lineTo(mx, my);
+    bCtx.lineTo(ex, ey);
+    bCtx.stroke();
   }
 
-  const pair = { map: toColorTex(c), bump: toDataTex(b) };
-  extraMaterialTextures.set('wattlePlaster', pair);
+  const pair = makePair(c, b, 3.15);
+  extraMaterialTextures.set(cacheKey, pair);
   return pair;
+}
+
+function getWattlePlasterTextures(): CachedMaterialTexturePair {
+  return buildHandmadeStuccoTexturePair('wattlePlaster', 4606, [218, 205, 179], 1.0, 1.0, 42, false);
+}
+
+function getRoughTrowelStuccoTextures(): CachedMaterialTexturePair {
+  return buildHandmadeStuccoTexturePair('roughTrowelStucco', 4621, [210, 194, 164], 1.45, 1.35, 64, false);
+}
+
+function getWeatheredDaubPlasterTextures(): CachedMaterialTexturePair {
+  return buildHandmadeStuccoTexturePair('weatheredDaubPlaster', 4639, [196, 177, 144], 1.3, 1.4, 88, true);
 }
 
 function getWeatheredSlatsTextures(): CachedMaterialTexturePair {
@@ -1918,170 +2247,833 @@ function getCedarShingleTextures(): CachedMaterialTexturePair {
     }
   }
 
-  const pair = { map: toColorTex(c), bump: toDataTex(b) };
+  const pair = makePair(c, b, 2.85);
   extraMaterialTextures.set('cedarShingle', pair);
   return pair;
 }
 
-export function createBuildingSurfaceMaterial(materialId: BuildingMaterialId): THREE.MeshStandardMaterial {
-  const atlas = getTerrainTextureAtlas();
-  const meta = BUILDING_MATERIALS.find((m) => m.id === materialId) ?? BUILDING_MATERIALS[0];
-  let map: THREE.Texture | null = null;
-  let bumpMap: THREE.Texture | null = null;
-  let bumpScale = 0.08;
-  let color = '#FFFFFF';
+function getHewnStoneTextures(): CachedMaterialTexturePair {
+  const cached = extraMaterialTextures.get('hewnStone');
+  if (cached) return cached;
+  const size = 512;
+  const [c, ctx] = makeCanvas(size);
+  const [b, bCtx] = makeCanvas(size);
+  const rand = mulberry32(5601);
 
-  switch (materialId) {
-    case 'hewnStone':
-      map = atlas.castleWall;
-      bumpMap = atlas.castleWall;
-      bumpScale = 0.08;
-      color = '#D8DCE6';
-      break;
-    case 'sandstone': {
-      const pair = getSandstoneTextures();
-      map = pair.map;
-      bumpMap = pair.bump;
-      bumpScale = 0.095;
-      color = '#F7EBD8';
-      break;
+  ctx.fillStyle = '#42454E';
+  ctx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#1C1C1C';
+  bCtx.fillRect(0, 0, size, size);
+
+  const rows = 6;
+  const rh = size / rows;
+  const splits = [[0.36, 0.64], [0.55, 0.45], [0.42, 0.58], [0.65, 0.35], [0.48, 0.52], [0.38, 0.62]];
+
+  for (let r = 0; r < rows; r++) {
+    const y0 = r * rh;
+    const row = splits[r % splits.length];
+    let curX = ((r * 0.23) % 1.0) * size;
+    for (let s = 0; s < row.length; s++) {
+      const sw = row[s] * size;
+      const w = sw - 7;
+      const h = rh - 6.5;
+      const px0 = curX + 3.5;
+      const py0 = y0 + 3.25;
+      curX += sw;
+
+      const phase = rand() * Math.PI * 2;
+      const lum = 138 + Math.round((rand() - 0.5) * 28);
+      const bv = 168 + Math.round(rand() * 48);
+
+      for (const ox of [-size, 0, size]) {
+        for (const oy of [-size, 0, size]) {
+          const x = (px0 % size) + ox;
+          const y = py0 + oy;
+          if (x + w < -8 || x > size + 8 || y + h < -8 || y > size + 8) continue;
+
+          traceOrganicPlankPath(ctx, x, y, w, h, phase, 8, 2.2);
+          const grad = ctx.createLinearGradient(x, y, x, y + h);
+          grad.addColorStop(0, `rgb(${lum + 12}, ${lum + 14}, ${lum + 20})`);
+          grad.addColorStop(0.5, `rgb(${lum}, ${lum + 2}, ${lum + 8})`);
+          grad.addColorStop(1, `rgb(${lum - 18}, ${lum - 16}, ${lum - 10})`);
+          ctx.fillStyle = grad;
+          ctx.fill();
+
+          ctx.save();
+          ctx.clip();
+          ctx.strokeStyle = `rgba(${lum + 44}, ${lum + 48}, ${lum + 62}, 0.5)`;
+          ctx.lineWidth = 3.0;
+          traceOrganicPlankPath(ctx, x + 1.8, y + 1.8, w - 1, h - 1, phase, 7.5, 2.0);
+          ctx.stroke();
+
+          // Chiseled drafting border along perimeter
+          ctx.strokeStyle = 'rgba(28, 30, 36, 0.45)';
+          ctx.lineWidth = 1.6;
+          traceOrganicPlankPath(ctx, x + 5, y + 5, w - 10, h - 10, phase, 5, 1.4);
+          ctx.stroke();
+          ctx.restore();
+
+          traceOrganicPlankPath(bCtx, x, y, w, h, phase, 8, 2.2);
+          bCtx.fillStyle = `rgb(${bv}, ${bv}, ${bv})`;
+          bCtx.fill();
+          bCtx.strokeStyle = '#181818';
+          bCtx.lineWidth = 3.0;
+          bCtx.stroke();
+        }
+      }
     }
-    case 'randomCobble':
-      map = atlas.cobble;
-      bumpMap = atlas.cobble;
-      bumpScale = 0.11;
-      color = '#DFDDD6';
-      break;
-    case 'squareFlagstone':
-      map = atlas.dungeonFlagstone;
-      bumpMap = atlas.dungeonFlagstone;
-      bumpScale = 0.09;
-      color = '#D2D8E4';
-      break;
-    case 'crackedSlate': {
-      const pair = getCrackedSlateTextures();
-      map = pair.map;
-      bumpMap = pair.bump;
-      bumpScale = 0.12;
-      break;
-    }
-    case 'masonryBrick': {
-      const pair = getMasonryBrickTextures();
-      map = pair.map;
-      bumpMap = pair.bump;
-      bumpScale = 0.1;
-      break;
-    }
-    case 'wattlePlaster': {
-      const pair = getWattlePlasterTextures();
-      map = pair.map;
-      bumpMap = pair.bump;
-      bumpScale = 0.06;
-      break;
-    }
-    case 'packedDirt':
-      map = atlas.dirt;
-      bumpMap = atlas.dirt;
-      bumpScale = 0.06;
-      color = '#C9B296';
-      break;
-    case 'timberPlank': {
-      const pair = getTimberPlankTextures();
-      map = pair.map;
-      bumpMap = pair.bump;
-      bumpScale = 0.09;
-      break;
-    }
-    case 'roundLogs': {
-      const pair = getRoundLogsTextures();
-      map = pair.map;
-      bumpMap = pair.bump;
-      bumpScale = 0.14;
-      break;
-    }
-    case 'weatheredSlats': {
-      const pair = getWeatheredSlatsTextures();
-      map = pair.map;
-      bumpMap = pair.bump;
-      bumpScale = 0.1;
-      break;
-    }
-    case 'thatchedStraw': {
-      const pair = getThatchTextures();
-      map = pair.map;
-      bumpMap = pair.bump;
-      bumpScale = 0.15;
-      break;
-    }
-    case 'clayTile': {
-      const pair = getClayTileTextures();
-      map = pair.map;
-      bumpMap = pair.bump;
-      bumpScale = 0.13;
-      break;
-    }
-    case 'woodShingle': {
-      const pair = getWoodShingleTextures();
-      map = pair.map;
-      bumpMap = pair.bump;
-      bumpScale = 0.12;
-      break;
-    }
-    case 'rustedIron': {
-      const pair = getRustedIronTextures();
-      map = pair.map;
-      bumpMap = pair.bump;
-      bumpScale = 0.08;
-      break;
-    }
-    case 'agedWhitewash': {
-      const pair = getAgedWhitewashTextures();
-      map = pair.map;
-      bumpMap = pair.bump;
-      bumpScale = 0.075;
-      break;
-    }
-    case 'blueScallopSlate': {
-      const pair = getBlueScallopSlateTextures();
-      map = pair.map;
-      bumpMap = pair.bump;
-      bumpScale = 0.14;
-      break;
-    }
-    case 'mossyThatch': {
-      const pair = getMossyThatchTextures();
-      map = pair.map;
-      bumpMap = pair.bump;
-      bumpScale = 0.16;
-      break;
-    }
-    case 'mossyFieldstone': {
-      const pair = getMossyFieldstoneTextures();
-      map = pair.map;
-      bumpMap = pair.bump;
-      bumpScale = 0.15;
-      break;
-    }
-    case 'cedarShingle': {
-      const pair = getCedarShingleTextures();
-      map = pair.map;
-      bumpMap = pair.bump;
-      bumpScale = 0.12;
-      break;
-    }
-    default:
-      map = atlas.castleWall;
-      color = meta.swatch;
-      break;
   }
 
-  return new THREE.MeshStandardMaterial({
-    color,
-    map,
-    bumpMap,
-    bumpScale,
+  const pair = makePair(c, b, 2.9);
+  extraMaterialTextures.set('hewnStone', pair);
+  return pair;
+}
+
+function getRandomCobbleTextures(): CachedMaterialTexturePair {
+  const cached = extraMaterialTextures.get('randomCobble');
+  if (cached) return cached;
+  const size = 512;
+  const [c, ctx] = makeCanvas(size);
+  const [b, bCtx] = makeCanvas(size);
+  const rand = mulberry32(5702);
+
+  ctx.fillStyle = '#3E3B35';
+  ctx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#1C1C1C';
+  bCtx.fillRect(0, 0, size, size);
+
+  const rows = 8;
+  const rh = size / rows;
+  for (let r = 0; r < rows; r++) {
+    let x = -16 + (r % 2) * 22;
+    const yCenter = r * rh + rh * 0.5;
+    while (x < size + 32) {
+      const sw = 36 + rand() * 38;
+      const sh = rh * (0.76 + rand() * 0.28);
+      const cx = x + sw * 0.5;
+      const cy = yCenter + (rand() - 0.5) * 8;
+      const lum = 132 + Math.round((rand() - 0.5) * 44);
+      const warm = Math.round((rand() - 0.5) * 22);
+
+      for (const ox of [-size, 0, size]) {
+        for (const oy of [-size, 0, size]) {
+          const px = cx + ox;
+          const py = cy + oy;
+          if (px < -sw || px > size + sw || py < -sh || py > size + sh) continue;
+
+          ctx.beginPath();
+          bCtx.beginPath();
+          const pts = 8;
+          for (let p = 0; p < pts; p++) {
+            const ang = (p / pts) * Math.PI * 2;
+            const rad = (sw * 0.44) * (0.84 + rand() * 0.26);
+            const gx = px + Math.cos(ang) * rad;
+            const gy = py + Math.sin(ang) * (sh * 0.44) * (0.84 + rand() * 0.26);
+            if (p === 0) {
+              ctx.moveTo(gx, gy);
+              bCtx.moveTo(gx, gy);
+            } else {
+              ctx.lineTo(gx, gy);
+              bCtx.lineTo(gx, gy);
+            }
+          }
+          ctx.closePath();
+          bCtx.closePath();
+
+          ctx.fillStyle = `rgb(${lum + warm}, ${lum + Math.round(warm * 0.5)}, ${lum - Math.round(warm * 0.3)})`;
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(28, 26, 22, 0.75)';
+          ctx.lineWidth = 2.4;
+          ctx.stroke();
+
+          const bv = 168 + Math.round(rand() * 56);
+          bCtx.fillStyle = `rgb(${bv}, ${bv}, ${bv})`;
+          bCtx.fill();
+          bCtx.strokeStyle = '#181818';
+          bCtx.lineWidth = 2.8;
+          bCtx.stroke();
+        }
+      }
+      x += sw + 4 + rand() * 6;
+    }
+  }
+
+  const pair = makePair(c, b, 3.1);
+  extraMaterialTextures.set('randomCobble', pair);
+  return pair;
+}
+
+function getSquareFlagstoneTextures(): CachedMaterialTexturePair {
+  const cached = extraMaterialTextures.get('squareFlagstone');
+  if (cached) return cached;
+  const size = 512;
+  const [c, ctx] = makeCanvas(size);
+  const [b, bCtx] = makeCanvas(size);
+  const rand = mulberry32(5803);
+
+  ctx.fillStyle = '#343840';
+  ctx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#1A1A1A';
+  bCtx.fillRect(0, 0, size, size);
+
+  const grid = 4;
+  const step = size / grid;
+  for (let r = 0; r < grid; r++) {
+    for (let col = 0; col < grid; col++) {
+      const x = col * step + 3.5;
+      const y = r * step + 3.5;
+      const w = step - 7;
+      const h = step - 7;
+      const phase = rand() * Math.PI * 2;
+      const lum = 124 + Math.round((rand() - 0.5) * 32);
+      const bv = 172 + Math.round(rand() * 48);
+
+      traceOrganicPlankPath(ctx, x, y, w, h, phase, 7.5, 2.0);
+      const grad = ctx.createLinearGradient(x, y, x + w, y + h);
+      grad.addColorStop(0, `rgb(${lum + 14}, ${lum + 16}, ${lum + 22})`);
+      grad.addColorStop(0.5, `rgb(${lum}, ${lum + 3}, ${lum + 9})`);
+      grad.addColorStop(1, `rgb(${lum - 14}, ${lum - 11}, ${lum - 6})`);
+      ctx.fillStyle = grad;
+      ctx.fill();
+
+      ctx.save();
+      ctx.clip();
+      ctx.strokeStyle = `rgba(${lum + 48}, ${lum + 52}, ${lum + 68}, 0.5)`;
+      ctx.lineWidth = 3.0;
+      traceOrganicPlankPath(ctx, x + 1.8, y + 1.8, w - 1, h - 1, phase, 7, 1.8);
+      ctx.stroke();
+      ctx.restore();
+
+      traceOrganicPlankPath(bCtx, x, y, w, h, phase, 7.5, 2.0);
+      bCtx.fillStyle = `rgb(${bv}, ${bv}, ${bv})`;
+      bCtx.fill();
+      bCtx.strokeStyle = '#181818';
+      bCtx.lineWidth = 3.0;
+      bCtx.stroke();
+    }
+  }
+
+  const pair = makePair(c, b, 2.85);
+  extraMaterialTextures.set('squareFlagstone', pair);
+  return pair;
+}
+
+function getDryStackStoneTextures(): CachedMaterialTexturePair {
+  const cached = extraMaterialTextures.get('dryStackStone');
+  if (cached) return cached;
+  const size = 512;
+  const [c, ctx] = makeCanvas(size);
+  const [b, bCtx] = makeCanvas(size);
+  const rand = mulberry32(5904);
+
+  ctx.fillStyle = '#22201D';
+  ctx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#141414';
+  bCtx.fillRect(0, 0, size, size);
+
+  const courses = 10;
+  const ch = size / courses;
+  for (let r = 0; r < courses; r++) {
+    const y0 = r * ch;
+    let curX = ((r * 0.31) % 1.0) * size;
+    while (curX < size * 2.2) {
+      const sw = 42 + rand() * 56;
+      const gapX = 4.5;
+      const gapY = 4.0;
+      const w = sw - gapX;
+      const h = ch - gapY;
+      const px0 = curX + gapX * 0.5;
+      const py0 = y0 + gapY * 0.5;
+      curX += sw;
+
+      const phase = rand() * Math.PI * 2;
+      const tone = Math.round((rand() - 0.5) * 36);
+      const lum = 120 + tone;
+      const bv = 165 + Math.round(rand() * 52);
+
+      for (const ox of [-size, 0, size]) {
+        for (const oy of [-size, 0, size]) {
+          const x = (px0 % size) + ox;
+          const y = py0 + oy;
+          if (x + w < -6 || x > size + 6 || y + h < -6 || y > size + 6) continue;
+
+          traceOrganicPlankPath(ctx, x, y, w, h, phase, 5.5, 1.8);
+          ctx.fillStyle = `rgb(${lum + 12}, ${lum + 6}, ${lum - 2})`;
+          ctx.fill();
+
+          ctx.save();
+          ctx.clip();
+          ctx.strokeStyle = `rgba(${lum + 52}, ${lum + 44}, ${lum + 34}, 0.5)`;
+          ctx.lineWidth = 2.4;
+          traceOrganicPlankPath(ctx, x + 1.4, y + 1.4, w - 1, h - 1, phase, 5, 1.6);
+          ctx.stroke();
+          ctx.restore();
+
+          traceOrganicPlankPath(bCtx, x, y, w, h, phase, 5.5, 1.8);
+          bCtx.fillStyle = `rgb(${bv}, ${bv}, ${bv})`;
+          bCtx.fill();
+          bCtx.strokeStyle = '#141414';
+          bCtx.lineWidth = 2.6;
+          bCtx.stroke();
+        }
+      }
+    }
+  }
+
+  const pair = makePair(c, b, 3.2);
+  extraMaterialTextures.set('dryStackStone', pair);
+  return pair;
+}
+
+function getGoldenSandstoneTextures(): CachedMaterialTexturePair {
+  const cached = extraMaterialTextures.get('goldenSandstone');
+  if (cached) return cached;
+  const size = 512;
+  const [c, ctx] = makeCanvas(size);
+  const [b, bCtx] = makeCanvas(size);
+  const rand = mulberry32(6005);
+
+  ctx.fillStyle = '#685133';
+  ctx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#222222';
+  bCtx.fillRect(0, 0, size, size);
+
+  const rows = 5;
+  const rh = size / rows;
+  const splits = [[0.45, 0.55], [0.58, 0.42], [0.38, 0.62], [0.65, 0.35], [0.5, 0.5]];
+  for (let r = 0; r < rows; r++) {
+    const y0 = r * rh;
+    const row = splits[r % splits.length];
+    let curX = ((r * 0.28) % 1.0) * size;
+    for (let s = 0; s < row.length; s++) {
+      const sw = row[s] * size;
+      const w = sw - 7;
+      const h = rh - 6.5;
+      const px0 = curX + 3.5;
+      const py0 = y0 + 3.25;
+      curX += sw;
+
+      const phase = rand() * Math.PI * 2;
+      const tone = Math.round((rand() - 0.5) * 24);
+      const rCol = 208 + tone;
+      const gCol = 162 + Math.round(tone * 0.85);
+      const bCol = 98 + Math.round(tone * 0.65);
+      const bv = 175 + Math.round(rand() * 45);
+
+      for (const ox of [-size, 0, size]) {
+        for (const oy of [-size, 0, size]) {
+          const x = (px0 % size) + ox;
+          const y = py0 + oy;
+          if (x + w < -8 || x > size + 8 || y + h < -8 || y > size + 8) continue;
+
+          traceOrganicPlankPath(ctx, x, y, w, h, phase, 7.5, 2.2);
+          const grad = ctx.createLinearGradient(x, y, x, y + h);
+          grad.addColorStop(0, `rgb(${Math.min(255, rCol + 18)}, ${Math.min(255, gCol + 14)}, ${Math.min(255, bCol + 10)})`);
+          grad.addColorStop(0.5, `rgb(${rCol}, ${gCol}, ${bCol})`);
+          grad.addColorStop(1, `rgb(${rCol - 22}, ${gCol - 18}, ${bCol - 14})`);
+          ctx.fillStyle = grad;
+          ctx.fill();
+
+          ctx.save();
+          ctx.clip();
+          ctx.strokeStyle = `rgba(${Math.min(255, rCol + 44)}, ${Math.min(255, gCol + 38)}, ${Math.min(255, bCol + 28)}, 0.55)`;
+          ctx.lineWidth = 3.2;
+          traceOrganicPlankPath(ctx, x + 1.8, y + 1.8, w - 1, h - 1, phase, 7, 2.0);
+          ctx.stroke();
+          ctx.restore();
+
+          traceOrganicPlankPath(bCtx, x, y, w, h, phase, 7.5, 2.2);
+          bCtx.fillStyle = `rgb(${bv}, ${bv}, ${bv})`;
+          bCtx.fill();
+          bCtx.strokeStyle = '#181818';
+          bCtx.lineWidth = 3.0;
+          bCtx.stroke();
+        }
+      }
+    }
+  }
+
+  const pair = makePair(c, b, 2.9);
+  extraMaterialTextures.set('goldenSandstone', pair);
+  return pair;
+}
+
+function getUnevenTudorBrickTextures(): CachedMaterialTexturePair {
+  const cached = extraMaterialTextures.get('unevenTudorBrick');
+  if (cached) return cached;
+  const size = 512;
+  const [c, ctx] = makeCanvas(size);
+  const [b, bCtx] = makeCanvas(size);
+  const rand = mulberry32(6106);
+
+  ctx.fillStyle = '#62584C';
+  ctx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#202020';
+  bCtx.fillRect(0, 0, size, size);
+
+  const rows = 10;
+  const bh = size / rows;
+  for (let r = 0; r < rows; r++) {
+    const y0 = r * bh;
+    let curX = ((r * 0.17) % 1.0) * size;
+    while (curX < size * 2.2) {
+      const bw = 52 + (rand() - 0.5) * 18;
+      const w = bw - 7;
+      const h = bh - 6;
+      const px0 = curX + 3.5;
+      const py0 = y0 + 3.0;
+      curX += bw;
+
+      const phase = rand() * Math.PI * 2;
+      const burn = rand();
+      const rCol = Math.round(142 + burn * 38 + (rand() - 0.5) * 22);
+      const gCol = Math.round(58 + burn * 18 + (rand() - 0.5) * 14);
+      const bCol = Math.round(42 + burn * 14 + (rand() - 0.5) * 12);
+      const bv = 168 + Math.round(rand() * 52);
+
+      for (const ox of [-size, 0, size]) {
+        for (const oy of [-size, 0, size]) {
+          const x = (px0 % size) + ox;
+          const y = py0 + oy;
+          if (x + w < -8 || x > size + 8 || y + h < -8 || y > size + 8) continue;
+
+          traceOrganicPlankPath(ctx, x, y, w, h, phase, 5.5, 2.2);
+          ctx.fillStyle = `rgb(${rCol}, ${gCol}, ${bCol})`;
+          ctx.fill();
+
+          ctx.save();
+          ctx.clip();
+          ctx.strokeStyle = `rgba(${Math.min(255, rCol + 48)}, ${Math.min(255, gCol + 34)}, ${Math.min(255, bCol + 26)}, 0.52)`;
+          ctx.lineWidth = 2.6;
+          traceOrganicPlankPath(ctx, x + 1.5, y + 1.5, w - 1, h - 1, phase, 5, 2.0);
+          ctx.stroke();
+          ctx.restore();
+
+          traceOrganicPlankPath(bCtx, x, y, w, h, phase, 5.5, 2.2);
+          bCtx.fillStyle = `rgb(${bv}, ${bv}, ${bv})`;
+          bCtx.fill();
+          bCtx.strokeStyle = '#181818';
+          bCtx.lineWidth = 2.8;
+          bCtx.stroke();
+        }
+      }
+    }
+  }
+
+  const pair = makePair(c, b, 3.1);
+  extraMaterialTextures.set('unevenTudorBrick', pair);
+  return pair;
+}
+
+function getHeatherThatchTextures(): CachedMaterialTexturePair {
+  const cached = extraMaterialTextures.get('heatherThatch');
+  if (cached) return cached;
+  const size = 512;
+  const [c, ctx] = makeCanvas(size);
+  const [b, bCtx] = makeCanvas(size);
+  const rand = mulberry32(6207);
+
+  ctx.fillStyle = '#4E3725';
+  ctx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#262626';
+  bCtx.fillRect(0, 0, size, size);
+
+  const courses = 6;
+  const ch = size / courses;
+  for (let r = 0; r < courses; r++) {
+    const y0 = r * ch;
+    const grad = ctx.createLinearGradient(0, y0, 0, y0 + ch);
+    grad.addColorStop(0.0, '#422F1E');
+    grad.addColorStop(0.35, '#7F5E3D');
+    grad.addColorStop(0.8, '#9E744A');
+    grad.addColorStop(1.0, '#382516');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, y0, size, ch);
+
+    const bGrad = bCtx.createLinearGradient(0, y0, 0, y0 + ch);
+    bGrad.addColorStop(0.0, '#363636');
+    bGrad.addColorStop(0.65, '#E4E4E4');
+    bGrad.addColorStop(1.0, '#262626');
+    bCtx.fillStyle = bGrad;
+    bCtx.fillRect(0, y0, size, ch);
+
+    for (let s = 0; s < 180; s++) {
+      const sx = rand() * size;
+      const len = ch * (0.55 + rand() * 0.48);
+      const sy = y0 + rand() * (ch - len * 0.4);
+      const isHeather = rand() > 0.65;
+      ctx.strokeStyle = isHeather ? 'rgba(142, 92, 108, 0.45)' : 'rgba(186, 142, 88, 0.42)';
+      ctx.lineWidth = 1.3 + rand() * 1.6;
+      bCtx.strokeStyle = 'rgba(235,235,235,0.48)';
+      bCtx.lineWidth = ctx.lineWidth;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(sx + (rand() - 0.5) * 5, Math.min(y0 + ch, sy + len));
+      ctx.stroke();
+      bCtx.beginPath();
+      bCtx.moveTo(sx, sy);
+      bCtx.lineTo(sx + (rand() - 0.5) * 4, Math.min(y0 + ch, sy + len));
+      bCtx.stroke();
+    }
+  }
+
+  const pair = makePair(c, b, 3.1);
+  extraMaterialTextures.set('heatherThatch', pair);
+  return pair;
+}
+
+function getWeatheredClayTileTextures(): CachedMaterialTexturePair {
+  const cached = extraMaterialTextures.get('weatheredClayTile');
+  if (cached) return cached;
+  const size = 512;
+  const [c, ctx] = makeCanvas(size);
+  const [b, bCtx] = makeCanvas(size);
+  const rand = mulberry32(6308);
+
+  ctx.fillStyle = '#3E1C14';
+  ctx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#202020';
+  bCtx.fillRect(0, 0, size, size);
+
+  const rows = 6;
+  const cols = 7;
+  const rh = size / rows;
+  const cw = size / cols;
+  for (let r = 0; r < rows; r++) {
+    const y = r * rh;
+    for (let col = 0; col < cols; col++) {
+      const x = col * cw;
+      const shade = Math.round((rand() - 0.5) * 32);
+      const grad = ctx.createLinearGradient(x, y, x + cw, y);
+      grad.addColorStop(0.0, `rgb(${112 + shade}, ${46 + Math.round(shade * 0.4)}, ${30})`);
+      grad.addColorStop(0.45, `rgb(${174 + shade}, ${76 + Math.round(shade * 0.5)}, ${50})`);
+      grad.addColorStop(1.0, `rgb(${98 + shade}, ${38 + Math.round(shade * 0.4)}, ${26})`);
+      ctx.fillStyle = grad;
+      ctx.fillRect(x + 1, y + 2, cw - 2, rh - 4);
+
+      const bGrad = bCtx.createLinearGradient(x, y, x + cw, y);
+      bGrad.addColorStop(0.0, '#424242');
+      bGrad.addColorStop(0.48, '#F0F0F0');
+      bGrad.addColorStop(1.0, '#363636');
+      bCtx.fillStyle = bGrad;
+      bCtx.fillRect(x + 1, y + 2, cw - 2, rh - 4);
+
+      // Overlap shadow
+      ctx.fillStyle = 'rgba(28, 10, 6, 0.55)';
+      ctx.fillRect(x, y + rh - 6, cw, 6);
+      bCtx.fillStyle = '#181818';
+      bCtx.fillRect(x, y + rh - 5, cw, 5);
+    }
+  }
+
+  // Scattered lichen spots on aged tiles
+  for (let l = 0; l < 48; l++) {
+    const lx = rand() * size;
+    const ly = rand() * size;
+    const lr = 3 + rand() * 8;
+    ctx.fillStyle = rand() > 0.5 ? 'rgba(128, 148, 88, 0.45)' : 'rgba(196, 172, 94, 0.38)';
+    ctx.beginPath();
+    ctx.arc(lx, ly, lr, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const pair = makePair(c, b, 3.2);
+  extraMaterialTextures.set('weatheredClayTile', pair);
+  return pair;
+}
+
+export function getMaterialTexturePair(materialId: BuildingMaterialId): CachedMaterialTexturePair {
+  switch (materialId) {
+    case 'hewnStone':
+      return getHewnStoneTextures();
+    case 'sandstone':
+      return getSandstoneTextures();
+    case 'goldenSandstone':
+      return getGoldenSandstoneTextures();
+    case 'randomCobble':
+      return getRandomCobbleTextures();
+    case 'dryStackStone':
+      return getDryStackStoneTextures();
+    case 'squareFlagstone':
+      return getSquareFlagstoneTextures();
+    case 'crackedSlate':
+      return getCrackedSlateTextures();
+    case 'masonryBrick':
+      return getMasonryBrickTextures();
+    case 'unevenTudorBrick':
+      return getUnevenTudorBrickTextures();
+    case 'wattlePlaster':
+      return getWattlePlasterTextures();
+    case 'roughTrowelStucco':
+      return getRoughTrowelStuccoTextures();
+    case 'weatheredDaubPlaster':
+      return getWeatheredDaubPlasterTextures();
+    case 'timberPlank':
+      return getTimberPlankTextures();
+    case 'roundLogs':
+      return getRoundLogsTextures();
+    case 'weatheredSlats':
+      return getWeatheredSlatsTextures();
+    case 'thatchedStraw':
+      return getThatchTextures();
+    case 'heatherThatch':
+      return getHeatherThatchTextures();
+    case 'clayTile':
+      return getClayTileTextures();
+    case 'weatheredClayTile':
+      return getWeatheredClayTileTextures();
+    case 'woodShingle':
+      return getWoodShingleTextures();
+    case 'rustedIron':
+      return getRustedIronTextures();
+    case 'agedWhitewash':
+      return getAgedWhitewashTextures();
+    case 'blueScallopSlate':
+      return getBlueScallopSlateTextures();
+    case 'mossyThatch':
+      return getMossyThatchTextures();
+    case 'mossyFieldstone':
+      return getMossyFieldstoneTextures();
+    case 'cedarShingle':
+      return getCedarShingleTextures();
+    case 'packedDirt':
+    default: {
+      const atlas = getTerrainTextureAtlas();
+      return {
+        map: atlas.dirt as THREE.CanvasTexture,
+        bump: atlas.dirt as THREE.CanvasTexture,
+        normal: atlas.dirt as THREE.CanvasTexture,
+      };
+    }
+  }
+}
+
+export function createBuildingSurfaceMaterial(materialId: BuildingMaterialId): THREE.MeshStandardMaterial {
+  const meta = BUILDING_MATERIALS.find((m) => m.id === materialId) ?? BUILDING_MATERIALS[0];
+  const pair = getMaterialTexturePair(materialId);
+
+  const mat = new THREE.MeshStandardMaterial({
+    color: '#FFFFFF',
+    map: pair.map,
+    bumpMap: pair.bump,
+    bumpScale: 0.1,
     roughness: meta.roughness,
     metalness: meta.metalness,
+  });
+  if (pair.normal) {
+    mat.normalMap = pair.normal;
+    mat.normalScale = new THREE.Vector2(1.0, 1.0);
+  }
+  return mat;
+}
+
+export function createCustomBuildingSurfaceMaterial(
+  materialId: BuildingMaterialId,
+  seed = 0,
+  treatment?: PieceSurfaceTreatment,
+  tintRange = 0.05
+): THREE.MeshStandardMaterial {
+  const meta = BUILDING_MATERIALS.find((m) => m.id === materialId) ?? BUILDING_MATERIALS[0];
+  const pair = getMaterialTexturePair(materialId);
+
+  const bumpDepth = treatment?.bumpDepth ?? 1.0;
+  const creviceMult = 1.0 + (treatment?.creviceEmboss ?? 0.0) * 0.85;
+  const degradation = treatment?.degradation ?? 0.0;
+  const moss = treatment?.mossAmount ?? 0.0;
+
+  const mat = new THREE.MeshStandardMaterial({
+    color: '#FFFFFF',
+    map: pair.map,
+    bumpMap: pair.bump,
+    bumpScale: 0.1 * bumpDepth * creviceMult,
+    roughness: Math.min(1.0, meta.roughness + degradation * 0.08),
+    metalness: Math.max(0.0, meta.metalness - moss * 0.1),
+    vertexColors: true,
+  });
+
+  if (pair.normal) {
+    mat.normalMap = pair.normal;
+    const nScale = bumpDepth * creviceMult;
+    mat.normalScale = new THREE.Vector2(nScale, nScale);
+  }
+
+  // Subtle tonal shift across piece variant seed
+  const bucket = Math.abs(seed | 0) % 3;
+  const offset = (bucket - 1) * 0.5;
+  const hsl = { h: 0, s: 0, l: 0 };
+  mat.color.getHSL(hsl);
+  mat.color.setHSL(
+    (hsl.h + offset * 0.012 + 1) % 1,
+    THREE.MathUtils.clamp(hsl.s + offset * 0.03, 0, 1),
+    THREE.MathUtils.clamp(hsl.l + offset * Math.min(0.06, tintRange), 0.15, 0.98)
+  );
+
+  return mat;
+}
+
+/**
+ * Computes non-repeating, moveable large-scale grunge, soot, damp, lichen, and wear
+ * directly into the geometry's vertex color attribute in piece-local space so static merging
+ * preserves authentic handmade weathering across building sections!
+ */
+export function applyMeshSurfaceGrungeAndWeathering(
+  mesh: THREE.Mesh,
+  treatment?: PieceSurfaceTreatment
+): void {
+  if (!mesh.isMesh || !mesh.geometry) return;
+  if (mesh.userData.noVertexWeathering || mesh.userData.isTransparentGlass || mesh.userData.cottageGlowMesh) return;
+
+  const grungeType = treatment?.grungeType ?? 'none';
+  const grungeAmount = treatment?.grungeAmount ?? 0.0;
+  const offX = treatment?.grungeOffsetX ?? 0.0;
+  const offY = treatment?.grungeOffsetY ?? 0.0;
+  const sc = treatment?.grungeScale ?? 1.0;
+  const moss = treatment?.mossAmount ?? 0.0;
+  const degradation = treatment?.degradation ?? 0.0;
+  const noiseType = treatment?.noiseType ?? 'none';
+  const noiseAmount = treatment?.noiseAmount ?? 0.0;
+
+  const geo = mesh.geometry;
+  const pos = geo.getAttribute('position');
+  if (!pos || pos.count === 0) return;
+
+  const vCount = pos.count;
+  let colAttr = geo.getAttribute('color') as THREE.BufferAttribute | undefined;
+  if (!colAttr || colAttr.count !== vCount) {
+    colAttr = new THREE.BufferAttribute(new Float32Array(vCount * 3), 3);
+    for (let i = 0; i < vCount; i++) {
+      colAttr.setXYZ(i, 1.0, 1.0, 1.0);
+    }
+    geo.setAttribute('color', colAttr);
+  }
+
+  const norm = geo.getAttribute('normal');
+
+  for (let i = 0; i < vCount; i++) {
+    const px = pos.getX(i);
+    const py = pos.getY(i);
+    const pz = pos.getZ(i);
+    const ny = norm ? norm.getY(i) : 0;
+
+    // Scale & translate into piece coordinate space
+    const u = px * 0.48 * sc + offX * 2.2;
+    const v = py * 0.48 * sc + offY * 2.2;
+    const w = pz * 0.48 * sc;
+
+    let rMult = 1.0;
+    let gMult = 1.0;
+    let bMult = 1.0;
+
+    // 1. Procedural Noise Overlay
+    if (noiseType !== 'none' && noiseAmount > 0) {
+      let nVal = 0;
+      if (noiseType === 'fineStucco' || noiseType === 'coarseDaub') {
+        nVal = Math.sin(u * 14 + v * 9) * Math.cos(v * 12 - w * 11) * 0.5 + Math.sin(u * 28) * 0.25;
+      } else if (noiseType === 'pittedStone') {
+        nVal = Math.sin(u * 8 + w * 7) * Math.cos(v * 9) * 0.6 + Math.sin((u + v + w) * 16) * 0.3;
+      } else if (noiseType === 'weatheredGrain') {
+        nVal = Math.sin(v * 18 + Math.cos(u * 4) * 2.5) * 0.7;
+      } else if (noiseType === 'crackleCrazing') {
+        nVal = Math.abs(Math.sin(u * 9 + v * 7)) < 0.15 ? -0.4 : 0.1;
+      } else if (noiseType === 'pebbleAggregate') {
+        nVal = Math.sin(u * 12) * Math.cos(v * 12) * Math.sin(w * 12) * 0.8;
+      }
+      const delta = nVal * noiseAmount * 0.24;
+      rMult += delta;
+      gMult += delta * 0.95;
+      bMult += delta * 0.85;
+    }
+
+    // 2. Large-scale non-repeating moveable Grunge / Distress
+    if (grungeType !== 'none' && grungeAmount > 0) {
+      let gFactor = 0;
+      let stainR = 0.5;
+      let stainG = 0.45;
+      let stainB = 0.38;
+
+      if (grungeType === 'rainStreaks') {
+        const streakNoise = Math.sin(u * 5.2 + Math.cos(w * 3.4) * 0.8) * 0.5 + Math.sin(u * 11.5) * 0.35;
+        const drip = Math.max(0, streakNoise - 0.2) * (1.2 - Math.max(0, py) * 0.15);
+        gFactor = THREE.MathUtils.clamp(drip * 1.4, 0, 1) * grungeAmount;
+        stainR = 0.42;
+        stainG = 0.44;
+        stainB = 0.42;
+      } else if (grungeType === 'risingDamp') {
+        const tide = Math.sin(u * 4.5) * 0.35 + Math.cos(w * 4.2) * 0.25;
+        const dampHeight = 0.85 + tide;
+        if (py < dampHeight) {
+          gFactor = Math.pow(1 - py / dampHeight, 1.4) * grungeAmount;
+          stainR = 0.38;
+          stainG = 0.46;
+          stainB = 0.34;
+        }
+      } else if (grungeType === 'sootScorch') {
+        const plume = Math.sin(u * 3.8) * 0.4 + Math.cos(v * 3.2) * 0.3 + 0.3;
+        if (py > 0.4) {
+          gFactor = THREE.MathUtils.clamp((py - 0.4) * plume * 0.8, 0, 1) * grungeAmount;
+          stainR = 0.18;
+          stainG = 0.18;
+          stainB = 0.18;
+        }
+      } else if (grungeType === 'plasterPeel') {
+        const peelMap = Math.sin(u * 3.2 + v * 2.8) * Math.cos(v * 4.2 - w * 3.0);
+        if (peelMap > 0.25) {
+          gFactor = THREE.MathUtils.clamp((peelMap - 0.25) * 2.4, 0, 1) * grungeAmount;
+          stainR = 0.35;
+          stainG = 0.28;
+          stainB = 0.22;
+        }
+      } else if (grungeType === 'lichenBlotch') {
+        const blotch = Math.sin(u * 5.5) * Math.sin(v * 5.5) * Math.cos(w * 4.8);
+        if (blotch > 0.3) {
+          gFactor = THREE.MathUtils.clamp((blotch - 0.3) * 2.8, 0, 1) * grungeAmount;
+          stainR = 0.62;
+          stainG = 0.72;
+          stainB = 0.44;
+        }
+      }
+
+      rMult = THREE.MathUtils.lerp(rMult, stainR, gFactor);
+      gMult = THREE.MathUtils.lerp(gMult, stainG, gFactor);
+      bMult = THREE.MathUtils.lerp(bMult, stainB, gFactor);
+    }
+
+    // 3. Crevice & Surface Moss
+    if (moss > 0 && (ny > 0.2 || py < 0.4)) {
+      const mossNoise = Math.sin(u * 6.2 + w * 5.8) * 0.5 + 0.5;
+      const mossFactor = THREE.MathUtils.clamp(moss * (ny * 0.65 + (0.5 - py * 0.25)) * mossNoise, 0, 0.85);
+      rMult = THREE.MathUtils.lerp(rMult, 0.48, mossFactor);
+      gMult = THREE.MathUtils.lerp(gMult, 0.68, mossFactor);
+      bMult = THREE.MathUtils.lerp(bMult, 0.28, mossFactor);
+    }
+
+    // 4. Material Degradation & Patina
+    if (degradation > 0) {
+      const wear = degradation * (0.12 + Math.abs(px * py) * 0.08);
+      rMult *= 1.0 - wear * 0.65;
+      gMult *= 1.0 - wear * 0.68;
+      bMult *= 1.0 - wear * 0.72;
+    }
+
+    colAttr.setXYZ(
+      i,
+      THREE.MathUtils.clamp(colAttr.getX(i) * rMult, 0.05, 1.2),
+      THREE.MathUtils.clamp(colAttr.getY(i) * gMult, 0.05, 1.2),
+      THREE.MathUtils.clamp(colAttr.getZ(i) * bMult, 0.05, 1.2)
+    );
+  }
+  colAttr.needsUpdate = true;
+}
+
+export function applyPieceSurfaceGrungeAndWeathering(
+  group: THREE.Group,
+  piece: PlayerBuiltPiece,
+  _seed = 0
+): void {
+  group.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    applyMeshSurfaceGrungeAndWeathering(mesh, piece.surfaceTreatment);
   });
 }
 
@@ -3574,3 +4566,85 @@ export function sampleBuildingSurfaceY(
       return null;
   }
 }
+
+interface CachedMaterialPixelBuffer {
+  width: number;
+  height: number;
+  data: Uint8ClampedArray;
+}
+
+const materialPixelBufferCache = new Map<string, CachedMaterialPixelBuffer>();
+
+/**
+ * Samples normalized 0..1 surface height/luminance from a building material's procedural bump/diffuse map.
+ * Caches pixel arrays once per materialId for O(1) crevice-detection queries during brush strokes.
+ */
+export function sampleMaterialBumpLuminance(
+  materialId: BuildingMaterialId,
+  u: number,
+  v: number
+): number {
+  let buf = materialPixelBufferCache.get(materialId);
+  if (!buf) {
+    const pair = getMaterialTexturePair(materialId);
+    const srcImg = (pair.bump?.image ?? pair.map?.image) as
+      | HTMLCanvasElement
+      | HTMLImageElement
+      | undefined;
+    if (!srcImg) return 0.5;
+    const w = srcImg instanceof HTMLCanvasElement ? srcImg.width : srcImg.naturalWidth || 256;
+    const h = srcImg instanceof HTMLCanvasElement ? srcImg.height : srcImg.naturalHeight || 256;
+    if (w <= 0 || h <= 0) return 0.5;
+    let ctx: CanvasRenderingContext2D | null = null;
+    if (srcImg instanceof HTMLCanvasElement) {
+      ctx = srcImg.getContext('2d');
+    } else if (typeof document !== 'undefined') {
+      const tmp = document.createElement('canvas');
+      tmp.width = w;
+      tmp.height = h;
+      ctx = tmp.getContext('2d');
+      ctx?.drawImage(srcImg, 0, 0, w, h);
+    }
+    if (!ctx) return 0.5;
+    const imgData = ctx.getImageData(0, 0, w, h);
+    buf = { width: w, height: h, data: imgData.data };
+    materialPixelBufferCache.set(materialId, buf);
+  }
+
+  const fu = ((u % 1) + 1) % 1;
+  const fv = ((v % 1) + 1) % 1;
+  const px = Math.min(buf.width - 1, Math.floor(fu * buf.width));
+  const py = Math.min(buf.height - 1, Math.floor(fv * buf.height));
+  const idx = (py * buf.width + px) * 4;
+  return (buf.data[idx] * 0.299 + buf.data[idx + 1] * 0.587 + buf.data[idx + 2] * 0.114) / 255;
+}
+
+/**
+ * Evaluates how strongly a world (X, Z) point on village cobblestone roads sits inside a mortar
+ * crack/crevice between cobbles (0 = center of cobblestone, 1 = deep mortar seam).
+ * Matches both waterAndMaterials world cobble tiling (0.16 * 1.35) and procedural 6x6 staggered cobbles.
+ */
+export function sampleCobbleRoadCreviceFactor(worldX: number, worldZ: number): number {
+  const uvScale = 0.16 * 1.35;
+  const u = ((worldX * uvScale) % 1 + 1) % 1;
+  const v = ((worldZ * uvScale) % 1 + 1) % 1;
+
+  // 1. Sample procedural river-cobble bump map luminance
+  const texLum = sampleMaterialBumpLuminance('randomCobble', u, v);
+  const texCrevice = THREE.MathUtils.clamp((0.56 - texLum) / 0.28, 0, 1);
+
+  // 2. Analytic staggered 6x6 cobble mortar field matching proceduralTextures createCobbleTexture
+  const gridX = u * 6;
+  const gridY = v * 6;
+  const row = Math.floor(gridY);
+  const stagger = (row % 2) * 0.5;
+  const cellX = ((gridX + stagger) % 1 + 1) % 1;
+  const cellY = gridY - row;
+  const dx = (cellX - 0.5) * 2.0;
+  const dy = (cellY - 0.5) * 2.18;
+  const radial = Math.hypot(dx, dy);
+  const geomCrevice = THREE.MathUtils.clamp((radial - 0.68) / 0.26, 0, 1);
+
+  return Math.max(texCrevice, geomCrevice);
+}
+

@@ -395,7 +395,7 @@ export const AtmosphereInspectorPanel: React.FC<AtmosphereInspectorPanelProps> =
                   <div className="flex justify-between text-[11px] font-semibold">
                     <span>24h Clock Speed</span>
                     <span className="tabular-nums font-mono text-[10px] text-slate-500 dark:text-[#949BB0]">
-                      {(currentLevel.dayCycleSpeed ?? 0.12).toFixed(2)} hr/s
+                      {(currentLevel.dayCycleSpeed ?? 0.02).toFixed(2)} hr/s
                     </span>
                   </div>
                   <input
@@ -403,7 +403,7 @@ export const AtmosphereInspectorPanel: React.FC<AtmosphereInspectorPanelProps> =
                     min={0.02}
                     max={1.2}
                     step={0.02}
-                    value={currentLevel.dayCycleSpeed ?? 0.12}
+                    value={currentLevel.dayCycleSpeed ?? 0.02}
                     onChange={(e) =>
                       store.updateLevel(
                         'adjust day cycle speed',
@@ -481,7 +481,7 @@ export const AtmosphereInspectorPanel: React.FC<AtmosphereInspectorPanelProps> =
                   <span>Season Duration</span>
                   <span className="tabular-nums font-mono text-[10px] text-slate-500 dark:text-[#949BB0]">
                     {(() => {
-                      const s = Math.round(currentLevel.seasonDurationSec ?? 90);
+                      const s = Math.round(currentLevel.seasonDurationSec ?? 1800);
                       if (s < 60) return `${s}s each`;
                       const m = Math.floor(s / 60);
                       const rem = s % 60;
@@ -494,7 +494,7 @@ export const AtmosphereInspectorPanel: React.FC<AtmosphereInspectorPanelProps> =
                   min={15}
                   max={1800}
                   step={15}
-                  value={currentLevel.seasonDurationSec ?? 90}
+                  value={currentLevel.seasonDurationSec ?? 1800}
                   onChange={(e) =>
                     store.updateLevel(
                       'adjust season duration',

@@ -34,17 +34,32 @@ export function buildPropPresetMesh(preset: PropPresetId): THREE.Group {
     roughness: 0.2,
   });
 
+  const tagPropArch = (
+    m: THREE.Object3D,
+    archPartId: string,
+    archPartLabel: string,
+    archRole: 'wall' | 'roof' | 'stone' | 'trim' | 'door' | 'sign' | 'floor',
+    archExterior = true
+  ) => {
+    m.userData.archPartId = archPartId;
+    m.userData.archPartLabel = archPartLabel;
+    m.userData.archRole = archRole;
+    m.userData.archExterior = archExterior;
+  };
+
   if (preset === 'tavern') {
     // Woodland Acorn & Lantern Tavern
     const plinth = new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.45, 5.4, 6, 2, 5), darkStoneMat);
     plinth.position.y = 0.22;
     plinth.receiveShadow = true;
     plinth.castShadow = true;
+    tagPropArch(plinth, 'foundation', 'Stone Foundation', 'stone', true);
 
-    const mainHall = new THREE.Mesh(new THREE.BoxGeometry(5.6, 2.75, 4.0, 5, 3, 4), plasterMat);
+    const mainHall = new THREE.Mesh(new THREE.BoxGeometry(5.6, 2.75, 4.0, 6, 4, 5), plasterMat);
     mainHall.position.set(0, 1.82, -0.35);
     mainHall.castShadow = true;
     mainHall.receiveShadow = true;
+    tagPropArch(mainHall, 'tavernWalls', 'Tavern Walls', 'wall', true);
 
     // Half-timber oak beams
     for (const bx of [-2.75, -0.95, 0.95, 2.75]) {
@@ -52,48 +67,59 @@ export function buildPropPresetMesh(preset: PropPresetId): THREE.Group {
       postF.position.set(bx, 1.82, 1.66);
       const postB = postF.clone();
       postB.position.z = -2.36;
+      tagPropArch(postF, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
+      tagPropArch(postB, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
       g.add(postF, postB);
     }
     const crossBeam = new THREE.Mesh(new THREE.BoxGeometry(5.76, 0.2, 4.18), oakMat);
     crossBeam.position.set(0, 2.55, -0.35);
+    tagPropArch(crossBeam, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
 
     // Pitched shingle roof
-    const roofGeo = new THREE.ConeGeometry(4.45, 2.35, 4);
+    const roofGeo = new THREE.ConeGeometry(4.45, 2.35, 4, 4);
     roofGeo.rotateY(Math.PI / 4);
     const roof = new THREE.Mesh(roofGeo, roofMat);
     roof.scale.set(1.05, 1.0, 0.78);
     roof.position.set(0, 4.25, -0.35);
     roof.castShadow = true;
+    tagPropArch(roof, 'roofMain', 'Pitched Roof', 'roof', true);
 
     // Stone chimney
-    const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.85, 2.9, 0.85), stoneMat);
+    const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.85, 2.9, 0.85, 2, 4, 2), stoneMat);
     chimney.position.set(2.05, 3.85, -1.25);
     chimney.castShadow = true;
+    tagPropArch(chimney, 'chimney', 'Stone Chimney', 'stone', true);
     const chimneyCap = new THREE.Mesh(new THREE.BoxGeometry(1.02, 0.18, 1.02), darkStoneMat);
     chimneyCap.position.set(2.05, 5.32, -1.25);
+    tagPropArch(chimneyCap, 'chimney', 'Stone Chimney', 'stone', true);
 
     // Front oak porch & deck
-    const porchDeck = new THREE.Mesh(new THREE.BoxGeometry(5.8, 0.24, 1.5), pineWoodMat);
+    const porchDeck = new THREE.Mesh(new THREE.BoxGeometry(5.8, 0.24, 1.5, 6, 1, 2), pineWoodMat);
     porchDeck.position.set(0, 0.44, 2.25);
     porchDeck.receiveShadow = true;
-    const porchRoof = new THREE.Mesh(new THREE.BoxGeometry(5.9, 0.18, 1.7), roofMat);
+    tagPropArch(porchDeck, 'porchDeck', 'Porch Deck', 'trim', true);
+    const porchRoof = new THREE.Mesh(new THREE.BoxGeometry(5.9, 0.18, 1.7, 6, 1, 2), roofMat);
     porchRoof.position.set(0, 2.24, 2.25);
     porchRoof.rotation.x = 0.2;
     porchRoof.castShadow = true;
+    tagPropArch(porchRoof, 'porchRoof', 'Porch Roof', 'roof', true);
 
     for (const px of [-2.6, -1.1, 1.1, 2.6]) {
       const col = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 1.85, 8), oakMat);
       col.position.set(px, 1.32, 2.86);
       col.castShadow = true;
+      tagPropArch(col, 'timberTrim', 'Timber Framing & Beams', 'trim', true);
       g.add(col);
     }
 
     // Arched door + warm glowing windows
-    const door = new THREE.Mesh(new THREE.BoxGeometry(1.15, 1.75, 0.14), oakMat);
+    const door = new THREE.Mesh(new THREE.BoxGeometry(1.15, 1.75, 0.14, 2, 4, 1), oakMat);
     door.position.set(0, 1.32, 1.66);
+    tagPropArch(door, 'frontDoor', 'Front Door', 'door', true);
     for (const wx of [-1.8, 1.8]) {
       const win = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.78, 0.14), lanternGlowMat);
       win.position.set(wx, 1.62, 1.66);
+      win.userData.skipArchPick = true;
       g.add(win);
     }
 
@@ -101,10 +127,12 @@ export function buildPropPresetMesh(preset: PropPresetId): THREE.Group {
     for (const lx of [-1.1, 1.1]) {
       const lan = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.11, 0.28, 6), lanternGlowMat);
       lan.position.set(lx, 1.92, 2.86);
+      lan.userData.skipArchPick = true;
       g.add(lan);
     }
-    const signBoard = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.56, 0.1), goldMat);
+    const signBoard = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.56, 0.1, 3, 2, 1), goldMat);
     signBoard.position.set(0, 2.62, 2.95);
+    tagPropArch(signBoard, 'signBoard', 'Hanging Signboard', 'sign', true);
     const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.3, 0.68, 10), pineWoodMat);
     barrel.position.set(-2.15, 0.9, 2.2);
     barrel.castShadow = true;
@@ -125,6 +153,7 @@ export function buildPropPresetMesh(preset: PropPresetId): THREE.Group {
       );
       pennant.rotation.x = Math.PI;
       pennant.position.set(bx, 2.08 - sag, 2.96);
+      pennant.userData.skipArchPick = true;
       g.add(pennant);
     }
 
@@ -144,22 +173,28 @@ export function buildPropPresetMesh(preset: PropPresetId): THREE.Group {
       bench
     );
   } else if (preset === 'cottage') {
-    const base = new THREE.Mesh(new THREE.BoxGeometry(3.4, 2.05, 3.1), plasterMat);
+    const base = new THREE.Mesh(new THREE.BoxGeometry(3.4, 2.05, 3.1, 4, 4, 4), plasterMat);
     base.position.y = 1.02;
     base.castShadow = true;
-    const roofGeo = new THREE.ConeGeometry(2.85, 1.75, 4);
+    tagPropArch(base, 'cottageWalls', 'Cottage Walls', 'wall', true);
+    const roofGeo = new THREE.ConeGeometry(2.85, 1.75, 4, 3);
     roofGeo.rotateY(Math.PI / 4);
     const roof = new THREE.Mesh(roofGeo, mossRoofMat);
     roof.position.y = 2.8;
     roof.castShadow = true;
-    const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.54, 1.45, 0.54), stoneMat);
+    tagPropArch(roof, 'roofMain', 'Pitched Roof', 'roof', true);
+    const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.54, 1.45, 0.54, 2, 3, 2), stoneMat);
     chimney.position.set(0.95, 2.95, -0.7);
-    const door = new THREE.Mesh(new THREE.BoxGeometry(0.84, 1.32, 0.14), oakMat);
+    tagPropArch(chimney, 'chimney', 'Stone Chimney', 'stone', true);
+    const door = new THREE.Mesh(new THREE.BoxGeometry(0.84, 1.32, 0.14, 2, 3, 1), oakMat);
     door.position.set(0, 0.66, 1.56);
+    tagPropArch(door, 'frontDoor', 'Front Door', 'door', true);
     const winL = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.54, 0.14), lanternGlowMat);
     winL.position.set(-0.98, 1.15, 1.56);
+    winL.userData.skipArchPick = true;
     const flowerBox = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.22, 0.28), pineWoodMat);
     flowerBox.position.set(-0.98, 0.72, 1.66);
+    tagPropArch(flowerBox, 'timberTrim', 'Window Box Trim', 'trim', true);
     g.add(base, roof, chimney, door, winL, flowerBox);
   } else if (preset === 'dock') {
     for (const px of [-1.2, 1.2]) {
